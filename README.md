@@ -65,13 +65,17 @@ Measured back-to-back on an Apple M1 Pro (`AGXG13X`, 16 GiB) with bit-exact (`0 
 `fabiMacPTX` includes a compact, zero-dependency JSON CLI (`crates/fabimacptx-cli`) and portable Agent Skill ([`skills/fabimacptx-kir/SKILL.md`](skills/fabimacptx-kir/SKILL.md)) tailored for LLM-assisted kernel authoring, verification, and optimization:
 
 ```sh
-# 1. One-call inner loop: parse -> verify -> CPU interp (--g13) -> native G13 -O2 compile
+# 1. One-call inner loop: parse -> verify -> CPU interp (--g13) -> native G13 -O2 compile + occupancy/mix telemetry
 cargo run --release -p fabimacptx-cli -- eval examples/kir/saxpy.kir \
   --case examples/kir/saxpy.case.json --g13 --O2
-# -> {"ok":true,"kernel":"saxpy","opt":"O2","mode":"g13","int_us":...,"max_ulp":0,"mismatches":0,"si_b":102,"gprs":4,"u_regs":9,"sh_b":0,"insts":16,"est_cyc":88,"stall_cyc":40,"fma_fused":1,"dce":0,"cmp_us":...}
+# -> {"ok":true,"kernel":"saxpy","opt":"O2","mode":"g13","int_us":...,"max_ulp":0,"mismatches":0,"hash":"568799396bc51b8a","si_b":102,"gprs":4,"reg_grp":2,"occ_pct":100,"simds":32,"occ_lim":"none","u_regs":9,"sh_b":0,"insts":15,"est_cyc":76,"stall_cyc":60,"mix":{"f32":1,"i32":6,"ld":2,"st":1,"tg":0,"wait":3,"bar":0,"cf":2},"fma_fused":0,"dce":1,"cmp_us":...}
 
 # 2. Equivalence + codegen delta between baseline and mutated candidate kernel
 cargo run --release -p fabimacptx-cli -- diff baseline.kir candidate.kir --case case.json --g13
+
+# 3. Parallel batch evaluation (directory or NDJSON via stdin), dedup by G13 code hash, Pareto ranking
+#    Add `--live --iters 16` (with `--features live-iogpu` on a test Mac) to benchmark top-K unique survivors in 1 IOGPU session
+cargo run --release -p fabimacptx-cli -- batch variants.ndjson --case case.json --g13 --O2 --top 8
 ```
 
 ---

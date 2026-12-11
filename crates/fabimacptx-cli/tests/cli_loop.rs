@@ -55,6 +55,9 @@ fn eval_examples_check_interp_and_g13_compile() {
     assert!(out.contains("\"max_ulp\":0"), "{out}");
     assert!(out.contains("\"si_b\":102"), "{out}");
     assert!(out.contains("\"gprs\":4"), "{out}");
+    assert!(out.contains("\"occ_pct\":100"), "{out}");
+    assert!(out.contains("\"mix\":{\"f32\":"), "{out}");
+    assert!(out.contains("\"hash\":\""), "{out}");
 
     // 2. vec_add.kir: full check + G13 CPU interp + native G13 -O2 compile
     let (ok, out, _) = run_cli(
@@ -148,8 +151,11 @@ EXIT:
     );
     assert!(ok, "diff failed: {diff_out}");
     assert!(diff_out.contains("\"equiv\":true"), "{diff_out}");
+    assert!(diff_out.contains("\"same_bin\":true"), "{diff_out}");
     assert!(
-        diff_out.contains("\"delta\":{\"si_b\":0,\"gprs\":0,\"est_cyc\":0,\"stall_cyc\":0}"),
+        diff_out.contains(
+            "\"delta\":{\"si_b\":0,\"gprs\":0,\"occ_pct\":0,\"est_cyc\":0,\"stall_cyc\":0}"
+        ),
         "{diff_out}"
     );
 
@@ -179,8 +185,133 @@ EXIT:
     assert!(mis.contains("\"stage\":\"interp\""), "{mis}");
     assert!(mis.contains("\"idx\":2"), "{mis}");
 
-    // Negative test 3: live-bench refuses cleanly in default offline build
+    // Negative test 3: live-bench and eval --live refuse cleanly in default offline build
     let (ok, live, _) = run_cli(&["live-bench"], None);
     assert!(!ok);
     assert!(live.contains("\"stage\":\"live\""), "{live}");
+
+    let (ok, eval_live, _) = run_cli(
+        &[
+            "eval",
+            saxpy_path.to_str().expect("path"),
+            "--case",
+            case_path.to_str().expect("path"),
+            "--g13",
+            "--live",
+        ],
+        None,
+    );
+    assert!(!ok);
+    assert!(eval_live.contains("\"stage\":\"live\""), "{eval_live}");
+}
+
+#[test]
+fn batch_evaluates_ndjson_deduplicates_and_histograms_failures() {
+    let ex = examples_dir();
+    let saxpy_src = std::fs::read_to_string(ex.join("saxpy.kir")).expect("read saxpy.kir");
+    let case_path = ex.join("saxpy.case.json");
+
+    // Variant 1: baseline saxpy.kir (uses fma)
+    // Variant 2: exact duplicate of baseline (must be deduplicated by code_hash)
+    // Variant 3: wrong math (adds x + y instead of alpha * x + y -> fails interp)
+    // Variant 4: broken KIR syntax -> fails parse
+    // Variant 5: unfused mul + add (valid, distinct binary at -O0; fused to same binary at -O2)
+    let wrong_src = saxpy_src.replace(
+        "%26:f32 = alu fma false false rne false false %5 %22 %25",
+        "%26:f32 = alu add false false rne false false %22 %25",
+    );
+    let unfused_src = saxpy_src
+        .replace(
+            "%26:f32 = alu fma false false rne false false %5 %22 %25",
+            "%26:f32 = alu mul false false rne false false %5 %22\n  %27:f32 = alu add false false rne false false %26 %25",
+        )
+        .replace(
+            "= store gpu relaxed %24 %26",
+            "= store gpu relaxed %24 %27",
+        );
+    let broken_src = "kir 1\nkernel broken 0 0 0\nblock ^0\n  %0:i32 = alu add false false rne false false %99 %99\n  ret\nend\n";
+
+    let esc = |s: &str| {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for ch in s.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    };
+
+    let ndjson = format!(
+        "{{\"id\":\"v1_base\",\"src\":{}}}\n{{\"id\":\"v2_dup\",\"src\":{}}}\n{{\"id\":\"v3_wrong\",\"src\":{}}}\n{{\"id\":\"v4_broken\",\"src\":{}}}\n{{\"id\":\"v5_unfused\",\"src\":{}}}\n",
+        esc(&saxpy_src),
+        esc(&saxpy_src),
+        esc(&wrong_src),
+        esc(broken_src),
+        esc(&unfused_src)
+    );
+
+    // At -O0, v1_base (fma) and v5_unfused (mul+add) compile to 2 distinct binaries.
+    let (ok, out_o0, err) = run_cli(
+        &[
+            "batch",
+            "-",
+            "--case",
+            case_path.to_str().expect("path"),
+            "--g13",
+            "--O0",
+            "--top",
+            "4",
+        ],
+        Some(&ndjson),
+    );
+    assert!(ok, "batch -O0 failed: stdout={out_o0} stderr={err}");
+    assert!(out_o0.contains("\"ok\":true"), "{out_o0}");
+    assert!(out_o0.contains("\"total\":5"), "{out_o0}");
+    assert!(out_o0.contains("\"valid\":3"), "{out_o0}");
+    assert!(out_o0.contains("\"unique\":2"), "{out_o0}");
+    assert!(out_o0.contains("\"dups\":1"), "{out_o0}");
+    assert!(out_o0.contains("\"interp\":1"), "{out_o0}");
+    assert!(out_o0.contains("\"parse\":1"), "{out_o0}");
+    assert!(out_o0.contains("\"id\":\"v1_base\""), "{out_o0}");
+    assert!(out_o0.contains("\"id\":\"v5_unfused\""), "{out_o0}");
+    assert!(out_o0.contains("\"pareto\":true"), "{out_o0}");
+
+    // At -O2, peephole FMA fusion turns v5_unfused into the exact same G13 binary as v1_base!
+    let (ok, out_o2, _) = run_cli(
+        &[
+            "batch",
+            "-",
+            "--case",
+            case_path.to_str().expect("path"),
+            "--g13",
+            "--O2",
+            "--top",
+            "4",
+        ],
+        Some(&ndjson),
+    );
+    assert!(ok, "batch -O2 failed: {out_o2}");
+    assert!(out_o2.contains("\"valid\":3"), "{out_o2}");
+    assert!(out_o2.contains("\"unique\":1"), "{out_o2}");
+    assert!(out_o2.contains("\"dups\":2"), "{out_o2}");
+
+    // Batch with --live refuses cleanly in default offline build.
+    let (ok, live_out, _) = run_cli(
+        &[
+            "batch",
+            "-",
+            "--case",
+            case_path.to_str().expect("path"),
+            "--g13",
+            "--live",
+        ],
+        Some(&format!("{{\"id\":\"v1\",\"src\":{}}}\n", esc(&saxpy_src))),
+    );
+    assert!(!ok);
+    assert!(live_out.contains("\"stage\":\"live\""), "{live_out}");
 }

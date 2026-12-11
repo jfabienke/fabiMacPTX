@@ -39,7 +39,10 @@ pub use opt::{
     OptLevel, OptReport, PeepholeStats, RegAllocError, RegAllocStats, ScheduleStats, UnrollStats,
     compile_vprogram,
 };
-pub use sim::{CycleEstimate, SimError, SimMemory, estimate_binary_cycles, simulate_binary};
+pub use sim::{
+    CycleEstimate, G13Occupancy, InstMix, SimError, SimMemory, classify_inst_mix,
+    estimate_binary_cycles, fnv1a64, g13_occupancy, simulate_binary,
+};
 pub use usc::{USC_DESCRIPTOR_LEN, UscDescriptor, UscError};
 pub use verify::{VerifyError, VerifyLimits, VerifyReport, verify_program};
 

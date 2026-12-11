@@ -19,15 +19,19 @@ cargo build --release -p fabimacptx-cli
   `fabimacptx lower kernel.ptx > kernel.kir`
 - **Fast syntax + SSA/dominance/type check (< 0.2 ms):**
   `fabimacptx check kernel.kir`
-- **One-call inner loop (verify + CPU interp + Apple G13 `-O2` compile + metrics):**
+- **One-call inner loop (verify + CPU interp + Apple G13 `-O2` compile + occupancy/mix telemetry):**
   `fabimacptx eval kernel.kir --case case.json --g13 --O2`
+  - Returns `hash`, `si_b`, `gprs`, `reg_grp`, `occ_pct`, `simds`, `occ_lim` (`"none"|"reg"|"sh"`), `est_cyc`, `stall_cyc`, `mix` (`f32,i32,ld,st,tg,wait,bar,cf`), `fma_fused`, `dce`.
+  - Add `--live [--iters 16]` (requires `--features live-iogpu` + `FABIMACPTX_LIVE_GO=1` + `FABIMACPTX_HOST_ALLOW`) to execute & benchmark the compiled kernel directly on Apple Silicon and verify live output + guard words (`min_ns`, `p50_ns`, `p90_ns`, `wall_us`, `buf_gbs`, `rc_delta`).
   - Add `--interp-only` when experimenting with KIR ops not yet in the Tier-1 G13 lowerer (e.g., warp shuffles or loops).
-  - Use `--case-json '{...}'` inline to avoid temp files.
-  - Add `--hex` only when inspecting encoded G13 bytes.
+  - Use `--case-json '{...}'` inline to avoid temp files; add `--hex` only when inspecting encoded G13 bytes.
+- **Parallel batch variant evaluation (directory of `.kir`/`.ptx` OR NDJSON `{"id","src"}` via file/stdin `-`):**
+  `fabimacptx batch variants/ --case case.json --g13 --O2 --top 8 [--live --iters 16]`
+  - Evaluates all variants in parallel across CPU cores, deduplicates identical compiled G13 binaries by `hash`, tags the Pareto front (`pareto:true`), summarizes errors in `fails` + up to 3 `fail_samples`, and (with `--live`) benchmarks up to 16 unique survivors in **one** IOGPU session.
 - **Equivalence + optimization delta (uses baseline `a` as oracle — no expected array needed):**
   `fabimacptx diff baseline.kir candidate.kir --case case.json --g13`
-  - Returns `equiv`, `max_ulp_vs_a`, and exact `delta` (`si_b`, `gprs`, `est_cyc`, `stall_cyc`).
-- **Gated live Apple Silicon benchmark (dedicated test Mac only; requires `--features live-iogpu`):**
+  - Returns `equiv`, `max_ulp_vs_a`, `same_bin`, and exact `delta` (`si_b`, `gprs`, `occ_pct`, `est_cyc`, `stall_cyc`).
+- **Built-in Stage D2 live silicon sanity benchmark (dedicated test Mac only; requires `--features live-iogpu`):**
   `FABIMACPTX_LIVE_GO=1 FABIMACPTX_HOST_ALLOW="$(sysctl -n hw.model)" target/release/fabimacptx live-bench`
 
 ## 3. Compact `--case` JSON Schema
@@ -72,8 +76,13 @@ end
 - **Memory:** `load <cta|gpu|sys> <relaxed|acquire|release|acq_rel|sc> %ptr`, `= store <scope> <order> %ptr %val`
 - **Barriers:** `= barrier sync false true %id_zero`, `= warpbarrier %mask`
 
-## 5. Optimization & Repair Protocol
+## 5. Optimization, Batch Search & Repair Protocol
 1. **Parse/Verify error:** Read `"stage"` + `"err"`, fix exact `%id`/dominance/type, re-run `eval`.
 2. **Interp mismatch:** Inspect `"first":{"idx","exp","got","exp_hex","got_hex"}`; check `--g13` FTZ/rounding vs `--ptx` and tail-lane bounds.
-3. **Codegen optimization:** Mutate KIR (fuse `mul`+`add` -> `fma`, eliminate redundant loads/casts, tighten live ranges, pack uniform params) and verify with `fabimacptx diff baseline.kir candidate.kir --case case.json --g13`. Keep a mutation only when `equiv == true` and `delta.est_cyc <= 0` or `delta.gprs < 0`.
-4. **Templates:** Start from verified examples in `examples/kir/` (`saxpy.kir`, `vec_add.kir`, `shared_reverse.kir`).
+3. **Codegen optimization:** Use `occ_pct` / `occ_lim` / `mix` / `stall_cyc` to choose mutations:
+   - `occ_lim == "reg"` -> shrink live ranges, drop temporaries, fuse `mul`+`add` -> `fma`.
+   - `occ_lim == "sh"` -> shrink threadgroup SRAM footprint or raise threads/TG.
+   - high `stall_cyc` / `wait` -> issue independent loads earlier before consumers.
+   Verify with `fabimacptx diff baseline.kir candidate.kir --case case.json --g13`; keep only when `equiv == true` and `same_bin == false` with improved Pareto metrics.
+4. **Population / GA + LLM hybrid search:** Emit 8–32 KIR variants as NDJSON (`{"id","src"}`) into `fabimacptx batch - --case case.json --g13 --O2 --top 8`. Use `dups` and `fails` to steer the next generation; only promote unique `pareto:true` survivors to `--live` silicon timing on a dedicated test Mac.
+5. **Templates:** Start from verified examples in `examples/kir/` (`saxpy.kir`, `vec_add.kir`, `shared_reverse.kir`).

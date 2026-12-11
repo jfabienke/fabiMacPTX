@@ -659,3 +659,177 @@ pub fn estimate_binary_cycles(binary: &AgxBinary) -> Result<CycleEstimate, SimEr
         stall_cycles: stalls,
     })
 }
+
+/// Static instruction-mix breakdown for a compiled Tier-1 G13 binary.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct InstMix {
+    /// 32-bit floating-point ALU instructions (`fadd`, `fmul`, `ffma`).
+    pub f32_ops: usize,
+    /// Integer / address / move / sysreg instructions (`iadd`, `ishl`, `imad`, `mov`, `get_sr`).
+    pub i32_ops: usize,
+    /// Device global memory loads (`device_load`).
+    pub dev_ld: usize,
+    /// Device global memory stores (`device_store`).
+    pub dev_st: usize,
+    /// Threadgroup shared memory loads and stores (`local_load`, `local_store`).
+    pub tg_mem: usize,
+    /// Async scoreboard waits (`wait`).
+    pub wait: usize,
+    /// Threadgroup and memory barriers.
+    pub barrier: usize,
+    /// Control-flow and termination instructions (`jmp_*`, `icmp_ge_branch`, `stop`).
+    pub cf: usize,
+}
+
+/// Classifies the decoded instructions of a Tier-1 [`AgxBinary`] by functional unit.
+///
+/// # Errors
+/// Returns [`SimError`] if decoding `binary.code` fails.
+pub fn classify_inst_mix(binary: &AgxBinary) -> Result<InstMix, SimError> {
+    let insts = decode_program(&binary.code)?;
+    let mut mix = InstMix::default();
+    for inst in insts {
+        match inst {
+            AgxInst::FAdd { .. } | AgxInst::FMul { .. } | AgxInst::FFma { .. } => {
+                mix.f32_ops += 1;
+            }
+            AgxInst::MovImm32 { .. }
+            | AgxInst::Mov { .. }
+            | AgxInst::GetSr { .. }
+            | AgxInst::IAdd { .. }
+            | AgxInst::IShl { .. }
+            | AgxInst::IMad { .. } => {
+                mix.i32_ops += 1;
+            }
+            AgxInst::DeviceLoad { .. } => mix.dev_ld += 1,
+            AgxInst::DeviceStore { .. } => mix.dev_st += 1,
+            AgxInst::LocalLoad { .. } | AgxInst::LocalStore { .. } => mix.tg_mem += 1,
+            AgxInst::Wait { .. } => mix.wait += 1,
+            AgxInst::ThreadgroupBarrier | AgxInst::MemoryBarrier { .. } => mix.barrier += 1,
+            AgxInst::JmpExecAny { .. }
+            | AgxInst::JmpExecNone { .. }
+            | AgxInst::ICmpGeBranch { .. }
+            | AgxInst::Stop => mix.cf += 1,
+            AgxInst::Nop => {}
+        }
+    }
+    Ok(mix)
+}
+
+/// Theoretical Apple G13 occupancy summary grounded in the G13 half-register file curve
+/// (`Mesa Asahi src/asahi/compiler/agx_performance.c`, MIT) and 32 KiB per-core threadgroup SRAM.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct G13Occupancy {
+    /// Hardware USC register allocation groups (8 half-registers = 4 x 32-bit GPRs per group).
+    pub reg_groups: u8,
+    /// Allocated 16-bit half-registers (`reg_groups * 8`).
+    pub half_regs: u16,
+    /// Maximum resident threads per GPU core (`0..=1024`).
+    pub max_threads: u32,
+    /// Maximum resident 32-thread SIMD-groups per GPU core (`0..=32`).
+    pub max_simds: u32,
+    /// Theoretical occupancy percentage (`0..=100`).
+    pub occ_pct: u8,
+    /// Primary occupancy limiter (`"none"`, `"reg"`, or `"sh"`).
+    pub limiter: &'static str,
+}
+
+/// Apple G13 half-register occupancy curve `(max_halfregs, max_threads_per_core)`.
+const G13_OCCUPANCY_TABLE: [(u16, u32); 10] = [
+    (104, 1024),
+    (112, 896),
+    (128, 832),
+    (136, 768),
+    (144, 704),
+    (160, 640),
+    (184, 576),
+    (208, 512),
+    (232, 448),
+    (256, 384),
+];
+
+/// Computes Apple G13 theoretical occupancy from USC `reg_groups`, threadgroup shared memory bytes,
+/// and threadgroup thread count (`tg_threads`, defaulting to `64` if `0`).
+#[must_use]
+pub fn g13_occupancy(reg_groups: u8, shared_bytes: u32, tg_threads: u32) -> G13Occupancy {
+    const MAX_CORE_THREADS: u32 = 1024;
+    const CORE_SHARED_SRAM_BYTES: u32 = 32_768;
+
+    let half_regs = u16::from(reg_groups).saturating_mul(8);
+    let reg_threads = G13_OCCUPANCY_TABLE
+        .iter()
+        .find(|&&(max_hr, _)| half_regs <= max_hr)
+        .map_or(384, |&(_, threads)| threads);
+
+    let eff_tg = if tg_threads == 0 { 64 } else { tg_threads };
+    let sh_threads = if shared_bytes == 0 {
+        MAX_CORE_THREADS
+    } else {
+        let sh_alloc = shared_bytes.next_multiple_of(256).max(256);
+        let max_tgs = CORE_SHARED_SRAM_BYTES / sh_alloc;
+        max_tgs.saturating_mul(eff_tg).min(MAX_CORE_THREADS)
+    };
+
+    let max_threads = reg_threads.min(sh_threads);
+    let limiter = if sh_threads < reg_threads {
+        "sh"
+    } else if reg_threads < MAX_CORE_THREADS {
+        "reg"
+    } else {
+        "none"
+    };
+
+    G13Occupancy {
+        reg_groups,
+        half_regs,
+        max_threads,
+        max_simds: max_threads / 32,
+        occ_pct: ((max_threads * 100) / MAX_CORE_THREADS) as u8,
+        limiter,
+    }
+}
+
+/// Deterministic 64-bit FNV-1a hash used to deduplicate compiled G13 shader binaries.
+#[must_use]
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut h = OFFSET_BASIS;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(PRIME);
+    }
+    h
+}
+
+#[cfg(test)]
+mod telemetry_tests {
+    use super::{fnv1a64, g13_occupancy};
+
+    #[test]
+    fn g13_occupancy_matches_mesa_curve_and_shared_sram() {
+        let low = g13_occupancy(4, 0, 64);
+        assert_eq!(low.half_regs, 32);
+        assert_eq!(low.max_threads, 1024);
+        assert_eq!(low.max_simds, 32);
+        assert_eq!(low.occ_pct, 100);
+        assert_eq!(low.limiter, "none");
+
+        let reg_lim = g13_occupancy(20, 0, 64);
+        assert_eq!(reg_lim.half_regs, 160);
+        assert_eq!(reg_lim.max_threads, 640);
+        assert_eq!(reg_lim.occ_pct, 62);
+        assert_eq!(reg_lim.limiter, "reg");
+
+        let sh_lim = g13_occupancy(4, 16_384, 64);
+        assert_eq!(sh_lim.max_threads, 128);
+        assert_eq!(sh_lim.occ_pct, 12);
+        assert_eq!(sh_lim.limiter, "sh");
+    }
+
+    #[test]
+    fn fnv1a64_is_deterministic_and_sensitive() {
+        assert_eq!(fnv1a64(b"hello"), 0xa430_d846_80aa_bd0b);
+        assert_ne!(fnv1a64(b"hello"), fnv1a64(b"hellp"));
+    }
+}

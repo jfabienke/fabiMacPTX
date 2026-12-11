@@ -153,6 +153,117 @@ pub struct D2Report {
     pub post_recovery_count: u64,
 }
 
+/// Maximum distinct compiled silicon kernels evaluated in one live IOGPU session.
+pub const MAX_LIVE_BATCH_KERNELS: usize = 16;
+
+/// One compiled silicon G13 kernel plus launch geometry and uniform buffer template.
+#[derive(Clone, Debug)]
+pub struct LiveKernelInput {
+    pub id: String,
+    pub kernel: agx_codegen::LoweredKernel,
+    /// Workgroup counts (`[gx, gy, gz]`, CUDA-style).
+    pub grid: [u32; 3],
+    /// Threads per workgroup (`[bx, by, bz]`).
+    pub block: [u32; 3],
+    /// Packed uniform buffer (`uniform_regs * 4` bytes) where buffer pointer slots hold byte
+    /// offsets relative to `global_init` and `[ntid.x, ntid.y, ntid.z]` sit at
+    /// `ntid_uniform_base * 4`.
+    pub uniform_template: Vec<u8>,
+    /// Byte offsets inside `uniform_template` containing 64-bit buffer offsets to rebase by adding
+    /// the live Pool 5 `res_global.gpu_va`.
+    pub rebase_offsets: Vec<usize>,
+}
+
+/// Live Apple Silicon execution & timing telemetry for one kernel in a batch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LiveKernelMetrics {
+    pub id: String,
+    pub gpu_min_ns: u64,
+    pub gpu_p50_ns: u64,
+    pub gpu_p90_ns: u64,
+    pub wall_med_us: u64,
+    pub output_global: Vec<u8>,
+    pub guards_ok: bool,
+}
+
+/// Results from a multi-kernel live Apple Silicon batch session (`run_live_kir_batch`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LiveBatchReport {
+    pub device_name: String,
+    pub timed_iters: u32,
+    pub results: Vec<LiveKernelMetrics>,
+    pub pre_recovery_count: u64,
+    pub post_recovery_count: u64,
+}
+
+/// Re-encodes `binary`'s 23-byte USC descriptor for a live `(uniform_gpu_va, shader_pc_offset)`
+/// slot and builds the matching 44-byte silicon CDM direct-dispatch stream (converting CUDA-style
+/// workgroup `grid` * `block` into Apple G13 global thread counts).
+///
+/// # Errors
+/// Returns [`TransportError::PreSubmitRejected`] if descriptor decode/encode, grid multiplication,
+/// or CDM validation fails.
+pub fn prepare_live_kernel_slot(
+    binary: &agx_codegen::AgxBinary,
+    uniform_gpu_va: u64,
+    shader_pc_offset: u32,
+    pipeline_offset: u32,
+    grid: [u32; 3],
+    block: [u32; 3],
+) -> Result<
+    (
+        agx_codegen::AgxBinary,
+        [u8; crate::cdm::SILICON_CDM_PADDED_BYTES],
+    ),
+    TransportError,
+> {
+    let mut usc = agx_codegen::UscDescriptor::decode(&binary.usc_descriptor)
+        .map_err(|e| TransportError::PreSubmitRejected(e.to_string()))?;
+    usc.uniform_gpu_va = uniform_gpu_va;
+    usc.shader_pc_offset = shader_pc_offset;
+    let encoded_usc = usc
+        .encode()
+        .map_err(|e| TransportError::PreSubmitRejected(e.to_string()))?;
+
+    let mut total_threads = [0u32; 3];
+    for axis in 0..3 {
+        total_threads[axis] = grid[axis]
+            .checked_mul(block[axis])
+            .ok_or_else(|| TransportError::PreSubmitRejected("grid*block overflow".to_owned()))?;
+    }
+    let cdm = crate::cdm::encode_silicon_single_dispatch(pipeline_offset, total_threads, block)
+        .map_err(|e| TransportError::PreSubmitRejected(e.to_string()))?;
+
+    let mut patched = binary.clone();
+    patched.usc_descriptor = encoded_usc;
+    Ok((patched, cdm))
+}
+
+/// Rebases 64-bit buffer-offset fields in `template` by adding `global_gpu_va`.
+///
+/// # Errors
+/// Returns [`TransportError::PreSubmitRejected`] if any offset is out of bounds or overflows `u64`.
+pub fn rebase_uniform_buffer(
+    template: &[u8],
+    rebase_offsets: &[usize],
+    global_gpu_va: u64,
+) -> Result<Vec<u8>, TransportError> {
+    let mut out = template.to_vec();
+    for &off in rebase_offsets {
+        let slot = out.get_mut(off..off + 8).ok_or_else(|| {
+            TransportError::PreSubmitRejected(format!("rebase offset {off} out of uniform bounds"))
+        })?;
+        let rel = u64::from_le_bytes([
+            slot[0], slot[1], slot[2], slot[3], slot[4], slot[5], slot[6], slot[7],
+        ]);
+        let abs = global_gpu_va.checked_add(rel).ok_or_else(|| {
+            TransportError::PreSubmitRejected("uniform pointer rebase overflow".to_owned())
+        })?;
+        slot.copy_from_slice(&abs.to_le_bytes());
+    }
+    Ok(out)
+}
+
 /// Errors from host verification or live IOKit transport calls.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TransportError {
@@ -349,8 +460,7 @@ mod iokit {
     use std::ffi::{CString, c_char, c_void};
 
     use super::{
-        AGX_USER_CLIENT_TYPE, S1Report, TransportError, read_gpu_health,
-        verify_live_host,
+        AGX_USER_CLIENT_TYPE, S1Report, TransportError, read_gpu_health, verify_live_host,
     };
 
     type MachPort = u32;
@@ -3088,6 +3198,573 @@ EXIT:
             post_recovery_count: post_rc,
         })
     }
+
+    #[cfg(feature = "live-iogpu-s3")]
+    pub(super) fn run_live_kir_batch_inner(
+        global_init: &[u8],
+        kernels: &[super::LiveKernelInput],
+        timed_iters: u32,
+    ) -> Result<super::LiveBatchReport, TransportError> {
+        use std::sync::atomic::{Ordering, fence};
+        use std::time::{Duration, Instant};
+
+        use crate::builder::{
+            BuiltSegmentList, MemoryRange, ResourceBinding, verify_silicon_compute_submission,
+        };
+        use crate::cdm::SILICON_CDM_ACTIVE_BYTES;
+        use crate::wire::{
+            ComputeHardwareKernelCommand, DeviceShmemData, GidGroupOut,
+            HardwareKernelCommandHeader, KernelCommandHeader, NewCommandQueueArgs,
+            NewCommandQueueOut, NewResourceArgs, NewResourceReturnData, NotificationQueueData,
+            POOL1_USC_EXEC_BASE, RESOURCE_FLAG_COMPUTE_RO, RESOURCE_FLAG_COMPUTE_RW,
+            SEG_CMD_TYPE_AGX_HW, SEL_CREATE_NOTIFICATION_QUEUE, SEL_CREATE_SHMEM,
+            SEL_DELETE_COMMAND_QUEUE, SEL_DELETE_RESOURCE, SEL_DESTROY_NOTIFICATION_QUEUE,
+            SEL_DESTROY_SHMEM, SEL_GET_NEXT_GID_GROUP, SEL_NEW_COMMAND_QUEUE, SEL_NEW_RESOURCE,
+            SEL_SET_NOTIFICATION_QUEUE, SubmitCommandBufferArgs, TRAP_SUBMIT_COMMAND_BUFFER,
+        };
+
+        const CTRL_BYTES: u64 = 0x4000;
+        const CTRL_LEN: usize = 0x4000;
+        const CODE_STRIDE: u32 = 0x400;
+        const PIPE_STRIDE: u32 = 0x100;
+        const CMD_TOTAL_BYTES: u32 = 0x08 + 0xc0 + 0x270; // 0x338
+        const GUARD_WORD: u32 = 0x5566_7788;
+
+        if kernels.is_empty() || kernels.len() > super::MAX_LIVE_BATCH_KERNELS {
+            return Err(TransportError::PreSubmitRejected(format!(
+                "live batch expects 1..={} kernels, got {}",
+                super::MAX_LIVE_BATCH_KERNELS,
+                kernels.len()
+            )));
+        }
+        let iters = timed_iters.clamp(1, 128);
+        for k in kernels {
+            if k.kernel.binary.code.len() > CODE_STRIDE as usize {
+                return Err(TransportError::PreSubmitRejected(format!(
+                    "kernel `{}` code {} B exceeds slot stride {} B",
+                    k.id,
+                    k.kernel.binary.code.len(),
+                    CODE_STRIDE
+                )));
+            }
+            if k.uniform_template.len() > CTRL_LEN {
+                return Err(TransportError::PreSubmitRejected(format!(
+                    "kernel `{}` uniform {} B exceeds {CTRL_LEN} B",
+                    k.id,
+                    k.uniform_template.len()
+                )));
+            }
+        }
+
+        let global_with_guards_len = global_init.len().checked_add(16).ok_or_else(|| {
+            TransportError::PreSubmitRejected("global buffer overflow".to_owned())
+        })?;
+        let data_len = global_with_guards_len
+            .max(CTRL_LEN)
+            .next_multiple_of(0x4000);
+        let data_bytes = data_len as u64;
+
+        let s1 = run_s1_inner()?;
+        let client = UserClient::open_agx()?;
+
+        // 1. GID pool, notification ring, command queue, 4-slot seg_shmem ring, and cmd_shmem.
+        let fetch_gid_group = || -> Result<(u64, u64), TransportError> {
+            let mut gid_raw = [0u8; core::mem::size_of::<GidGroupOut>()];
+            let _ = client.call_method(
+                SEL_GET_NEXT_GID_GROUP,
+                "sel 6 s_get_next_gid_group",
+                &[],
+                &[],
+                &mut gid_raw,
+            )?;
+            let start = u64::from_le_bytes([
+                gid_raw[0], gid_raw[1], gid_raw[2], gid_raw[3], gid_raw[4], gid_raw[5], gid_raw[6],
+                gid_raw[7],
+            ]);
+            let end = u64::from_le_bytes([
+                gid_raw[8],
+                gid_raw[9],
+                gid_raw[10],
+                gid_raw[11],
+                gid_raw[12],
+                gid_raw[13],
+                gid_raw[14],
+                gid_raw[15],
+            ]);
+            Ok((start, end))
+        };
+        let (mut next_gid, mut gid_end) = fetch_gid_group()?;
+        let initial_seg_gid = next_gid.wrapping_add(2);
+        let mut alloc_two_gids = || -> Result<(u64, u64), TransportError> {
+            if next_gid.saturating_add(2) > gid_end {
+                let (s, e) = fetch_gid_group()?;
+                next_gid = s;
+                gid_end = e;
+            }
+            let g0 = next_gid.wrapping_add(1);
+            let g1 = next_gid.wrapping_add(2);
+            next_gid = next_gid.wrapping_add(2);
+            Ok((g0, g1))
+        };
+
+        let mut nq_raw = [0u8; core::mem::size_of::<NotificationQueueData>()];
+        let _ = client.call_method(
+            SEL_CREATE_NOTIFICATION_QUEUE,
+            "sel 16 s_create_notificationqueue",
+            &[64, 0x28],
+            &[],
+            &mut nq_raw,
+        )?;
+        let ring_cpu_va = u64::from_le_bytes([
+            nq_raw[0], nq_raw[1], nq_raw[2], nq_raw[3], nq_raw[4], nq_raw[5], nq_raw[6], nq_raw[7],
+        ]);
+        let nq_id = u32::from_le_bytes([nq_raw[8], nq_raw[9], nq_raw[10], nq_raw[11]]);
+
+        let q_args = NewCommandQueueArgs::new("fabiMacPTX-live-kir", 2);
+        let mut q_in = [0u8; core::mem::size_of::<NewCommandQueueArgs>()];
+        q_in[..1024].copy_from_slice(&q_args.name);
+        q_in[0x400..0x404].copy_from_slice(&q_args.priority_or_qos.to_le_bytes());
+        let mut q_out = [0u8; core::mem::size_of::<NewCommandQueueOut>()];
+        let _ = client.call_method(
+            SEL_NEW_COMMAND_QUEUE,
+            "sel 7 s_new_command_queue",
+            &[],
+            &q_in,
+            &mut q_out,
+        )?;
+        let queue_id = u32::from_le_bytes([q_out[0], q_out[1], q_out[2], q_out[3]]);
+        let _ = client.call_method(
+            SEL_SET_NOTIFICATION_QUEUE,
+            "sel 28 s_set_notification_queue",
+            &[u64::from(queue_id), u64::from(nq_id)],
+            &[],
+            &mut [],
+        )?;
+
+        let create_shmem = |ty: u64, op: &'static str| -> Result<DeviceShmemData, TransportError> {
+            let mut raw = [0u8; core::mem::size_of::<DeviceShmemData>()];
+            let _ = client.call_method(SEL_CREATE_SHMEM, op, &[CTRL_BYTES, ty], &[], &mut raw)?;
+            Ok(DeviceShmemData {
+                shmem_cpu_va: u64::from_le_bytes([
+                    raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+                ]),
+                shmem_length: u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]),
+                shmem_id: u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]),
+            })
+        };
+        let seg_shmems = [
+            create_shmem(0, "sel 14 seg_list shmem 0")?,
+            create_shmem(0, "sel 14 seg_list shmem 1")?,
+            create_shmem(0, "sel 14 seg_list shmem 2")?,
+            create_shmem(0, "sel 14 seg_list shmem 3")?,
+        ];
+        let cmd_shmem = create_shmem(1, "sel 14 cmd_buf shmem")?;
+
+        // 2. Six GPU resources: unified Pool 5 `global`, `uniform`, `cdm`, `aux` + Pool 1 `code`,
+        //    `pipeline`.
+        let alloc = |op: &'static str,
+                     args: NewResourceArgs|
+         -> Result<NewResourceReturnData, TransportError> {
+            let in_bytes = args.to_bytes();
+            let mut out_bytes = [0u8; core::mem::size_of::<NewResourceReturnData>()];
+            let _ = client.call_method(SEL_NEW_RESOURCE, op, &[], &in_bytes, &mut out_bytes)?;
+            Ok(NewResourceReturnData::from_bytes(&out_bytes))
+        };
+        let res_global = alloc("sel 9 global", NewResourceArgs::data_buffer(data_bytes))?;
+        let res_uniform = alloc("sel 9 uniform", NewResourceArgs::data_buffer(CTRL_BYTES))?;
+        let res_cdm = alloc("sel 9 cdm_stream", NewResourceArgs::data_buffer(CTRL_BYTES))?;
+        let res_aux = alloc("sel 9 aux_buf", NewResourceArgs::data_buffer(CTRL_BYTES))?;
+        let res_code = alloc("sel 9 usc_code", NewResourceArgs::usc_code_heap(CTRL_BYTES))?;
+        let res_pipeline = alloc("sel 9 pipeline", NewResourceArgs::pipeline_heap(CTRL_BYTES))?;
+
+        let base_code_off = u32::try_from(res_code.gpu_va)
+            .map_err(|_| TransportError::PreSubmitRejected("code offset > u32".to_owned()))?;
+        let base_pipe_off = u32::try_from(res_pipeline.gpu_va)
+            .map_err(|_| TransportError::PreSubmitRejected("pipeline offset > u32".to_owned()))?;
+
+        let bindings = [
+            ResourceBinding {
+                res_id: res_global.resource_id,
+                flags: RESOURCE_FLAG_COMPUTE_RW,
+            },
+            ResourceBinding {
+                res_id: res_uniform.resource_id,
+                flags: RESOURCE_FLAG_COMPUTE_RO,
+            },
+            ResourceBinding {
+                res_id: res_cdm.resource_id,
+                flags: RESOURCE_FLAG_COMPUTE_RO,
+            },
+            ResourceBinding {
+                res_id: res_aux.resource_id,
+                flags: RESOURCE_FLAG_COMPUTE_RW,
+            },
+            ResourceBinding {
+                res_id: res_code.resource_id,
+                flags: RESOURCE_FLAG_COMPUTE_RO,
+            },
+            ResourceBinding {
+                res_id: res_pipeline.resource_id,
+                flags: RESOURCE_FLAG_COMPUTE_RO,
+            },
+        ];
+        let hw_hdr = HardwareKernelCommandHeader::default();
+        let compute_cmd = ComputeHardwareKernelCommand {
+            cdm_stream_start_va: res_cdm.gpu_va,
+            aux_buf_va: res_aux.gpu_va,
+            cdm_stream_end_va: res_cdm.gpu_va + SILICON_CDM_ACTIVE_BYTES as u64,
+            uniform_table_base_va: res_uniform.gpu_va,
+            ..ComputeHardwareKernelCommand::default()
+        };
+        let owned = [
+            MemoryRange {
+                res_id: res_global.resource_id,
+                gpu_va: res_global.gpu_va,
+                size: data_bytes,
+                is_code_heap: false,
+            },
+            MemoryRange {
+                res_id: res_uniform.resource_id,
+                gpu_va: res_uniform.gpu_va,
+                size: CTRL_BYTES,
+                is_code_heap: false,
+            },
+            MemoryRange {
+                res_id: res_cdm.resource_id,
+                gpu_va: res_cdm.gpu_va,
+                size: CTRL_BYTES,
+                is_code_heap: false,
+            },
+            MemoryRange {
+                res_id: res_aux.resource_id,
+                gpu_va: res_aux.gpu_va,
+                size: CTRL_BYTES,
+                is_code_heap: false,
+            },
+            MemoryRange {
+                res_id: res_code.resource_id,
+                gpu_va: POOL1_USC_EXEC_BASE + res_code.gpu_va,
+                size: CTRL_BYTES,
+                is_code_heap: true,
+            },
+            MemoryRange {
+                res_id: res_pipeline.resource_id,
+                gpu_va: POOL1_USC_EXEC_BASE + res_pipeline.gpu_va,
+                size: CTRL_BYTES,
+                is_code_heap: false,
+            },
+        ];
+
+        // 3. Re-encode USC descriptors, rebase uniforms, and run mandatory pre-submit verification
+        //    on EVERY kernel in the batch before touching GPU memory.
+        let verify_seg = BuiltSegmentList::build(
+            initial_seg_gid,
+            0,
+            CMD_TOTAL_BYTES,
+            CTRL_BYTES as u32,
+            &bindings,
+        )
+        .map_err(|e| TransportError::PreSubmitRejected(e.to_string()))?;
+
+        let mut code_blob = vec![0u8; kernels.len() * (CODE_STRIDE as usize)];
+        let mut pipe_blob = vec![0u8; kernels.len() * (PIPE_STRIDE as usize)];
+        let mut prepared = Vec::with_capacity(kernels.len());
+
+        for (slot, k) in kernels.iter().enumerate() {
+            let code_slot_off = (slot as u32) * CODE_STRIDE;
+            let pipe_slot_off = (slot as u32) * PIPE_STRIDE;
+            let (patched_bin, cdm) = super::prepare_live_kernel_slot(
+                &k.kernel.binary,
+                res_uniform.gpu_va,
+                base_code_off + code_slot_off,
+                base_pipe_off + pipe_slot_off,
+                k.grid,
+                k.block,
+            )?;
+            let rebased_u = super::rebase_uniform_buffer(
+                &k.uniform_template,
+                &k.rebase_offsets,
+                res_global.gpu_va,
+            )?;
+            verify_silicon_compute_submission(
+                &hw_hdr,
+                &compute_cmd,
+                &verify_seg,
+                &owned,
+                &patched_bin,
+                &cdm,
+                POOL1_USC_EXEC_BASE,
+                res_global.gpu_va,
+            )
+            .map_err(|e| TransportError::PreSubmitRejected(format!("{}: {e}", k.id)))?;
+
+            let c_off = code_slot_off as usize;
+            code_blob[c_off..c_off + patched_bin.code.len()].copy_from_slice(&patched_bin.code);
+            let p_off = pipe_slot_off as usize;
+            pipe_blob[p_off..p_off + patched_bin.usc_descriptor.len()]
+                .copy_from_slice(&patched_bin.usc_descriptor);
+            prepared.push((k.id.clone(), rebased_u, cdm));
+        }
+
+        // 4. Write static cmd_buf, pre-zeroed 4-slot seg_shmems, aux, code_blob, and pipe_blob.
+        let mut cmd_buf = [0u8; CMD_TOTAL_BYTES as usize];
+        let k_hdr = KernelCommandHeader {
+            cmd_type: SEG_CMD_TYPE_AGX_HW,
+            cmd_size: CMD_TOTAL_BYTES,
+        };
+        cmd_buf[0x000..0x008].copy_from_slice(&k_hdr.to_bytes());
+        cmd_buf[0x008..0x0c8].copy_from_slice(&hw_hdr.to_bytes());
+        cmd_buf[0x0c8..0x338].copy_from_slice(&compute_cmd.to_bytes());
+        for (va, cap, data) in [
+            (cmd_shmem.shmem_cpu_va, CTRL_LEN, cmd_buf.as_slice()),
+            (seg_shmems[0].shmem_cpu_va, CTRL_LEN, &[][..]),
+            (seg_shmems[1].shmem_cpu_va, CTRL_LEN, &[][..]),
+            (seg_shmems[2].shmem_cpu_va, CTRL_LEN, &[][..]),
+            (seg_shmems[3].shmem_cpu_va, CTRL_LEN, &[][..]),
+            (res_aux.cpu_va, CTRL_LEN, &[][..]),
+            (res_code.cpu_va, CTRL_LEN, code_blob.as_slice()),
+            (res_pipeline.cpu_va, CTRL_LEN, pipe_blob.as_slice()),
+        ] {
+            // SAFETY: Each `(va, cap)` is a live writable mapping owned by `client`.
+            unsafe {
+                zero_and_write_mapped(va, cap, data)?;
+            }
+        }
+
+        let mut global_init_guarded = Vec::with_capacity(global_with_guards_len);
+        global_init_guarded.extend_from_slice(global_init);
+        for _ in 0..4 {
+            global_init_guarded.extend_from_slice(&GUARD_WORD.to_le_bytes());
+        }
+
+        let mut token_seq: u64 = 0x7777_0000;
+        let mut seg_slot: usize = 0;
+        let mut dispatch_idx: u32 = 0;
+        let mut submit_and_wait = || -> Result<u64, TransportError> {
+            dispatch_idx += 1;
+            let cur_seg = seg_shmems[seg_slot];
+            seg_slot = (seg_slot + 1) % seg_shmems.len();
+            let (list_gid, seg_gid) = alloc_two_gids()?;
+            let seg =
+                BuiltSegmentList::build(seg_gid, 0, CMD_TOTAL_BYTES, CTRL_BYTES as u32, &bindings)
+                    .map_err(|e| TransportError::PreSubmitRejected(e.to_string()))?;
+            let mut seg_buf = [0u8; 0x100];
+            let seg_len = seg
+                .encode_into(list_gid, &mut seg_buf)
+                .map_err(|e| TransportError::PreSubmitRejected(e.to_string()))?;
+            // SAFETY: `cur_seg.shmem_cpu_va` is pre-zeroed from our 4-slot ring and no job is
+            // in flight on this slot.
+            unsafe {
+                write_mapped_prefix(cur_seg.shmem_cpu_va, CTRL_LEN, &seg_buf[..seg_len])?;
+            }
+            fence(Ordering::Release);
+
+            token_seq += 2;
+            let sched_tok = token_seq - 1;
+            let comp_tok = token_seq;
+            let submit_args = SubmitCommandBufferArgs {
+                cmd_buf_shmem_id: cmd_shmem.shmem_id,
+                seg_list_shmem_id: cur_seg.shmem_id,
+                aux_shmem_id: 0,
+                scheduled_notify_token: sched_tok,
+                completed_notify_token: comp_tok,
+                ..SubmitCommandBufferArgs::default()
+            };
+            let submit_raw = submit_args.to_bytes();
+            let mut trap_out_status: u32 = 0xffff_ffff;
+            let args_ptr = submit_raw.as_ptr() as usize;
+            let status_ptr = (&mut trap_out_status as *mut u32) as usize;
+            // SAFETY: `client.conn` is open; `submit_raw` is 64 B and `trap_out_status` is 4 B.
+            let kr = unsafe {
+                IOConnectTrap4(
+                    client.conn,
+                    TRAP_SUBMIT_COMMAND_BUFFER,
+                    queue_id as usize,
+                    submit_raw.len(),
+                    args_ptr,
+                    status_ptr,
+                )
+            };
+            if kr != 0 {
+                return Err(TransportError::IoKitFailed {
+                    op: "trap 0 t_submit_command_buffer",
+                    kern_return: kr,
+                });
+            }
+            if trap_out_status != 0 {
+                return Err(TransportError::TrapStatusFailed(trap_out_status));
+            }
+            // SAFETY: `ring_cpu_va` is the live `IOSharedDataQueue` mapping.
+            let (_sched, entry) = unsafe {
+                poll_notification_ring(ring_cpu_va, sched_tok, comp_tok, Duration::from_secs(2))
+            }?;
+            if entry.status != 0 {
+                return Err(TransportError::CompletionUncertain(format!(
+                    "live batch dispatch #{dispatch_idx} status {:#x}",
+                    entry.status
+                )));
+            }
+            fence(Ordering::Acquire);
+            Ok(entry.timestamp_1_ns.saturating_sub(entry.timestamp_0_ns))
+        };
+
+        let check_guards = |raw: &[u8]| -> bool {
+            let base = global_init.len();
+            if raw.len() < base + 16 {
+                return false;
+            }
+            (0..4).all(|g| {
+                let o = base + g * 4;
+                u32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]) == GUARD_WORD
+            })
+        };
+
+        // 5. Execute each kernel: 1 verify dispatch + readback + `iters` timed dispatches.
+        let mut results = Vec::with_capacity(prepared.len());
+        let mut read_buf = vec![0u8; global_with_guards_len];
+
+        for (id, rebased_u, cdm) in prepared {
+            for (va, cap, data) in [
+                (res_global.cpu_va, data_len, global_init_guarded.as_slice()),
+                (res_uniform.cpu_va, CTRL_LEN, rebased_u.as_slice()),
+                (res_cdm.cpu_va, CTRL_LEN, cdm.as_slice()),
+            ] {
+                // SAFETY: All mapped buffers are live writable allocations and prior job finished.
+                unsafe {
+                    zero_and_write_mapped(va, cap, data)?;
+                }
+            }
+
+            if let Err(e) = submit_and_wait() {
+                std::mem::forget(client);
+                return Err(e);
+            }
+            // SAFETY: `res_global.cpu_va` is a live `data_len`-byte mapping and GPU completed.
+            unsafe {
+                read_mapped_bytes(res_global.cpu_va, &mut read_buf)?;
+            }
+            let guards_after_verify = check_guards(&read_buf);
+            let output_global = read_buf[..global_init.len()].to_vec();
+
+            let mut gpu_samples = Vec::with_capacity(iters as usize);
+            let mut wall_samples = Vec::with_capacity(iters as usize);
+            for _ in 0..iters {
+                let t0 = Instant::now();
+                let ns = match submit_and_wait() {
+                    Ok(v) => v,
+                    Err(e) => {
+                        std::mem::forget(client);
+                        return Err(e);
+                    }
+                };
+                wall_samples.push(t0.elapsed().as_micros() as u64);
+                gpu_samples.push(ns);
+            }
+            // SAFETY: `res_global.cpu_va` is a live `data_len`-byte mapping and GPU completed.
+            unsafe {
+                read_mapped_bytes(res_global.cpu_va, &mut read_buf)?;
+            }
+            let guards_ok = guards_after_verify && check_guards(&read_buf);
+
+            gpu_samples.sort_unstable();
+            wall_samples.sort_unstable();
+            let p50_idx = gpu_samples.len() / 2;
+            let p90_idx = ((gpu_samples.len() * 9) / 10).min(gpu_samples.len().saturating_sub(1));
+            results.push(super::LiveKernelMetrics {
+                id,
+                gpu_min_ns: gpu_samples.first().copied().unwrap_or(0),
+                gpu_p50_ns: gpu_samples.get(p50_idx).copied().unwrap_or(0),
+                gpu_p90_ns: gpu_samples.get(p90_idx).copied().unwrap_or(0),
+                wall_med_us: wall_samples
+                    .get(wall_samples.len() / 2)
+                    .copied()
+                    .unwrap_or(0),
+                output_global,
+                guards_ok,
+            });
+        }
+
+        // 6. Strict reverse-order teardown.
+        let del_q = client.call_method(
+            SEL_DELETE_COMMAND_QUEUE,
+            "sel 8 s_delete_command_queue",
+            &[u64::from(queue_id)],
+            &[],
+            &mut [],
+        );
+        let del_nq = client.call_method(
+            SEL_DESTROY_NOTIFICATION_QUEUE,
+            "sel 17 s_destroy_notificationqueue",
+            &[u64::from(nq_id)],
+            &[],
+            &mut [],
+        );
+        let del_cmd = client.call_method(
+            SEL_DESTROY_SHMEM,
+            "sel 15 cmd_buf shmem",
+            &[u64::from(cmd_shmem.shmem_id)],
+            &[],
+            &mut [],
+        );
+        let mut del_seg: Result<usize, TransportError> = Ok(0);
+        for sh in seg_shmems {
+            if let Err(e) = client.call_method(
+                SEL_DESTROY_SHMEM,
+                "sel 15 seg_list shmem",
+                &[u64::from(sh.shmem_id)],
+                &[],
+                &mut [],
+            ) && del_seg.is_ok()
+            {
+                del_seg = Err(e);
+            }
+        }
+        let mut del_res_err: Option<TransportError> = None;
+        for id in [
+            res_pipeline.resource_id,
+            res_code.resource_id,
+            res_aux.resource_id,
+            res_cdm.resource_id,
+            res_uniform.resource_id,
+            res_global.resource_id,
+        ] {
+            if let Err(e) = client.call_method(
+                SEL_DELETE_RESOURCE,
+                "sel 10 s_delete_resource",
+                &[u64::from(id)],
+                &[],
+                &mut [],
+            ) && del_res_err.is_none()
+            {
+                del_res_err = Some(e);
+            }
+        }
+        drop(client);
+
+        let _ = del_q?;
+        let _ = del_nq?;
+        let _ = del_cmd?;
+        let _ = del_seg?;
+        if let Some(e) = del_res_err {
+            return Err(e);
+        }
+
+        let (post_rc, _) = read_gpu_health()?;
+        if post_rc != s1.pre_recovery_count {
+            return Err(TransportError::RecoveryCountChanged {
+                before: s1.pre_recovery_count,
+                after: post_rc,
+            });
+        }
+
+        Ok(super::LiveBatchReport {
+            device_name: s1.device_name,
+            timed_iters: iters,
+            results,
+            pre_recovery_count: s1.pre_recovery_count,
+            post_recovery_count: post_rc,
+        })
+    }
 }
 
 /// Runs the `S1` read-only user-client probe on an allow-listed Apple Silicon host.
@@ -3190,6 +3867,28 @@ pub fn run_d2_ptx_and_shared() -> Result<D2Report, TransportError> {
     }
     #[cfg(not(all(target_os = "macos", feature = "live-iogpu-s3")))]
     {
+        Err(TransportError::DisarmedBuild)
+    }
+}
+
+/// Runs and benchmarks up to [`MAX_LIVE_BATCH_KERNELS`] arbitrary compiled silicon G13 KIR/PTX
+/// kernels in a single gated IOGPU session against a unified Pool 5 `global` buffer, with full
+/// pre-submit verification, trailing guard checks, and pre/post `recoveryCount` gating.
+///
+/// # Errors
+/// Returns [`TransportError::DisarmedBuild`] unless compiled with `--features live-iogpu-s3`.
+pub fn run_live_kir_batch(
+    global_init: &[u8],
+    kernels: &[LiveKernelInput],
+    timed_iters: u32,
+) -> Result<LiveBatchReport, TransportError> {
+    #[cfg(all(target_os = "macos", feature = "live-iogpu-s3"))]
+    {
+        iokit::run_live_kir_batch_inner(global_init, kernels, timed_iters)
+    }
+    #[cfg(not(all(target_os = "macos", feature = "live-iogpu-s3")))]
+    {
+        let _ = (global_init, kernels, timed_iters);
         Err(TransportError::DisarmedBuild)
     }
 }

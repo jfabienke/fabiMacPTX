@@ -746,8 +746,9 @@ EXIT:
 #[test]
 fn default_build_is_disarmed_and_refuses_without_go_env() {
     use agx_iogpu::transport::{
-        TransportError, run_d1_vecadd_soak, run_d2_ptx_and_shared, run_s1_readonly,
-        run_s2_objects_only, run_s2b_resources_only, run_s3_write_magic, verify_live_host,
+        TransportError, run_d1_vecadd_soak, run_d2_ptx_and_shared, run_live_kir_batch,
+        run_s1_readonly, run_s2_objects_only, run_s2b_resources_only, run_s3_write_magic,
+        verify_live_host,
     };
 
     assert_eq!(run_s1_readonly(), Err(TransportError::DisarmedBuild));
@@ -759,5 +760,105 @@ fn default_build_is_disarmed_and_refuses_without_go_env() {
     );
     assert_eq!(run_d1_vecadd_soak(16), Err(TransportError::DisarmedBuild));
     assert_eq!(run_d2_ptx_and_shared(), Err(TransportError::DisarmedBuild));
+    assert_eq!(
+        run_live_kir_batch(&[], &[], 4),
+        Err(TransportError::DisarmedBuild)
+    );
     assert_eq!(verify_live_host(), Err(TransportError::MissingGoEnv));
+}
+
+#[test]
+fn prepare_live_kernel_slot_and_rebase_uniform_work_offline() {
+    use agx_codegen::{LowerConfig, UscDescriptor, compile_ptx_to_silicon};
+    use agx_iogpu::transport::{prepare_live_kernel_slot, rebase_uniform_buffer};
+
+    const VEC_ADD_PTX: &str = r"
+        .version 7.8
+        .target sm_80
+        .address_size 64
+        .visible .entry vadd(
+            .param .u32 p_n,
+            .param .u64 p_a,
+            .param .u64 p_b
+        ) {
+            .reg .u32 %r<4>;
+            .reg .u64 %rd<6>;
+            .reg .f32 %f<4>;
+            .reg .pred %p0;
+            ld.param.u32 %r0, [p_n];
+            mov.u32 %r1, %ctaid.x;
+            mov.u32 %r2, %ntid.x;
+            mov.u32 %r3, %tid.x;
+            mad.lo.u32 %r1, %r1, %r2, %r3;
+            setp.ge.u32 %p0, %r1, %r0;
+            @%p0 bra DONE;
+            ld.param.u64 %rd0, [p_a];
+            ld.param.u64 %rd1, [p_b];
+            cvt.u64.u32 %rd2, %r1;
+            shl.b64 %rd2, %rd2, 2;
+            add.u64 %rd3, %rd0, %rd2;
+            add.u64 %rd4, %rd1, %rd2;
+            ld.global.f32 %f0, [%rd3];
+            ld.global.f32 %f1, [%rd4];
+            add.f32 %f2, %f0, %f1;
+            st.global.f32 [%rd4], %f2;
+        DONE:
+            ret;
+        }
+    ";
+
+    let lowered = compile_ptx_to_silicon(VEC_ADD_PTX, LowerConfig::default()).expect("compile");
+    let live_u = POOL5_DATA_BASE + 0x8000;
+    let (patched, cdm) = prepare_live_kernel_slot(
+        &lowered.binary,
+        live_u,
+        0x400,
+        0x100,
+        [16, 1, 1],
+        [64, 1, 1],
+    )
+    .expect("prepare slot");
+    let usc = UscDescriptor::decode(&patched.usc_descriptor).expect("decode patched usc");
+    assert_eq!(usc.uniform_gpu_va, live_u);
+    assert_eq!(usc.shader_pc_offset, 0x400);
+    // CDM grid word 2 must hold total threads = 16 * 64 = 1024.
+    assert_eq!(u32::from_le_bytes([cdm[8], cdm[9], cdm[10], cdm[11]]), 1024);
+    assert_eq!(u32::from_le_bytes([cdm[20], cdm[21], cdm[22], cdm[23]]), 64);
+
+    // Uniform buffer rebasing adds `global_gpu_va` to buffer pointer slots only.
+    let mut tmpl = vec![0u8; 24];
+    tmpl[0..4].copy_from_slice(&1024u32.to_le_bytes());
+    tmpl[8..16].copy_from_slice(&0x0100u64.to_le_bytes());
+    tmpl[16..24].copy_from_slice(&0x1200u64.to_le_bytes());
+    let rebased = rebase_uniform_buffer(&tmpl, &[8, 16], POOL5_DATA_BASE).expect("rebase");
+    assert_eq!(
+        u32::from_le_bytes([rebased[0], rebased[1], rebased[2], rebased[3]]),
+        1024
+    );
+    assert_eq!(
+        u64::from_le_bytes([
+            rebased[8],
+            rebased[9],
+            rebased[10],
+            rebased[11],
+            rebased[12],
+            rebased[13],
+            rebased[14],
+            rebased[15],
+        ]),
+        POOL5_DATA_BASE + 0x0100
+    );
+    assert_eq!(
+        u64::from_le_bytes([
+            rebased[16],
+            rebased[17],
+            rebased[18],
+            rebased[19],
+            rebased[20],
+            rebased[21],
+            rebased[22],
+            rebased[23],
+        ]),
+        POOL5_DATA_BASE + 0x1200
+    );
 }

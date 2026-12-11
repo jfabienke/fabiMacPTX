@@ -224,7 +224,7 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
     })
 }
 
-pub fn pack_params_for_kernel(kernel: &Kernel, case: &CaseSpec) -> Result<Vec<u8>, String> {
+fn pack_params_inner(kernel: &Kernel, case: &CaseSpec) -> Result<(Vec<u8>, Vec<usize>), String> {
     if case.params_raw.len() != kernel.params.len() {
         return Err(format!(
             "case provides {} params, kernel `{}` expects {}",
@@ -234,8 +234,10 @@ pub fn pack_params_for_kernel(kernel: &Kernel, case: &CaseSpec) -> Result<Vec<u8
         ));
     }
     let mut out = vec![0u8; kernel.layout.param];
+    let mut rebase_offsets = Vec::new();
     for (desc, raw) in kernel.params.iter().zip(case.params_raw.iter()) {
         let obj = raw.as_obj()?;
+        let mut is_buf = false;
         let bytes: Vec<u8> = if let Some(v) = obj.get("u32") {
             v.as_u32()?.to_le_bytes().to_vec()
         } else if let Some(v) = obj.get("i32") {
@@ -250,6 +252,7 @@ pub fn pack_params_for_kernel(kernel: &Kernel, case: &CaseSpec) -> Result<Vec<u8
                 .buffers
                 .get(name)
                 .ok_or_else(|| format!("param references unknown buffer `{name}`"))?;
+            is_buf = true;
             off.to_le_bytes().to_vec()
         } else {
             return Err(format!(
@@ -267,8 +270,36 @@ pub fn pack_params_for_kernel(kernel: &Kernel, case: &CaseSpec) -> Result<Vec<u8
         }
         let off = desc.offset as usize;
         out[off..off + bytes.len()].copy_from_slice(&bytes);
+        if is_buf {
+            rebase_offsets.push(off);
+        }
     }
-    Ok(out)
+    Ok((out, rebase_offsets))
+}
+
+pub fn pack_params_for_kernel(kernel: &Kernel, case: &CaseSpec) -> Result<Vec<u8>, String> {
+    let (bytes, _) = pack_params_inner(kernel, case)?;
+    Ok(bytes)
+}
+
+pub fn pack_uniform_template_for_live(
+    kernel: &Kernel,
+    uniform_regs: u16,
+    ntid_uniform_base: u8,
+    case: &CaseSpec,
+) -> Result<(Vec<u8>, Vec<usize>), String> {
+    let (param_bytes, rebase_offsets) = pack_params_inner(kernel, case)?;
+    let total_bytes = usize::from(uniform_regs) * 4;
+    let ntid_off = usize::from(ntid_uniform_base) * 4;
+    if param_bytes.len() > total_bytes || ntid_off + 12 > total_bytes {
+        return Err("uniform buffer layout smaller than params + ntid".to_owned());
+    }
+    let mut out = vec![0u8; total_bytes];
+    out[..param_bytes.len()].copy_from_slice(&param_bytes);
+    out[ntid_off..ntid_off + 4].copy_from_slice(&case.launch.block[0].to_le_bytes());
+    out[ntid_off + 4..ntid_off + 8].copy_from_slice(&case.launch.block[1].to_le_bytes());
+    out[ntid_off + 8..ntid_off + 12].copy_from_slice(&case.launch.block[2].to_le_bytes());
+    Ok((out, rebase_offsets))
 }
 
 fn f32_ulp_diff(a_bits: u32, b_bits: u32) -> u32 {
