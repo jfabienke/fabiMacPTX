@@ -8,11 +8,41 @@
 
 use crate::mir::{VBlock, VInst, VProgram, VReg};
 
+/// Scheduling heuristic policy for [`schedule_program_with_policy`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SchedulePolicy {
+    /// Ready-cycle + critical-path height (default `-O2`).
+    #[default]
+    CriticalPath,
+    /// Prioritizes instructions that kill/consume live vregs to reduce peak GPR pressure.
+    MinRegPressure,
+    /// Hoists memory loads and address calculations ahead of ALU work to maximize MLP.
+    LoadHoist,
+    /// Preserves original block instruction order (no reordering).
+    ProgramOrder,
+}
+
+impl SchedulePolicy {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CriticalPath => "crit",
+            Self::MinRegPressure => "min_reg",
+            Self::LoadHoist => "load_hoist",
+            Self::ProgramOrder => "order",
+        }
+    }
+}
+
 /// Statistics reported by [`schedule_program`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ScheduleStats {
     pub blocks_scheduled: usize,
     pub insts_reordered: usize,
+}
+
+fn is_load(inst: VInst) -> bool {
+    matches!(inst, VInst::DeviceLoad { .. } | VInst::LocalLoad { .. })
 }
 
 fn is_store(inst: VInst) -> bool {
@@ -26,9 +56,9 @@ fn is_barrier(inst: VInst) -> bool {
     )
 }
 
-fn schedule_block(block: &mut VBlock) -> usize {
+fn schedule_block(block: &mut VBlock, policy: SchedulePolicy) -> usize {
     let n = block.insts.len();
-    if n <= 1 {
+    if n <= 1 || policy == SchedulePolicy::ProgramOrder {
         return 0;
     }
 
@@ -107,24 +137,54 @@ fn schedule_block(block: &mut VBlock) -> usize {
         height[i] = h;
     }
 
-    // List schedule: pick ready node with smallest `max(earliest, cur_cycle)` and largest `height`.
+    // Precompute per-instruction priority scores according to `policy`.
+    let mut use_count = vec![0usize; n];
+    for i in 0..n {
+        use_count[i] = uses[i].len();
+    }
+    let priority = |idx: usize| -> i64 {
+        match policy {
+            SchedulePolicy::CriticalPath => i64::from(height[idx]),
+            SchedulePolicy::MinRegPressure => {
+                // Favor instructions that consume more inputs (shortening live ranges) and define
+                // fewer new values, with critical-path height as tie-breaker.
+                let def_pen: i64 = if defs[idx].is_some() { 2 } else { 0 };
+                let kill_bonus: i64 = (use_count[idx] as i64) * 3;
+                (kill_bonus - def_pen) * 100 + i64::from(height[idx])
+            }
+            SchedulePolicy::LoadHoist => {
+                let load_bonus: i64 = if is_load(insts[idx]) {
+                    1000
+                } else if succ[idx].iter().any(|&(v, _)| is_load(insts[v])) {
+                    500
+                } else {
+                    0
+                };
+                load_bonus + i64::from(height[idx])
+            }
+            SchedulePolicy::ProgramOrder => -(idx as i64),
+        }
+    };
+
+    // List schedule: pick ready node with smallest `max(earliest, cur_cycle)` and highest policy
+    // priority.
     let mut ready: Vec<usize> = (0..n).filter(|&i| in_deg[i] == 0).collect();
     let mut earliest = vec![0u32; n];
     let mut order = Vec::with_capacity(n);
     let mut cur_cycle = 0u32;
 
     while !ready.is_empty() {
-        // Choose the best candidate: first prefer already-ready (`earliest <= cur_cycle`),
-        // then highest critical-path `height`, then original program order for determinism.
         let mut best_pos = 0usize;
         for pos in 1..ready.len() {
             let a = ready[best_pos];
             let b = ready[pos];
             let a_wait = earliest[a].saturating_sub(cur_cycle);
             let b_wait = earliest[b].saturating_sub(cur_cycle);
+            let pa = priority(a);
+            let pb = priority(b);
             let better = (b_wait < a_wait)
-                || (b_wait == a_wait && height[b] > height[a])
-                || (b_wait == a_wait && height[b] == height[a] && b < a);
+                || (b_wait == a_wait && pb > pa)
+                || (b_wait == a_wait && pb == pa && b < a);
             if better {
                 best_pos = pos;
             }
@@ -157,13 +217,18 @@ fn schedule_block(block: &mut VBlock) -> usize {
     reordered
 }
 
-/// Schedules every basic block in `prog`.
-pub fn schedule_program(prog: &mut VProgram) -> ScheduleStats {
+/// Schedules every basic block in `prog` using the specified [`SchedulePolicy`].
+pub fn schedule_program_with_policy(prog: &mut VProgram, policy: SchedulePolicy) -> ScheduleStats {
     let mut stats = ScheduleStats::default();
     for block in &mut prog.blocks {
-        let moved = schedule_block(block);
+        let moved = schedule_block(block, policy);
         stats.blocks_scheduled += 1;
         stats.insts_reordered += moved;
     }
     stats
+}
+
+/// Schedules every basic block in `prog` using [`SchedulePolicy::CriticalPath`].
+pub fn schedule_program(prog: &mut VProgram) -> ScheduleStats {
+    schedule_program_with_policy(prog, SchedulePolicy::CriticalPath)
 }

@@ -7,6 +7,31 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::isa::{AgxInst, BaseAddr, MAX_GPR, Reg, Src};
 use crate::mir::{VBase, VInst, VProgram, VReg, VSrc, VTerm};
 
+/// Scoreboard slot assignment policy for async device memory operations.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ScoreboardPolicy {
+    /// Round-robin across 8 logical scoreboard slots (`0..=7`, default `-O2`).
+    #[default]
+    RoundRobin,
+    /// Batch consecutive independent loads onto slot `0` so a single `wait 0` retires all
+    /// outstanding loads at once (reduces code size and wait overhead on G13).
+    BatchSlotZero,
+    /// Alternate across Apple G13's 2 hardware scoreboard slots (`0` and `1`), waiting only on
+    /// register hazards.
+    DualSlot,
+}
+
+impl ScoreboardPolicy {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RoundRobin => "rr8",
+            Self::BatchSlotZero => "batch0",
+            Self::DualSlot => "dual2",
+        }
+    }
+}
+
 /// Statistics reported by [`allocate_and_emit`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RegAllocStats {
@@ -103,7 +128,14 @@ fn compute_liveness(prog: &VProgram) -> (Vec<BTreeSet<VReg>>, Vec<BTreeSet<VReg>
 }
 
 /// Runs Chaitin-Briggs graph coloring (`K = 128`) with move-preference coalescing.
-pub fn color_vregs(prog: &VProgram) -> Result<(BTreeMap<VReg, u8>, RegAllocStats), RegAllocError> {
+/// Colors virtual registers using Chaitin-Briggs graph coloring with optional move coalescing.
+///
+/// # Errors
+/// Returns [`RegAllocError`] if register pressure exceeds G13's 128 physical GPRs.
+pub fn color_vregs_with_options(
+    prog: &VProgram,
+    coalesce_moves: bool,
+) -> Result<(BTreeMap<VReg, u8>, RegAllocStats), RegAllocError> {
     let (_live_in, live_out) = compute_liveness(prog);
 
     let mut adj: BTreeMap<VReg, BTreeSet<VReg>> = BTreeMap::new();
@@ -192,17 +224,21 @@ pub fn color_vregs(prog: &VProgram) -> Result<(BTreeMap<VReg, u8>, RegAllocStats
             }
         }
 
-        // Prefer a move-related partner's color if legal (eliminates `Mov`!).
-        let preferred = move_partners.get(&v).and_then(|partners| {
-            partners.iter().find_map(|p| {
-                let &c = colors.get(p)?;
-                if !forbidden[usize::from(c)] {
-                    Some(c)
-                } else {
-                    None
-                }
+        // Prefer a move-related partner's color if legal and coalescing is enabled.
+        let preferred = if coalesce_moves {
+            move_partners.get(&v).and_then(|partners| {
+                partners.iter().find_map(|p| {
+                    let &c = colors.get(p)?;
+                    if !forbidden[usize::from(c)] {
+                        Some(c)
+                    } else {
+                        None
+                    }
+                })
             })
-        });
+        } else {
+            None
+        };
 
         let chosen = match preferred {
             Some(c) => c,
@@ -237,6 +273,14 @@ pub fn color_vregs(prog: &VProgram) -> Result<(BTreeMap<VReg, u8>, RegAllocStats
     Ok((colors, stats))
 }
 
+/// Colors virtual registers using Chaitin-Briggs graph coloring with move coalescing enabled.
+///
+/// # Errors
+/// Returns [`RegAllocError`] if register pressure exceeds G13's 128 physical GPRs.
+pub fn color_vregs(prog: &VProgram) -> Result<(BTreeMap<VReg, u8>, RegAllocStats), RegAllocError> {
+    color_vregs_with_options(prog, true)
+}
+
 enum EmitItem {
     Real(AgxInst),
     Jump(usize),
@@ -253,13 +297,18 @@ impl EmitItem {
     }
 }
 
-/// Runs graph-coloring RA, emits physical `AgxInst`s with automatic minimal scoreboard `Wait`s,
-/// drops coalesced `Mov rX, rX` self-copies, and patches PC-relative branch offsets.
+/// Runs graph-coloring RA with configurable move coalescing and scoreboard policy, emits physical
+/// `AgxInst`s with automatic minimal scoreboard `Wait`s, drops coalesced `Mov rX, rX` self-copies,
+/// and patches PC-relative branch offsets.
 ///
 /// # Errors
 /// Returns [`RegAllocError`] if coloring fails.
-pub fn allocate_and_emit(prog: &VProgram) -> Result<(Vec<AgxInst>, RegAllocStats), RegAllocError> {
-    let (colors, stats) = color_vregs(prog)?;
+pub fn allocate_and_emit_with_options(
+    prog: &VProgram,
+    coalesce_moves: bool,
+    scoreboard_policy: ScoreboardPolicy,
+) -> Result<(Vec<AgxInst>, RegAllocStats), RegAllocError> {
+    let (colors, stats) = color_vregs_with_options(prog, coalesce_moves)?;
     let map_r = |v: VReg| -> Reg { Reg::r32(colors.get(&v).copied().unwrap_or(0)) };
     let map_src = |s: VSrc| -> Src {
         match s {
@@ -426,10 +475,29 @@ pub fn allocate_and_emit(prog: &VProgram) -> Result<(Vec<AgxInst>, RegAllocStats
                     shift,
                     format,
                 } => {
-                    let slot = next_slot & 7;
-                    next_slot = next_slot.wrapping_add(1) & 7;
-                    wait_slot(slot, &mut items, &mut pending_reg_slot, &mut pending_mask);
                     let phys_dst = map_r(dst);
+                    let slot = match scoreboard_policy {
+                        ScoreboardPolicy::RoundRobin => {
+                            let s = next_slot & 7;
+                            next_slot = next_slot.wrapping_add(1) & 7;
+                            wait_slot(s, &mut items, &mut pending_reg_slot, &mut pending_mask);
+                            s
+                        }
+                        ScoreboardPolicy::BatchSlotZero => {
+                            if let Some(s) = pending_reg_slot[usize::from(phys_dst.index)] {
+                                wait_slot(s, &mut items, &mut pending_reg_slot, &mut pending_mask);
+                            }
+                            0
+                        }
+                        ScoreboardPolicy::DualSlot => {
+                            if let Some(s) = pending_reg_slot[usize::from(phys_dst.index)] {
+                                wait_slot(s, &mut items, &mut pending_reg_slot, &mut pending_mask);
+                            }
+                            let s = next_slot & 1;
+                            next_slot = next_slot.wrapping_add(1) & 1;
+                            s
+                        }
+                    };
                     items.push(EmitItem::Real(AgxInst::DeviceLoad {
                         dst: phys_dst,
                         base: map_base(base),
@@ -448,9 +516,20 @@ pub fn allocate_and_emit(prog: &VProgram) -> Result<(Vec<AgxInst>, RegAllocStats
                     shift,
                     format,
                 } => {
-                    let slot = next_slot & 7;
-                    next_slot = next_slot.wrapping_add(1) & 7;
-                    wait_slot(slot, &mut items, &mut pending_reg_slot, &mut pending_mask);
+                    let slot = match scoreboard_policy {
+                        ScoreboardPolicy::RoundRobin => {
+                            let s = next_slot & 7;
+                            next_slot = next_slot.wrapping_add(1) & 7;
+                            wait_slot(s, &mut items, &mut pending_reg_slot, &mut pending_mask);
+                            s
+                        }
+                        ScoreboardPolicy::BatchSlotZero => 0,
+                        ScoreboardPolicy::DualSlot => {
+                            let s = next_slot & 1;
+                            next_slot = next_slot.wrapping_add(1) & 1;
+                            s
+                        }
+                    };
                     items.push(EmitItem::Real(AgxInst::DeviceStore {
                         src: map_r(src),
                         base: map_base(base),
@@ -535,4 +614,12 @@ pub fn allocate_and_emit(prog: &VProgram) -> Result<(Vec<AgxInst>, RegAllocStats
     }
 
     Ok((out, stats))
+}
+
+/// Runs graph-coloring RA with default move coalescing and 8-slot round-robin scoreboards.
+///
+/// # Errors
+/// Returns [`RegAllocError`] if coloring fails.
+pub fn allocate_and_emit(prog: &VProgram) -> Result<(Vec<AgxInst>, RegAllocStats), RegAllocError> {
+    allocate_and_emit_with_options(prog, true, ScoreboardPolicy::RoundRobin)
 }

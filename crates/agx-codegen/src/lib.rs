@@ -36,8 +36,8 @@ pub use lower_kir::{
 };
 pub use mir::{VBase, VBlock, VInst, VProgram, VReg, VSrc, VTerm};
 pub use opt::{
-    OptLevel, OptReport, PeepholeStats, RegAllocError, RegAllocStats, ScheduleStats, UnrollStats,
-    compile_vprogram,
+    OptLevel, OptReport, OptTune, PeepholeStats, RegAllocError, RegAllocStats, SchedulePolicy,
+    ScheduleStats, ScoreboardPolicy, UnrollStats, compile_vprogram,
 };
 pub use sim::{
     CycleEstimate, G13Occupancy, InstMix, SimError, SimMemory, classify_inst_mix,

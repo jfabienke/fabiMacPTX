@@ -4,7 +4,9 @@
 
 mod batch;
 mod case;
+mod evolve;
 mod json;
+mod mutate;
 
 use std::fmt::Write as _;
 use std::fs;
@@ -13,8 +15,9 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use agx_codegen::{
-    G13Occupancy, InstMix, LowerConfig, LoweredKernel, OptLevel, UscDescriptor, classify_inst_mix,
-    estimate_binary_cycles, fnv1a64, g13_occupancy, lower_kir_kernel, lower_kir_to_silicon,
+    G13Occupancy, InstMix, LowerConfig, LoweredKernel, OptLevel, OptTune, SchedulePolicy,
+    ScoreboardPolicy, UscDescriptor, classify_inst_mix, estimate_binary_cycles, fnv1a64,
+    g13_occupancy, lower_kir_kernel, lower_kir_to_silicon,
 };
 use agx_iogpu::transport::{LiveKernelInput, run_live_kir_batch};
 use kir::interp::{FloatMode, run_with_float_mode, static_memory};
@@ -347,6 +350,7 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     let mut g13_mode = false;
     let mut opt_level = OptLevel::O2 { unroll_factor: 4 };
     let mut opt_label = "O2";
+    let mut custom_tune: Option<OptTune> = None;
     let mut interp_only = false;
     let mut show_hex = false;
     let mut live_run = false;
@@ -372,10 +376,50 @@ fn cmd_eval(args: &[String]) -> ExitCode {
             "--O0" => {
                 opt_level = OptLevel::O0;
                 opt_label = "O0";
+                custom_tune = None;
             }
             "--O2" => {
                 opt_level = OptLevel::O2 { unroll_factor: 4 };
                 opt_label = "O2";
+                custom_tune = None;
+            }
+            "--sched" => {
+                i += 1;
+                let sched = match args.get(i).map(String::as_str) {
+                    Some("crit") => SchedulePolicy::CriticalPath,
+                    Some("min_reg") => SchedulePolicy::MinRegPressure,
+                    Some("load_hoist") => SchedulePolicy::LoadHoist,
+                    Some("order") => SchedulePolicy::ProgramOrder,
+                    _ => {
+                        println!(
+                            "{}",
+                            err_json("args", "--sched expects crit|min_reg|load_hoist|order")
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let mut t = custom_tune.unwrap_or_default();
+                t.schedule = sched;
+                custom_tune = Some(t);
+                opt_level = OptLevel::Custom(t);
+                opt_label = "custom";
+            }
+            "--sb" => {
+                i += 1;
+                let sb = match args.get(i).map(String::as_str) {
+                    Some("rr8") => ScoreboardPolicy::RoundRobin,
+                    Some("batch0") => ScoreboardPolicy::BatchSlotZero,
+                    Some("dual2") => ScoreboardPolicy::DualSlot,
+                    _ => {
+                        println!("{}", err_json("args", "--sb expects rr8|batch0|dual2"));
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let mut t = custom_tune.unwrap_or_default();
+                t.scoreboard = sb;
+                custom_tune = Some(t);
+                opt_level = OptLevel::Custom(t);
+                opt_label = "custom";
             }
             "--interp-only" => interp_only = true,
             "--hex" => show_hex = true,
@@ -842,7 +886,7 @@ fn main() -> ExitCode {
             "{}",
             err_json(
                 "args",
-                "subcommands: lower | check | eval | diff | batch | live-bench"
+                "subcommands: lower | check | eval | diff | batch | evolve | live-bench"
             )
         );
         return ExitCode::FAILURE;
@@ -854,6 +898,7 @@ fn main() -> ExitCode {
         "eval" => cmd_eval(rest),
         "diff" => cmd_diff(rest),
         "batch" => batch::cmd_batch(rest),
+        "evolve" => evolve::cmd_evolve(rest),
         "live-bench" => cmd_live_bench(),
         other => {
             println!(

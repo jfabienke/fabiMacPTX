@@ -80,6 +80,10 @@ cargo run --release -p fabimacptx-cli -- diff baseline.kir candidate.kir --case 
 # 3. Parallel batch evaluation (directory or NDJSON via stdin), dedup by G13 code hash, Pareto ranking
 #    Add `--live --iters 16` (with `--features live-iogpu` on a test Mac) to benchmark top-K unique survivors in 1 IOGPU session
 cargo run --release -p fabimacptx-cli -- batch variants.ndjson --case case.json --g13 --O2 --top 8
+
+# 4. Inner-loop MAP-Elites Genetic Algorithm (zero LLM tokens, deterministic --seed, exports top elites for outer LLM loop)
+cargo run --release -p fabimacptx-cli -- evolve examples/kir/saxpy.kir \
+  --case examples/kir/saxpy.case.json --gens 10 --pop 16 --g13 --out-dir /tmp/elites
 ```
 
 ---

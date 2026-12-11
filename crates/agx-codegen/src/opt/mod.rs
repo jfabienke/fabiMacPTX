@@ -11,14 +11,39 @@ pub mod schedule;
 pub mod unroll;
 
 pub use peephole::{PeepholeStats, run_peepholes};
-pub use regalloc::{RegAllocError, RegAllocStats, allocate_and_emit, color_vregs};
-pub use schedule::{ScheduleStats, schedule_program};
+pub use regalloc::{
+    RegAllocError, RegAllocStats, ScoreboardPolicy, allocate_and_emit,
+    allocate_and_emit_with_options, color_vregs, color_vregs_with_options,
+};
+pub use schedule::{SchedulePolicy, ScheduleStats, schedule_program, schedule_program_with_policy};
 pub use unroll::{UnrollStats, unroll_loops};
 
 use crate::mir::VProgram;
 use crate::usc::UscDescriptor;
 use crate::verify::VerifyLimits;
 use crate::{AgxBinary, CodegenError};
+
+/// Fine-grained compiler optimization knobs exposed for evolutionary / autotuning search.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OptTune {
+    pub unroll_factor: usize,
+    pub peephole: bool,
+    pub schedule: SchedulePolicy,
+    pub scoreboard: ScoreboardPolicy,
+    pub coalesce_moves: bool,
+}
+
+impl Default for OptTune {
+    fn default() -> Self {
+        Self {
+            unroll_factor: 4,
+            peephole: true,
+            schedule: SchedulePolicy::CriticalPath,
+            scoreboard: ScoreboardPolicy::RoundRobin,
+            coalesce_moves: true,
+        }
+    }
+}
 
 /// Optimization level for [`compile_vprogram`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,6 +54,8 @@ pub enum OptLevel {
     /// Full optimizing pipeline: counted loop unrolling (4x), peephole/FMA-fusion/DCE,
     /// latency-aware list scheduling, and Chaitin-Briggs graph-coloring register allocation.
     O2 { unroll_factor: usize },
+    /// Explicitly tuned optimization pipeline (used by `fabimacptx evolve` and `--sched`/`--sb`).
+    Custom(OptTune),
 }
 
 /// Combined statistics from [`compile_vprogram`].
@@ -61,6 +88,17 @@ pub fn compile_vprogram(
             report.peephole = run_peepholes(&mut work);
             report.schedule = schedule_program(&mut work);
             allocate_and_emit(&work)
+                .map_err(|_| CodegenError::Codec(crate::CodecError::RegisterOutOfRange(128)))?
+        }
+        OptLevel::Custom(tune) => {
+            if tune.unroll_factor > 1 {
+                report.unroll = unroll_loops(&mut work, tune.unroll_factor);
+            }
+            if tune.peephole {
+                report.peephole = run_peepholes(&mut work);
+            }
+            report.schedule = schedule_program_with_policy(&mut work, tune.schedule);
+            allocate_and_emit_with_options(&work, tune.coalesce_moves, tune.scoreboard)
                 .map_err(|_| CodegenError::Codec(crate::CodecError::RegisterOutOfRange(128)))?
         }
     };

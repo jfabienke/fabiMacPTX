@@ -315,3 +315,99 @@ fn batch_evaluates_ndjson_deduplicates_and_histograms_failures() {
     assert!(!ok);
     assert!(live_out.contains("\"stage\":\"live\""), "{live_out}");
 }
+
+#[test]
+fn evolve_map_elites_improves_over_o2_and_is_reproducible() {
+    let ex = examples_dir();
+    let saxpy_path = ex.join("saxpy.kir");
+    let case_path = ex.join("saxpy.case.json");
+
+    // 1. Direct --sb batch0 replay on eval saves 2 B (1 wait instruction) vs default -O2 (102 B).
+    let (ok, batch0_out, _) = run_cli(
+        &[
+            "eval",
+            saxpy_path.to_str().expect("path"),
+            "--case",
+            case_path.to_str().expect("path"),
+            "--g13",
+            "--sb",
+            "batch0",
+        ],
+        None,
+    );
+    assert!(ok, "eval --sb batch0 failed: {batch0_out}");
+    assert!(batch0_out.contains("\"si_b\":100"), "{batch0_out}");
+    assert!(batch0_out.contains("\"wait\":2"), "{batch0_out}");
+
+    // 2. MAP-Elites evolve discovers the improvement automatically and exports elites cleanly.
+    let out_dir = std::env::temp_dir().join("fabimacptx_evolve_test");
+    let _ = std::fs::remove_dir_all(&out_dir);
+    let (ok, ev1, err1) = run_cli(
+        &[
+            "evolve",
+            saxpy_path.to_str().expect("path"),
+            "--case",
+            case_path.to_str().expect("path"),
+            "--gens",
+            "4",
+            "--pop",
+            "10",
+            "--seed",
+            "7",
+            "--g13",
+            "--out-dir",
+            out_dir.to_str().expect("out_dir"),
+        ],
+        None,
+    );
+    assert!(ok, "evolve failed: stdout={ev1} stderr={err1}");
+    assert!(ev1.contains("\"ok\":true"), "{ev1}");
+    assert!(ev1.contains("\"delta\":{\"si_b\":-2"), "{ev1}");
+    assert!(ev1.contains("\"wait\":-1"), "{ev1}");
+    assert!(out_dir.join("elite_01.kir").is_file());
+    assert!(out_dir.join("elites.json").is_file());
+
+    // Re-running with the same seed finds the exact same winning elite hash.
+    let (ok, ev2, _) = run_cli(
+        &[
+            "evolve",
+            saxpy_path.to_str().expect("path"),
+            "--case",
+            case_path.to_str().expect("path"),
+            "--gens",
+            "4",
+            "--pop",
+            "10",
+            "--seed",
+            "7",
+            "--g13",
+        ],
+        None,
+    );
+    assert!(ok, "evolve repeat failed: {ev2}");
+    let extract_first_hash = |s: &str| {
+        let marker = "\"elites\":[{\"id\":\"e1\",\"hash\":\"";
+        let pos = s.find(marker).expect("elites hash") + marker.len();
+        s[pos..pos + 16].to_owned()
+    };
+    assert_eq!(extract_first_hash(&ev1), extract_first_hash(&ev2));
+    let _ = std::fs::remove_dir_all(&out_dir);
+
+    // 3. evolve --live refuses cleanly in default offline build.
+    let (ok, ev_live, _) = run_cli(
+        &[
+            "evolve",
+            saxpy_path.to_str().expect("path"),
+            "--case",
+            case_path.to_str().expect("path"),
+            "--gens",
+            "1",
+            "--pop",
+            "4",
+            "--live",
+        ],
+        None,
+    );
+    assert!(!ok);
+    assert!(ev_live.contains("\"stage\":\"live\""), "{ev_live}");
+}
