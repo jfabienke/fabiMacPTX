@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/kir-logo.jpg" alt="KIR Open Source Logo" width="200" />
+</p>
+
 # fabiMacPTX
 
 **Compile NVIDIA PTX directly to native Apple Silicon (G13) machine code and execute it on macOS with zero `Metal.framework`.**

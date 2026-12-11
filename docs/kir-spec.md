@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../assets/kir-logo.jpg" alt="KIR Open Source Logo" width="220" />
+</p>
+
 # KIR v1 — Preliminary Specification
 
 > **Status:** Preliminary (`kir 1`). KIR is the typed SSA kernel intermediate representation used by `fabiMacPTX` between NVIDIA PTX ingestion (`crates/kir`) and Apple Silicon code generation (`crates/agx-codegen`). The textual format, verifier invariants, and execution model below match the current implementation in `crates/kir/src/{ir,text,verify,interp,softfloat}.rs` and may evolve as new GPU targets and kernel features are added.

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../assets/kir-logo.jpg" alt="KIR Open Source Logo" width="220" />
+</p>
+
 # `kir` — Kernel IR & PTX Lowering
 
 `kir` is a zero-dependency Rust crate for parsing NVIDIA PTX into a typed SSA kernel IR (KIR),
