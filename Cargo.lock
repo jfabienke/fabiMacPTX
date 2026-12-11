@@ -17,5 +17,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fabimacptx-cli"
+version = "0.1.0"
+dependencies = [
+ "agx-codegen",
+ "agx-iogpu",
+ "kir",
+]
+
+[[package]]
 name = "kir"
 version = "0.1.0"

@@ -56,6 +56,23 @@ Measured back-to-back on an Apple M1 Pro (`AGXG13X`, 16 GiB) with bit-exact (`0 
 | [`crates/kir`](crates/kir) | NVIDIA PTX parser/lowerer, typed SSA IR ([KIR v1 Preliminary Spec](docs/kir-spec.md)), verifier, deterministic softfloat CPU interpreter | Any (macOS, Linux, Windows) |
 | [`crates/agx-codegen`](crates/agx-codegen) | Apple G13 ISA encoder/decoder, `-O2` optimizer, 23-byte USC descriptor builder, static hazard verifier, functional G13 simulator | Any |
 | [`crates/agx-iogpu`](crates/agx-iogpu) | `IOGPUFamily`/`AGXG13X` compute wire structs, CDM stream builder/verifier, pre-submit address/shader verifier, opt-in live IOKit probe | Offline on any OS; live IOKit on macOS Apple Silicon |
+| [`crates/fabimacptx-cli`](crates/fabimacptx-cli) | Machine-ergonomic, token-frugal 1-line JSON CLI (`fabimacptx`) + portable [LLM Agent Skill](skills/fabimacptx-kir/SKILL.md) for KIR/PTX kernel synthesis & optimization | Any (live `live-bench` gated on macOS) |
+
+---
+
+## LLM Kernel Development Loop (`fabimacptx` CLI + Skill)
+
+`fabiMacPTX` includes a compact, zero-dependency JSON CLI (`crates/fabimacptx-cli`) and portable Agent Skill ([`skills/fabimacptx-kir/SKILL.md`](skills/fabimacptx-kir/SKILL.md)) tailored for LLM-assisted kernel authoring, verification, and optimization:
+
+```sh
+# 1. One-call inner loop: parse -> verify -> CPU interp (--g13) -> native G13 -O2 compile
+cargo run --release -p fabimacptx-cli -- eval examples/kir/saxpy.kir \
+  --case examples/kir/saxpy.case.json --g13 --O2
+# -> {"ok":true,"kernel":"saxpy","opt":"O2","mode":"g13","int_us":...,"max_ulp":0,"mismatches":0,"si_b":102,"gprs":4,"u_regs":9,"sh_b":0,"insts":16,"est_cyc":88,"stall_cyc":40,"fma_fused":1,"dce":0,"cmp_us":...}
+
+# 2. Equivalence + codegen delta between baseline and mutated candidate kernel
+cargo run --release -p fabimacptx-cli -- diff baseline.kir candidate.kir --case case.json --g13
+```
 
 ---
 

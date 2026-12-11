@@ -1,0 +1,41 @@
+kir 1
+kernel saxpy 0 0 24
+param n i32 0 4
+param alpha f32 4 4
+param x_ptr i64 8 8
+param y_ptr i64 16 8
+block ^0
+  %0:i64 = const 0x0
+  %1:ptr.param = address %0
+  %2:i32 = load gpu relaxed %1
+  %3:i64 = const 0x4
+  %4:ptr.param = address %3
+  %5:f32 = load gpu relaxed %4
+  %6:i64 = const 0x8
+  %7:ptr.param = address %6
+  %8:i64 = load gpu relaxed %7
+  %9:i64 = const 0x10
+  %10:ptr.param = address %9
+  %11:i64 = load gpu relaxed %10
+  %12:i32 = special ctaid.x
+  %13:i32 = special ntid.x
+  %14:i32 = special tid.x
+  %15:i32 = alu mad true true rne false false %12 %13 %14
+  %16:pred = cmp ge true false %15 %2
+  cond %16 ^2 | ^1
+block ^1
+  %17:i64 = cvt true true false rne false false %15
+  %18:i64 = const 0x4
+  %19:i64 = alu mul true true rne false false %17 %18
+  %20:i64 = alu add true true rne false false %8 %19
+  %21:ptr.global = address %20
+  %22:f32 = load gpu relaxed %21
+  %23:i64 = alu add true true rne false false %11 %19
+  %24:ptr.global = address %23
+  %25:f32 = load gpu relaxed %24
+  %26:f32 = alu fma false false rne false false %5 %22 %25
+  = store gpu relaxed %24 %26
+  br ^2
+block ^2
+  ret
+end

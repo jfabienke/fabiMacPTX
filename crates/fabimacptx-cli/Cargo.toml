@@ -1,0 +1,24 @@
+[package]
+name = "fabimacptx-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Machine-ergonomic, token-frugal JSON CLI for LLM-assisted KIR/PTX kernel development, verification, compilation, and benchmarking on Apple Silicon."
+
+[[bin]]
+name = "fabimacptx"
+path = "src/main.rs"
+
+[dependencies]
+kir = { path = "../kir" }
+agx-codegen = { path = "../agx-codegen" }
+agx-iogpu = { path = "../agx-iogpu" }
+
+[features]
+default = []
+live-iogpu = ["agx-iogpu/live-iogpu"]
+
+[lints]
+workspace = true

@@ -4,6 +4,7 @@ members = [
     "crates/kir",
     "crates/agx-codegen",
     "crates/agx-iogpu",
+    "crates/fabimacptx-cli",
 ]
 
 [workspace.package]

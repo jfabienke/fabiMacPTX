@@ -1,0 +1,79 @@
+---
+name: fabimacptx-kir
+description: Tight, token-frugal LLM workflow for authoring, verifying, optimizing, and benchmarking native KIR/PTX GPU kernels on Apple Silicon via the `fabimacptx` JSON CLI.
+---
+
+# fabiMacPTX KIR Kernel Development Loop
+
+Use `fabimacptx` as a tight, crash-proof JSON inner loop: **draft/lower -> check -> CPU interp (`--g13`) -> G13 compile (`-O2`) -> diff -> optional gated silicon bench**. Never touch live hardware until CPU `--g13` and G13 `-O2` compile both pass.
+
+## 1. Build CLI Once
+```sh
+cargo build --release -p fabimacptx-cli
+# Binary: target/release/fabimacptx  (zero external deps; offline-safe by default)
+```
+
+## 2. Core Commands (1-Line JSON Out, Stdin `-` Supported)
+
+- **Bootstrap KIR from PTX:**
+  `fabimacptx lower kernel.ptx > kernel.kir`
+- **Fast syntax + SSA/dominance/type check (< 0.2 ms):**
+  `fabimacptx check kernel.kir`
+- **One-call inner loop (verify + CPU interp + Apple G13 `-O2` compile + metrics):**
+  `fabimacptx eval kernel.kir --case case.json --g13 --O2`
+  - Add `--interp-only` when experimenting with KIR ops not yet in the Tier-1 G13 lowerer (e.g., warp shuffles or loops).
+  - Use `--case-json '{...}'` inline to avoid temp files.
+  - Add `--hex` only when inspecting encoded G13 bytes.
+- **Equivalence + optimization delta (uses baseline `a` as oracle — no expected array needed):**
+  `fabimacptx diff baseline.kir candidate.kir --case case.json --g13`
+  - Returns `equiv`, `max_ulp_vs_a`, and exact `delta` (`si_b`, `gprs`, `est_cyc`, `stall_cyc`).
+- **Gated live Apple Silicon benchmark (dedicated test Mac only; requires `--features live-iogpu`):**
+  `FABIMACPTX_LIVE_GO=1 FABIMACPTX_HOST_ALLOW="$(sysctl -n hw.model)" target/release/fabimacptx live-bench`
+
+## 3. Compact `--case` JSON Schema
+```json
+{
+  "grid": [2, 1, 1],
+  "block": [8, 1, 1],
+  "bufs": {
+    "x": {"f32_lin": [0.0, 1.0, 16]},
+    "y": {"f32_fill": [1.0, 16]}
+  },
+  "params": [{"u32": 12}, {"f32": 2.0}, {"buf": "x"}, {"buf": "y"}],
+  "check": {"buf": "y", "max_ulp": 0, "f32": [1.0, 3.0, ...]}
+}
+```
+Buffer generators: `f32`, `u32`, `f32_fill:[v,n]`, `f32_lin:[start,step,n]`, `u32_fill:[v,n]`, `u32_lin:[start,step,n]`, `zeros:bytes`.
+Param kinds: `u32`, `i32`, `f32`, `u64`, `buf` (resolves to 64-bit byte offset in global memory).
+
+## 4. KIR v1 Minimal Cheat Sheet (Full Spec: `docs/kir-spec.md`)
+```text
+kir 1
+kernel <name> <shared_b> <local_b> <param_b>
+param <name> <ty> <off> <sz>
+block ^0
+  %0:i64 = const 0x0
+  %1:ptr.param = address %0
+  %2:i32 = load gpu relaxed %1
+  %3:i32 = special tid.x
+  %4:pred = cmp ge true false %3 %2
+  cond %4 ^2 | ^1
+block ^1
+  ...
+  br ^2
+block ^2
+  ret
+end
+```
+- **Types:** `pred`, `i8..i64`, `f16`, `bf16`, `f32`, `f64`, `v<N>.<scalar>`, `ptr.{global,shared,local,param,const,generic}`.
+- **Uniformity suffix:** optional `:uniform` / `:varying` on defs (`%id:ty:uniform`).
+- **ALU:** `alu <op> <signed> <signed_rhs> <rne|rz|rm|rp|rna> <ftz> <sat> %a %b [%c]`
+- **Convert:** `cvt <from_s> <to_s> <integral> <round> <ftz> <sat> %x`
+- **Memory:** `load <cta|gpu|sys> <relaxed|acquire|release|acq_rel|sc> %ptr`, `= store <scope> <order> %ptr %val`
+- **Barriers:** `= barrier sync false true %id_zero`, `= warpbarrier %mask`
+
+## 5. Optimization & Repair Protocol
+1. **Parse/Verify error:** Read `"stage"` + `"err"`, fix exact `%id`/dominance/type, re-run `eval`.
+2. **Interp mismatch:** Inspect `"first":{"idx","exp","got","exp_hex","got_hex"}`; check `--g13` FTZ/rounding vs `--ptx` and tail-lane bounds.
+3. **Codegen optimization:** Mutate KIR (fuse `mul`+`add` -> `fma`, eliminate redundant loads/casts, tighten live ranges, pack uniform params) and verify with `fabimacptx diff baseline.kir candidate.kir --case case.json --g13`. Keep a mutation only when `equiv == true` and `delta.est_cyc <= 0` or `delta.gprs < 0`.
+4. **Templates:** Start from verified examples in `examples/kir/` (`saxpy.kir`, `vec_add.kir`, `shared_reverse.kir`).
