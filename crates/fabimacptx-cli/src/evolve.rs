@@ -16,7 +16,7 @@ use kir::interp::FloatMode;
 
 use crate::case::{CaseSpec, pack_uniform_template_for_live};
 use crate::json::escape;
-use crate::mutate::{Genome, Rng, crossover_genomes, mutate_genome};
+use crate::mutate::{Genome, Rng, Ucb1Bandit, crossover_genomes, mutate_genome_with_arm};
 use crate::{
     CompileMetrics, case_tg_threads, compile_for_g13, err_json, format_mix_json, load_case_opt,
     parse_module_auto, read_input, run_cpu_case, verify_output_against_case,
@@ -56,6 +56,7 @@ impl NicheKey {
     }
 }
 
+#[derive(Clone)]
 struct LiveResult {
     ok: bool,
     guards: bool,
@@ -67,6 +68,7 @@ struct LiveResult {
     wall_us: u64,
 }
 
+#[derive(Clone)]
 struct EvaluatedElite {
     genome: Genome,
     metrics: CompileMetrics,
@@ -76,6 +78,64 @@ struct EvaluatedElite {
     uniform_template: Option<(Vec<u8>, Vec<usize>)>,
     cpu_global: Option<Vec<u8>>,
     live: Option<LiveResult>,
+}
+
+struct IslandArchive {
+    cells: BTreeMap<NicheKey, EvaluatedElite>,
+    select_counts: BTreeMap<NicheKey, u64>,
+}
+
+impl IslandArchive {
+    fn new() -> Self {
+        Self {
+            cells: BTreeMap::new(),
+            select_counts: BTreeMap::new(),
+        }
+    }
+
+    fn insert_if_better(&mut self, elite: EvaluatedElite) -> bool {
+        let replace = match self.cells.get(&elite.niche) {
+            None => true,
+            Some(incumbent) => elite.static_rank_key() < incumbent.static_rank_key(),
+        };
+        if replace {
+            self.cells.insert(elite.niche, elite);
+        }
+        replace
+    }
+
+    /// ShinkaEvolve-style inverse-visit novelty-weighted parent sampling over occupied cells.
+    fn sample_novelty_weighted(&mut self, rng: &mut Rng) -> Option<NicheKey> {
+        if self.cells.is_empty() {
+            return None;
+        }
+        let mut keys: Vec<(NicheKey, f64)> = Vec::with_capacity(self.cells.len());
+        let mut total_w = 0.0f64;
+        for &k in self.cells.keys() {
+            let visits = self.select_counts.get(&k).copied().unwrap_or(0);
+            let w = 1.0 / (1.0 + (visits as f64));
+            total_w += w;
+            keys.push((k, w));
+        }
+        let mut pick = rng.gen_f64() * total_w;
+        let mut chosen = keys[0].0;
+        for (k, w) in keys {
+            if pick <= w {
+                chosen = k;
+                break;
+            }
+            pick -= w;
+        }
+        *self.select_counts.entry(chosen).or_insert(0) += 1;
+        Some(chosen)
+    }
+
+    fn best_clone(&self) -> Option<EvaluatedElite> {
+        self.cells
+            .values()
+            .min_by_key(|e| e.static_rank_key())
+            .cloned()
+    }
 }
 
 impl EvaluatedElite {
@@ -280,6 +340,8 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
     let mut g13_mode = true;
     let mut gens: usize = 10;
     let mut pop: usize = 16;
+    let mut n_islands: usize = 3;
+    let mut migrate_every: usize = 4;
     let mut seed: u64 = 42;
     let mut tune_block = false;
     let mut out_dir: Option<&str> = None;
@@ -320,6 +382,22 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
                     return ExitCode::FAILURE;
                 };
                 pop = v.clamp(2, 256);
+            }
+            "--islands" => {
+                i += 1;
+                let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) else {
+                    println!("{}", err_json("args", "--islands expects an integer"));
+                    return ExitCode::FAILURE;
+                };
+                n_islands = v.clamp(1, 8);
+            }
+            "--migrate-every" => {
+                i += 1;
+                let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) else {
+                    println!("{}", err_json("args", "--migrate-every expects an integer"));
+                    return ExitCode::FAILURE;
+                };
+                migrate_every = v.clamp(1, 100);
             }
             "--seed" => {
                 i += 1;
@@ -437,10 +515,12 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
         }
     };
 
-    let mut archive: BTreeMap<NicheKey, EvaluatedElite> = BTreeMap::new();
+    let mut islands: Vec<IslandArchive> = (0..n_islands).map(|_| IslandArchive::new()).collect();
+    let mut bandit = Ucb1Bandit::new(tune_block);
     let mut unique_hashes: BTreeSet<u64> = BTreeSet::new();
     let mut total_evals: usize = 1;
     let mut valid_evals: usize = 1;
+    let mut migrations: usize = 0;
     let mut fail_hist: BTreeMap<&'static str, usize> = BTreeMap::new();
 
     unique_hashes.insert(baseline.metrics.code_hash);
@@ -454,7 +534,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
         baseline.metrics.mix.wait,
     );
 
-    // Preserve a copy of baseline for live comparison before inserting into archive.
+    // Preserve a copy of baseline for live comparison before seeding islands.
     let baseline_for_live = if live_run {
         Some((
             baseline.metrics.code_hash,
@@ -467,9 +547,11 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
     } else {
         None
     };
-    archive.insert(baseline.niche, baseline);
+    for isl in &mut islands {
+        isl.insert_if_better(baseline.clone());
+    }
 
-    // 2. Generation 0: diversify all input seeds across distinct OptTune presets.
+    // 2. Generation 0: diversify all input seeds across distinct OptTune presets & islands.
     let presets = [
         OptTune {
             schedule: SchedulePolicy::LoadHoist,
@@ -492,9 +574,10 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
             ..OptTune::default()
         },
     ];
-    let mut gen0: Vec<(Genome, usize)> = Vec::new();
-    for (id, m, kidx) in &seeds {
+    let mut gen0: Vec<(Genome, usize, usize, Option<usize>)> = Vec::new();
+    for (si, (id, m, kidx)) in seeds.iter().enumerate() {
         for (pi, &tune) in presets.iter().enumerate() {
+            let target_island = (si + pi) % n_islands;
             gen0.push((
                 Genome {
                     module: m.clone(),
@@ -503,30 +586,38 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
                     lineage: format!("{id}>preset{pi}"),
                 },
                 *kidx,
+                target_island,
+                None,
             ));
         }
     }
 
-    let eval_batch_parallel =
-        |batch: Vec<(Genome, usize)>| -> Vec<Result<EvaluatedElite, &'static str>> {
-            let n = batch.len();
-            if n == 0 {
-                return Vec::new();
-            }
-            let threads = thread::available_parallelism()
-                .map(std::num::NonZeroUsize::get)
-                .unwrap_or(1)
-                .min(n);
-            let chunk_sz = n.div_ceil(threads);
-            let mut results = Vec::with_capacity(n);
-            thread::scope(|s| {
-                let mut handles = Vec::with_capacity(threads);
-                for chunk in batch.chunks(chunk_sz) {
-                    let case_ref = &case;
-                    handles.push(s.spawn(move || {
-                        chunk
-                            .iter()
-                            .map(|(g, kidx)| {
+    let eval_batch_parallel = |batch: Vec<(Genome, usize, usize, Option<usize>)>| -> Vec<(
+        usize,
+        Option<usize>,
+        Result<EvaluatedElite, &'static str>,
+    )> {
+        let n = batch.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let threads = thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .min(n);
+        let chunk_sz = n.div_ceil(threads);
+        let mut results = Vec::with_capacity(n);
+        thread::scope(|s| {
+            let mut handles = Vec::with_capacity(threads);
+            for chunk in batch.chunks(chunk_sz) {
+                let case_ref = &case;
+                handles.push(s.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|(g, kidx, isl_idx, arm_idx)| {
+                            (
+                                *isl_idx,
+                                *arm_idx,
                                 evaluate_genome(
                                     g.clone(),
                                     *kidx,
@@ -534,100 +625,131 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
                                     mode,
                                     tune_block,
                                     live_run,
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    }));
+                                ),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                }));
+            }
+            for h in handles {
+                if let Ok(part) = h.join() {
+                    results.extend(part);
                 }
-                for h in handles {
-                    if let Ok(part) = h.join() {
-                        results.extend(part);
-                    }
-                }
-            });
-            results
-        };
+            }
+        });
+        results
+    };
 
     fn ingest(
-        outcomes: Vec<Result<EvaluatedElite, &'static str>>,
-        archive: &mut BTreeMap<NicheKey, EvaluatedElite>,
+        outcomes: Vec<(usize, Option<usize>, Result<EvaluatedElite, &'static str>)>,
+        islands: &mut [IslandArchive],
+        bandit: &mut Ucb1Bandit,
         unique_hashes: &mut BTreeSet<u64>,
         total_evals: &mut usize,
         valid_evals: &mut usize,
         fail_hist: &mut BTreeMap<&'static str, usize>,
     ) {
-        for res in outcomes {
+        for (isl_idx, arm_idx, res) in outcomes {
             *total_evals += 1;
-            match res {
+            let reward = match res {
                 Ok(elite) => {
                     *valid_evals += 1;
-                    unique_hashes.insert(elite.metrics.code_hash);
-                    let replace = match archive.get(&elite.niche) {
-                        None => true,
-                        Some(incumbent) => elite.static_rank_key() < incumbent.static_rank_key(),
-                    };
-                    if replace {
-                        archive.insert(elite.niche, elite);
+                    let is_novel = unique_hashes.insert(elite.metrics.code_hash);
+                    let improved = islands[isl_idx].insert_if_better(elite);
+                    if improved {
+                        1.0
+                    } else if is_novel {
+                        0.25
+                    } else {
+                        0.0
                     }
                 }
                 Err(stage) => {
                     *fail_hist.entry(stage).or_insert(0) += 1;
+                    0.0
                 }
+            };
+            if let Some(arm) = arm_idx {
+                bandit.record(arm, reward);
             }
         }
     }
 
     ingest(
         eval_batch_parallel(gen0),
-        &mut archive,
+        &mut islands,
+        &mut bandit,
         &mut unique_hashes,
         &mut total_evals,
         &mut valid_evals,
         &mut fail_hist,
     );
 
-    // 3. Main MAP-Elites evolutionary generations.
+    // 3. Main Multi-Island MAP-Elites + UCB1 Bandit + Novelty-Weighted Sampling loop.
     let kidx_default = seeds[0].2;
-    for _gen in 0..gens {
-        let keys: Vec<NicheKey> = archive.keys().copied().collect();
-        let mut offspring: Vec<(Genome, usize)> = Vec::with_capacity(pop);
-        for _ in 0..pop {
-            let pa_key = keys[rng.gen_range(keys.len())];
-            let Some(pa) = archive.get(&pa_key) else {
+    for gen_idx in 0..gens {
+        let mut offspring: Vec<(Genome, usize, usize, Option<usize>)> = Vec::with_capacity(pop);
+        for slot in 0..pop {
+            let isl_idx = slot % n_islands;
+            let Some(pa_key) = islands[isl_idx].sample_novelty_weighted(&mut rng) else {
                 continue;
             };
-            let base_child = if keys.len() >= 2 && rng.gen_range(10) < 3 {
-                let pb_key = keys[rng.gen_range(keys.len())];
-                match archive.get(&pb_key) {
+            let Some(pa) = islands[isl_idx].cells.get(&pa_key).cloned() else {
+                continue;
+            };
+            let base_child = if islands[isl_idx].cells.len() >= 2 && rng.gen_range(10) < 3 {
+                match islands[isl_idx]
+                    .sample_novelty_weighted(&mut rng)
+                    .and_then(|k| islands[isl_idx].cells.get(&k))
+                {
                     Some(pb) => crossover_genomes(&pa.genome, &pb.genome, &mut rng),
                     None => pa.genome.clone(),
                 }
             } else {
                 pa.genome.clone()
             };
-            let mutated = mutate_genome(&base_child, kidx_default, tune_block, &mut rng);
-            offspring.push((mutated, kidx_default));
+            let arm_idx = bandit.select(&mut rng);
+            let mutated =
+                mutate_genome_with_arm(&base_child, kidx_default, bandit.arm(arm_idx), &mut rng);
+            offspring.push((mutated, kidx_default, isl_idx, Some(arm_idx)));
         }
         ingest(
             eval_batch_parallel(offspring),
-            &mut archive,
+            &mut islands,
+            &mut bandit,
             &mut unique_hashes,
             &mut total_evals,
             &mut valid_evals,
             &mut fail_hist,
         );
+
+        // Periodic ring migration between islands (AlphaEvolve / FunSearch island model).
+        if n_islands > 1 && (gen_idx + 1).is_multiple_of(migrate_every) {
+            let migrants: Vec<Option<EvaluatedElite>> =
+                islands.iter().map(IslandArchive::best_clone).collect();
+            for (src_i, maybe_e) in migrants.into_iter().enumerate() {
+                if let Some(e) = maybe_e {
+                    let dst_i = (src_i + 1) % n_islands;
+                    if islands[dst_i].insert_if_better(e) {
+                        migrations += 1;
+                    }
+                }
+            }
+        }
     }
 
-    // 4. Deduplicate archive elites by `(code_hash, block_x)` and sort by static fitness.
+    // 4. Merge all islands, deduplicate elites by `(code_hash, block_x)`, and sort by static fitness.
     let mut by_key: BTreeMap<(u64, u32), EvaluatedElite> = BTreeMap::new();
-    for elite in archive.into_values() {
-        let key = (elite.metrics.code_hash, elite.block[0]);
-        let replace = match by_key.get(&key) {
-            None => true,
-            Some(existing) => elite.static_rank_key() < existing.static_rank_key(),
-        };
-        if replace {
-            by_key.insert(key, elite);
+    for isl in islands {
+        for elite in isl.cells.into_values() {
+            let key = (elite.metrics.code_hash, elite.block[0]);
+            let replace = match by_key.get(&key) {
+                None => true,
+                Some(existing) => elite.static_rank_key() < existing.static_rank_key(),
+            };
+            if replace {
+                by_key.insert(key, elite);
+            }
         }
     }
     let mut elites: Vec<EvaluatedElite> = by_key.into_values().collect();
@@ -806,7 +928,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
     let d_wait = best.metrics.mix.wait as isize - baseline_summary.6 as isize;
 
     let mut out = format!(
-        "{{\"ok\":true,\"gens\":{gens},\"pop\":{pop},\"seed\":{seed},\"evals\":{total_evals},\"valid\":{valid_evals},\"unique\":{},\"niches\":{},\"ms\":{elapsed_ms},\"evals_s\":{evals_per_sec:.1}{live_meta},\"baseline\":{{\"hash\":\"{:016x}\",\"si_b\":{},\"gprs\":{},\"occ_pct\":{},\"est_cyc\":{},\"stall_cyc\":{},\"wait\":{}}},\"delta\":{{\"si_b\":{d_si},\"gprs\":{d_gprs},\"est_cyc\":{d_cyc},\"stall_cyc\":{d_stall},\"wait\":{d_wait}}},\"fails\":{{",
+        "{{\"ok\":true,\"gens\":{gens},\"pop\":{pop},\"islands\":{n_islands},\"migrations\":{migrations},\"seed\":{seed},\"evals\":{total_evals},\"valid\":{valid_evals},\"unique\":{},\"niches\":{},\"ms\":{elapsed_ms},\"evals_s\":{evals_per_sec:.1}{live_meta},\"baseline\":{{\"hash\":\"{:016x}\",\"si_b\":{},\"gprs\":{},\"occ_pct\":{},\"est_cyc\":{},\"stall_cyc\":{},\"wait\":{}}},\"delta\":{{\"si_b\":{d_si},\"gprs\":{d_gprs},\"est_cyc\":{d_cyc},\"stall_cyc\":{d_stall},\"wait\":{d_wait}}},\"bandit_top\":[",
         unique_hashes.len(),
         elites.len(),
         baseline_summary.0,
@@ -817,6 +939,17 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
         baseline_summary.5,
         baseline_summary.6,
     );
+    for (idx, (arm, pulls, avg)) in bandit.top_arms(5).into_iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"arm\":{},\"pulls\":{pulls},\"avg\":{avg:.2}}}",
+            escape(arm)
+        );
+    }
+    out.push_str("],\"fails\":{");
     for (idx, (stage, cnt)) in fail_hist.iter().enumerate() {
         if idx > 0 {
             out.push(',');

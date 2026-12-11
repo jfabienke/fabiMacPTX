@@ -37,6 +37,149 @@ impl Rng {
     pub fn gen_bool(&mut self) -> bool {
         (self.next_u64() & 1) != 0
     }
+
+    pub fn gen_f64(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+}
+
+/// Discrete mutation operator arms managed by [`Ucb1Bandit`] (ShinkaEvolve-style adaptive search).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MutatorArm {
+    Unroll,
+    Peep,
+    Sched,
+    Sb,
+    Coal,
+    FuseFma,
+    SplitFma,
+    Commute,
+    SwapAdj,
+    CseConst,
+    ToggleFtz,
+    MarkUnif,
+    BlockX,
+}
+
+impl MutatorArm {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unroll => "unroll",
+            Self::Peep => "peep",
+            Self::Sched => "sched",
+            Self::Sb => "sb",
+            Self::Coal => "coal",
+            Self::FuseFma => "fuse_fma",
+            Self::SplitFma => "split_fma",
+            Self::Commute => "commute",
+            Self::SwapAdj => "swap",
+            Self::CseConst => "cse_const",
+            Self::ToggleFtz => "ftz",
+            Self::MarkUnif => "unif",
+            Self::BlockX => "blk",
+        }
+    }
+}
+
+/// Upper Confidence Bound (`UCB1`) bandit over mutation operators.
+#[derive(Clone, Debug)]
+pub struct Ucb1Bandit {
+    arms: Vec<MutatorArm>,
+    pulls: Vec<u64>,
+    rewards: Vec<f64>,
+    total_pulls: u64,
+}
+
+impl Ucb1Bandit {
+    #[must_use]
+    pub fn new(tune_block: bool) -> Self {
+        let mut arms = vec![
+            MutatorArm::Unroll,
+            MutatorArm::Peep,
+            MutatorArm::Sched,
+            MutatorArm::Sb,
+            MutatorArm::Coal,
+            MutatorArm::FuseFma,
+            MutatorArm::SplitFma,
+            MutatorArm::Commute,
+            MutatorArm::SwapAdj,
+            MutatorArm::CseConst,
+            MutatorArm::ToggleFtz,
+            MutatorArm::MarkUnif,
+        ];
+        if tune_block {
+            arms.push(MutatorArm::BlockX);
+        }
+        let n = arms.len();
+        Self {
+            arms,
+            pulls: vec![0; n],
+            rewards: vec![0.0; n],
+            total_pulls: 0,
+        }
+    }
+
+    pub fn select(&self, rng: &mut Rng) -> usize {
+        let unpulled: Vec<usize> = self
+            .pulls
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &p)| (p == 0).then_some(i))
+            .collect();
+        if !unpulled.is_empty() {
+            return unpulled[rng.gen_range(unpulled.len())];
+        }
+        let log_t = (self.total_pulls.max(1) as f64).ln();
+        let mut best_idx = 0usize;
+        let mut best_score = f64::NEG_INFINITY;
+        for i in 0..self.arms.len() {
+            let p = self.pulls[i] as f64;
+            let mean = self.rewards[i] / p;
+            let bonus = (2.0 * log_t / p).sqrt();
+            let jitter = rng.gen_f64() * 1e-6;
+            let score = mean + bonus + jitter;
+            if score > best_score {
+                best_score = score;
+                best_idx = i;
+            }
+        }
+        best_idx
+    }
+
+    #[must_use]
+    pub fn arm(&self, idx: usize) -> MutatorArm {
+        self.arms.get(idx).copied().unwrap_or(MutatorArm::Sb)
+    }
+
+    pub fn record(&mut self, idx: usize, reward: f64) {
+        if idx < self.arms.len() {
+            self.pulls[idx] += 1;
+            self.rewards[idx] += reward;
+            self.total_pulls += 1;
+        }
+    }
+
+    #[must_use]
+    pub fn top_arms(&self, limit: usize) -> Vec<(&'static str, u64, f64)> {
+        let mut items: Vec<(&'static str, u64, f64)> = self
+            .arms
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| self.pulls[i] > 0)
+            .map(|(i, a)| {
+                let p = self.pulls[i];
+                (a.as_str(), p, self.rewards[i] / (p as f64))
+            })
+            .collect();
+        items.sort_by(|a, b| {
+            b.2.total_cmp(&a.2)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.0.cmp(b.0))
+        });
+        items.truncate(limit);
+        items
+    }
 }
 
 /// Complete evolvable kernel candidate: KIR module + Apple G13 backend tuning knobs + optional
@@ -136,33 +279,69 @@ fn short_tag(s: &str) -> &str {
     s.rsplit('>').next().unwrap_or(s)
 }
 
-/// Mutates a genome (compiler knobs, KIR AST structure, and optionally `block_x`).
+/// Applies a specific bandit-selected [`MutatorArm`] to `parent` (with a 25% chance of pairing a
+/// secondary compiler-knob tweak so compound improvements remain reachable).
 #[must_use]
-pub fn mutate_genome(
+pub fn mutate_genome_with_arm(
     parent: &Genome,
     kernel_idx: usize,
-    tune_block: bool,
+    arm: MutatorArm,
     rng: &mut Rng,
 ) -> Genome {
     let mut child = parent.clone();
     let mut tags: Vec<&'static str> = Vec::new();
 
-    // Always apply at least one mutation; 40% chance of combining knob + KIR structural mutation.
-    let roll = rng.gen_range(10);
-    if roll < 5 {
-        tags.push(mutate_tune(&mut child.tune, rng));
+    match arm {
+        MutatorArm::Unroll => {
+            child.tune.unroll_factor = UNROLL_CHOICES[rng.gen_range(UNROLL_CHOICES.len())];
+            tags.push("unroll");
+        }
+        MutatorArm::Peep => {
+            child.tune.peephole = !child.tune.peephole;
+            tags.push("peep");
+        }
+        MutatorArm::Sched => {
+            child.tune.schedule = SCHED_CHOICES[rng.gen_range(SCHED_CHOICES.len())];
+            tags.push("sched");
+        }
+        MutatorArm::Sb => {
+            child.tune.scoreboard = SCOREBOARD_CHOICES[rng.gen_range(SCOREBOARD_CHOICES.len())];
+            tags.push("sb");
+        }
+        MutatorArm::Coal => {
+            child.tune.coalesce_moves = !child.tune.coalesce_moves;
+            tags.push("coal");
+        }
+        MutatorArm::BlockX => {
+            child.block_x = Some(BLOCK_X_CHOICES[rng.gen_range(BLOCK_X_CHOICES.len())]);
+            tags.push("blk");
+        }
+        MutatorArm::FuseFma
+        | MutatorArm::SplitFma
+        | MutatorArm::Commute
+        | MutatorArm::SwapAdj
+        | MutatorArm::CseConst
+        | MutatorArm::ToggleFtz
+        | MutatorArm::MarkUnif => {
+            if let Some(k) = child.module.kernels.get_mut(kernel_idx) {
+                let applied = match arm {
+                    MutatorArm::FuseFma => kir_fuse_mul_add(k, rng),
+                    MutatorArm::SplitFma => kir_split_fma(k, rng),
+                    MutatorArm::Commute => kir_commute_alu(k, rng),
+                    MutatorArm::SwapAdj => kir_swap_adjacent(k, rng),
+                    MutatorArm::CseConst => kir_cse_constants(k, rng),
+                    MutatorArm::ToggleFtz => kir_toggle_ftz(k, rng),
+                    MutatorArm::MarkUnif => kir_mark_uniformity(k, rng),
+                    _ => None,
+                };
+                if let Some(tag) = applied {
+                    tags.push(tag);
+                }
+            }
+        }
     }
-    if roll >= 3
-        && let Some(k) = child.module.kernels.get_mut(kernel_idx)
-        && let Some(tag) = mutate_kir_kernel(k, rng)
-    {
-        tags.push(tag);
-    }
-    if tune_block && rng.gen_range(4) == 0 {
-        child.block_x = Some(BLOCK_X_CHOICES[rng.gen_range(BLOCK_X_CHOICES.len())]);
-        tags.push("blk");
-    }
-    if tags.is_empty() {
+
+    if rng.gen_range(4) == 0 || tags.is_empty() {
         tags.push(mutate_tune(&mut child.tune, rng));
     }
 
@@ -277,27 +456,6 @@ fn is_side_effect_op(op: &Op) -> bool {
 
 fn inst_is_memory(op: &Op) -> bool {
     matches!(op, Op::Load(_) | Op::Store(_) | Op::Atomic { .. })
-}
-
-/// Applies one structural KIR mutation to `kernel`. Returns the mutation tag if applied.
-pub fn mutate_kir_kernel(kernel: &mut Kernel, rng: &mut Rng) -> Option<&'static str> {
-    let ops = [
-        kir_fuse_mul_add,
-        kir_split_fma,
-        kir_commute_alu,
-        kir_swap_adjacent,
-        kir_cse_constants,
-        kir_toggle_ftz,
-        kir_mark_uniformity,
-    ];
-    let start = rng.gen_range(ops.len());
-    for offset in 0..ops.len() {
-        let f = ops[(start + offset) % ops.len()];
-        if let Some(tag) = f(kernel, rng) {
-            return Some(tag);
-        }
-    }
-    None
 }
 
 fn kir_fuse_mul_add(kernel: &mut Kernel, _rng: &mut Rng) -> Option<&'static str> {

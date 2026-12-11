@@ -2,6 +2,7 @@
 //! `fabimacptx` — machine-ergonomic, token-frugal JSON CLI for LLM-assisted KIR/PTX kernel
 //! experimentation, verification, Apple G13 compilation, and gated silicon benchmarking.
 
+mod archive;
 mod batch;
 mod case;
 mod evolve;
@@ -108,6 +109,7 @@ fn format_mismatch_field(rep: &CompareReport) -> String {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct CompileMetrics {
     pub silicon: LoweredKernel,
     pub si_bytes: usize,
@@ -886,7 +888,7 @@ fn main() -> ExitCode {
             "{}",
             err_json(
                 "args",
-                "subcommands: lower | check | eval | diff | batch | evolve | live-bench"
+                "subcommands: lower | check | eval | diff | batch | evolve | archive | live-bench"
             )
         );
         return ExitCode::FAILURE;
@@ -899,6 +901,7 @@ fn main() -> ExitCode {
         "diff" => cmd_diff(rest),
         "batch" => batch::cmd_batch(rest),
         "evolve" => evolve::cmd_evolve(rest),
+        "archive" => archive::cmd_archive(rest),
         "live-bench" => cmd_live_bench(),
         other => {
             println!(

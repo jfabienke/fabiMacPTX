@@ -25,13 +25,19 @@ cargo build --release -p fabimacptx-cli
   - Add `--live [--iters 16]` (requires `--features live-iogpu` + `FABIMACPTX_LIVE_GO=1` + `FABIMACPTX_HOST_ALLOW`) to execute & benchmark the compiled kernel directly on Apple Silicon and verify live output + guard words (`min_ns`, `p50_ns`, `p90_ns`, `wall_us`, `buf_gbs`, `rc_delta`).
   - Add `--interp-only` when experimenting with KIR ops not yet in the Tier-1 G13 lowerer (e.g., warp shuffles or loops).
   - Use `--case-json '{...}'` inline to avoid temp files; add `--hex` only when inspecting encoded G13 bytes.
-- **Parallel batch variant evaluation (directory of `.kir`/`.ptx` OR NDJSON `{"id","src"}` via file/stdin `-`):**
+- **Parallel batch variant evaluation (directory of `.kir`/`.ptx` OR NDJSON via file/stdin `-`):**
   `fabimacptx batch variants/ --case case.json --g13 --O2 --top 8 [--live --iters 16]`
+  - NDJSON accepts full `{"id","thought","src"}`, file `{"id","path"}`, or token-frugal targeted diffs `{"id","thought","parent":"file_or_hash","patch":[{"find":"...","replace":"..."}]}`.
   - Evaluates all variants in parallel across CPU cores, deduplicates identical compiled G13 binaries by `hash`, tags the Pareto front (`pareto:true`), summarizes errors in `fails` + up to 3 `fail_samples`, and (with `--live`) benchmarks up to 16 unique survivors in **one** IOGPU session.
-- **Inner-loop MAP-Elites Genetic Algorithm (zero LLM tokens, deterministic `--seed`, optional `--live` A/B vs baseline):**
-  `fabimacptx evolve seed.kir --case case.json --gens 10 --pop 16 --seed 42 --g13 [--tune-block] [--out-dir elites/] [--live --live-top 8 --iters 16]`
-  - Evolves compiler tuning genes (`unroll`, `peep`, `sched`, `sb`, `coal`), KIR AST rewrites (`fuse_fma`, `split_fma`, `commute`, `swap`, `cse_const`, `ftz`, `unif`), and optional `block_x`, maintaining a MAP-Elites archive bucketed by `(reg_grp, sh_bucket, wait_bucket)`.
-  - Exports top elite `.kir` files + `elites.json` to `--out-dir` for the outer LLM loop to inspect and structurally mutate next.
+- **Inner-loop Multi-Island MAP-Elites GA + UCB1 Bandit (zero LLM tokens, deterministic `--seed`, optional `--live` A/B vs baseline):**
+  `fabimacptx evolve seed.kir --case case.json --gens 10 --pop 16 --islands 3 --seed 42 --g13 [--tune-block] [--out-dir elites/] [--live --live-top 8 --iters 16]`
+  - Uses a **UCB1 bandit** (ShinkaEvolve) over compiler knobs (`unroll`, `peep`, `sched`, `sb`, `coal`, `blk`) + KIR AST mutators (`fuse_fma`, `split_fma`, `commute`, `swap`, `cse_const`, `ftz`, `unif`), **novelty-weighted parent sampling**, and **ring migration** across islands.
+  - Exports top elite `.kir` files + `elites.json` to `--out-dir` for the outer LLM loop.
+- **Persistent Multi-Island LLM Archive (`fabimacptx archive` — AlphaEvolve + ShinkaEvolve + ReEvo + CodeEvolve):**
+  - `fabimacptx archive init <dir> --seed seed.kir --case case.json --islands 3 --g13`
+  - `fabimacptx archive sample <dir> [--island N] [--inspirations 2]` -> emits 1 compact JSON prompt packet: `mode` (`"refine"|"explore"` via stagnation detector), novelty-weighted `parent`, cross-niche `inspirations`, ReEvo `contrastive` (`winner` vs `loser` + `delta`), and ShinkaEvolve `insights` scratchpad.
+  - `fabimacptx archive insight <dir> "<1-line verbal gradient>"` -> persists learned rule to `insights.json` (capped at 16).
+  - `fabimacptx archive ingest <dir> - --case case.json --g13 [--live]` -> ingests NDJSON (`src` or `parent`+`patch` referencing any archive `hash` + `thought`), rejects duplicate `hash`es, updates stagnation, and runs ring migration.
 - **Equivalence + optimization delta (uses baseline `a` as oracle — no expected array needed):**
   `fabimacptx diff baseline.kir candidate.kir --case case.json --g13`
   - Returns `equiv`, `max_ulp_vs_a`, `same_bin`, and exact `delta` (`si_b`, `gprs`, `occ_pct`, `est_cyc`, `stall_cyc`).
@@ -88,8 +94,9 @@ end
    - `occ_lim == "sh"` -> shrink threadgroup SRAM footprint or raise threads/TG.
    - high `stall_cyc` / `wait` -> issue independent loads earlier before consumers.
    Verify with `fabimacptx diff baseline.kir candidate.kir --case case.json --g13`; keep only when `equiv == true` and `same_bin == false` with improved Pareto metrics.
-4. **Two-level Hybrid Optimization (Outer LLM + Inner Rust MAP-Elites GA):**
-   - **Outer LLM:** Propose 2–6 structural KIR seed architectures (tiling, vectorization, shared-memory reuse, fusion) and screen them with `fabimacptx batch`.
-   - **Inner GA (`0` LLM tokens):** Run `fabimacptx evolve seeds/ --case case.json --gens 12 --pop 24 --out-dir elites/ [--live]` to automatically optimize compiler knobs + local KIR structure across MAP-Elites niches and promote top unique elites to Apple Silicon.
-   - Read `elites/elites.json` + top `.kir` files back into the outer LLM for the next structural leap.
+4. **LLM-Steered Evolutionary Protocol (AlphaEvolve + ShinkaEvolve + ReEvo + Inner GA):**
+   1. `fabimacptx archive sample arch/ --inspirations 2` -> read `mode` (`"refine"` vs `"explore"`), `parent`, cross-niche `inspirations`, `contrastive` (`winner` vs `loser` delta), and `insights`.
+   2. **Verbal gradient (ReEvo):** in 1–2 lines, diagnose *why* `winner` beat `loser` on Apple G13 (`occ_lim`, `mix`, `wait`, `p50_ns`) and save durable findings via `fabimacptx archive insight arch/ "..."`.
+   3. **Targeted diff batch (AlphaEvolve):** emit 4–12 NDJSON variants using `{"id","thought","parent":"<hash>","patch":[{"find":"...","replace":"..."}]}` into `fabimacptx archive ingest arch/ - --case case.json --g13 [--live]`. When `mode == "explore"` (`stagnated: true`), make structural leaps (tiling, shared-memory staging, loop unrolling, cross-inspiration crossover) instead of micro-tweaks.
+   4. **Inner GA polish (`0` LLM tokens):** run `fabimacptx evolve arch/elites/ --case case.json --gens 12 --pop 24 --islands 3 [--tune-block] [--live]` to tune G13 backend knobs & block widths automatically, then ingest winners back into `arch/`.
 5. **Templates:** Start from verified examples in `examples/kir/` (`saxpy.kir`, `vec_add.kir`, `shared_reverse.kir`).

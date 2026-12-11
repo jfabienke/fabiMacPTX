@@ -25,9 +25,10 @@ use crate::{
     parse_module_auto, read_input, run_cpu_case, select_kernel, verify_output_against_case,
 };
 
-struct CandidateInput {
-    id: String,
-    src: Result<String, (&'static str, String)>,
+pub(crate) struct CandidateInput {
+    pub id: String,
+    pub thought: String,
+    pub src: Result<String, (&'static str, String)>,
 }
 
 struct LiveSummary {
@@ -43,6 +44,7 @@ struct LiveSummary {
 
 struct EvalSuccess {
     id: String,
+    thought: String,
     order: usize,
     int_us: u64,
     max_ulp: u32,
@@ -63,7 +65,42 @@ enum EvalOutcome {
     },
 }
 
-fn load_candidates(source_arg: &str) -> Result<Vec<CandidateInput>, String> {
+fn apply_patches(base: &str, patch_val: &json::Val) -> Result<String, (&'static str, String)> {
+    let items = patch_val.as_arr().map_err(|e| ("patch", e))?;
+    if items.is_empty() {
+        return Err(("patch", "patch array must be non-empty".to_owned()));
+    }
+    let mut cur = base.to_owned();
+    for (idx, item) in items.iter().enumerate() {
+        let obj = item.as_obj().map_err(|e| ("patch", e))?;
+        let find = obj
+            .get("find")
+            .ok_or_else(|| ("patch", format!("patch[{idx}] missing `find`")))?
+            .as_str()
+            .map_err(|e| ("patch", e))?;
+        let replace = obj
+            .get("replace")
+            .ok_or_else(|| ("patch", format!("patch[{idx}] missing `replace`")))?
+            .as_str()
+            .map_err(|e| ("patch", e))?;
+        if find.is_empty() || !cur.contains(find) {
+            return Err((
+                "patch",
+                format!("patch[{idx}] target substring not found in parent"),
+            ));
+        }
+        cur = cur.replacen(find, replace, 1);
+    }
+    Ok(cur)
+}
+
+pub(crate) fn load_candidates_with_resolver<F>(
+    source_arg: &str,
+    resolve_parent: F,
+) -> Result<Vec<CandidateInput>, String>
+where
+    F: Fn(&str) -> Result<String, String>,
+{
     let path = Path::new(source_arg);
     if source_arg != "-" && path.is_dir() {
         let mut entries = Vec::new();
@@ -92,9 +129,34 @@ fn load_candidates(source_arg: &str) -> Result<Vec<CandidateInput>, String> {
                 .to_owned();
             let src = fs::read_to_string(&p)
                 .map_err(|e| ("read", format!("read `{}` failed: {e}", p.display())));
-            out.push(CandidateInput { id, src });
+            out.push(CandidateInput {
+                id,
+                thought: String::new(),
+                src,
+            });
         }
         return Ok(out);
+    }
+
+    if source_arg != "-"
+        && path.is_file()
+        && matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("kir" | "ptx")
+        )
+    {
+        let id = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("cand")
+            .to_owned();
+        let src = fs::read_to_string(path)
+            .map_err(|e| ("read", format!("read `{source_arg}` failed: {e}")));
+        return Ok(vec![CandidateInput {
+            id,
+            thought: String::new(),
+            src,
+        }]);
     }
 
     let raw = read_input(source_arg)?;
@@ -110,6 +172,7 @@ fn load_candidates(source_arg: &str) -> Result<Vec<CandidateInput>, String> {
             Err(e) => {
                 out.push(CandidateInput {
                     id: fallback_id,
+                    thought: String::new(),
                     src: Err(("json", e)),
                 });
                 continue;
@@ -118,6 +181,7 @@ fn load_candidates(source_arg: &str) -> Result<Vec<CandidateInput>, String> {
         let Ok(obj) = parsed.as_obj() else {
             out.push(CandidateInput {
                 id: fallback_id,
+                thought: String::new(),
                 src: Err(("json", "NDJSON line must be a JSON object".to_owned())),
             });
             continue;
@@ -126,26 +190,47 @@ fn load_candidates(source_arg: &str) -> Result<Vec<CandidateInput>, String> {
             .get("id")
             .and_then(|v| v.as_str().ok())
             .map_or(fallback_id, str::to_owned);
+        let thought = obj
+            .get("thought")
+            .and_then(|v| v.as_str().ok())
+            .unwrap_or("")
+            .to_owned();
         if let Some(src_val) = obj.get("src") {
             let src = src_val.as_str().map(str::to_owned).map_err(|e| ("json", e));
-            out.push(CandidateInput { id, src });
+            out.push(CandidateInput { id, thought, src });
         } else if let Some(path_val) = obj.get("path") {
             let src = match path_val.as_str() {
                 Ok(p) => fs::read_to_string(p).map_err(|e| ("read", format!("read `{p}`: {e}"))),
                 Err(e) => Err(("json", e)),
             };
-            out.push(CandidateInput { id, src });
+            out.push(CandidateInput { id, thought, src });
+        } else if let (Some(parent_val), Some(patch_val)) = (obj.get("parent"), obj.get("patch")) {
+            let src = match parent_val.as_str() {
+                Ok(p) => match resolve_parent(p) {
+                    Ok(base) => apply_patches(&base, patch_val),
+                    Err(e) => Err(("read", e)),
+                },
+                Err(e) => Err(("json", e)),
+            };
+            out.push(CandidateInput { id, thought, src });
         } else {
             out.push(CandidateInput {
                 id,
+                thought,
                 src: Err((
                     "json",
-                    "NDJSON object requires `src` or `path` field".to_owned(),
+                    "NDJSON object requires `src`, `path`, or `parent`+`patch`".to_owned(),
                 )),
             });
         }
     }
     Ok(out)
+}
+
+fn load_candidates(source_arg: &str) -> Result<Vec<CandidateInput>, String> {
+    load_candidates_with_resolver(source_arg, |p| {
+        fs::read_to_string(p).map_err(|e| format!("read parent `{p}`: {e}"))
+    })
 }
 
 fn eval_one_candidate(
@@ -268,6 +353,7 @@ fn eval_one_candidate(
 
     EvalOutcome::Ok(Box::new(EvalSuccess {
         id: cand.id.clone(),
+        thought: cand.thought.clone(),
         order,
         int_us,
         max_ulp,
@@ -640,6 +726,9 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
             s.int_us,
             s.max_ulp
         );
+        if !s.thought.is_empty() {
+            let _ = write!(out, ",\"thought\":{}", escape(&s.thought));
+        }
         if let Some(ref l) = s.live {
             let _ = write!(
                 out,

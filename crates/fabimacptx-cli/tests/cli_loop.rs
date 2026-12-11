@@ -362,6 +362,8 @@ fn evolve_map_elites_improves_over_o2_and_is_reproducible() {
     );
     assert!(ok, "evolve failed: stdout={ev1} stderr={err1}");
     assert!(ev1.contains("\"ok\":true"), "{ev1}");
+    assert!(ev1.contains("\"islands\":3"), "{ev1}");
+    assert!(ev1.contains("\"bandit_top\":["), "{ev1}");
     assert!(ev1.contains("\"delta\":{\"si_b\":-2"), "{ev1}");
     assert!(ev1.contains("\"wait\":-1"), "{ev1}");
     assert!(out_dir.join("elite_01.kir").is_file());
@@ -410,4 +412,150 @@ fn evolve_map_elites_improves_over_o2_and_is_reproducible() {
     );
     assert!(!ok);
     assert!(ev_live.contains("\"stage\":\"live\""), "{ev_live}");
+}
+
+#[test]
+fn batch_patch_diffs_and_archive_island_loop_work_end_to_end() {
+    let ex = examples_dir();
+    let saxpy_path = ex.join("saxpy.kir");
+    let case_path = ex.join("saxpy.case.json");
+
+    // 1. batch supports AlphaEvolve-style `parent` + `patch` + `thought` without resending full KIR.
+    let patch_ndjson = format!(
+        "{{\"id\":\"patched_unfused\",\"thought\":\"split fma into mul+add\",\"parent\":\"{}\",\"patch\":[{{\"find\":\"%26:f32 = alu fma false false rne false false %5 %22 %25\",\"replace\":\"%26:f32 = alu mul false false rne false false %5 %22\\n  %27:f32 = alu add false false rne false false %26 %25\"}},{{\"find\":\"= store gpu relaxed %24 %26\",\"replace\":\"= store gpu relaxed %24 %27\"}}]}}\n",
+        saxpy_path.to_str().expect("path")
+    );
+    let (ok, b_out, b_err) = run_cli(
+        &[
+            "batch",
+            "-",
+            "--case",
+            case_path.to_str().expect("path"),
+            "--g13",
+            "--O0",
+        ],
+        Some(&patch_ndjson),
+    );
+    assert!(ok, "batch patch failed: {b_out} {b_err}");
+    assert!(b_out.contains("\"id\":\"patched_unfused\""), "{b_out}");
+    assert!(
+        b_out.contains("\"thought\":\"split fma into mul+add\""),
+        "{b_out}"
+    );
+    assert!(b_out.contains("\"max_ulp\":0"), "{b_out}");
+
+    // 2. Persistent multi-island archive workflow: init -> insight -> ingest (by hash patch!) ->
+    //    novelty rejection -> sample (parent + inspirations + contrastive + insights) -> stagnation.
+    let arch_dir = std::env::temp_dir().join("fabimacptx_archive_test");
+    let _ = std::fs::remove_dir_all(&arch_dir);
+    let arch_str = arch_dir.to_str().expect("arch_dir");
+
+    let (ok, init_out, _) = run_cli(
+        &[
+            "archive",
+            "init",
+            arch_str,
+            "--seed",
+            saxpy_path.to_str().expect("path"),
+            "--case",
+            case_path.to_str().expect("path"),
+            "--islands",
+            "2",
+            "--g13",
+            "--O0",
+        ],
+        None,
+    );
+    assert!(ok, "archive init failed: {init_out}");
+    assert!(init_out.contains("\"islands\":2"), "{init_out}");
+    let seed_hash = {
+        let m = "\"hash\":\"";
+        let pos = init_out.find(m).expect("seed hash") + m.len();
+        init_out[pos..pos + 16].to_owned()
+    };
+
+    // Add a ShinkaEvolve insight to the scratchpad.
+    let (ok, ins_out, _) = run_cli(
+        &[
+            "archive",
+            "insight",
+            arch_str,
+            "FMA fusion cuts both code size and GPR count on G13",
+        ],
+        None,
+    );
+    assert!(ok, "archive insight failed: {ins_out}");
+    assert!(ins_out.contains("\"insights_count\":1"), "{ins_out}");
+
+    // Ingest a candidate patched directly by archive `seed_hash` into island 1 at -O0 (creates 2nd niche).
+    let arch_patch = format!(
+        "{{\"id\":\"v_split\",\"thought\":\"test unfused mul+add niche\",\"parent\":\"{seed_hash}\",\"patch\":[{{\"find\":\"%26:f32 = alu fma false false rne false false %5 %22 %25\",\"replace\":\"%26:f32 = alu mul false false rne false false %5 %22\\n  %27:f32 = alu add false false rne false false %26 %25\"}},{{\"find\":\"= store gpu relaxed %24 %26\",\"replace\":\"= store gpu relaxed %24 %27\"}}]}}\n"
+    );
+    let (ok, ing_out, _) = run_cli(
+        &[
+            "archive",
+            "ingest",
+            arch_str,
+            "-",
+            "--case",
+            case_path.to_str().expect("path"),
+            "--island",
+            "1",
+            "--g13",
+            "--O0",
+        ],
+        Some(&arch_patch),
+    );
+    assert!(ok, "archive ingest failed: {ing_out}");
+    assert!(ing_out.contains("\"accepted\":1"), "{ing_out}");
+    assert!(ing_out.contains("\"elites\":2"), "{ing_out}");
+
+    // Sample prompt packet: must include parent, inspirations, contrastive winner/loser delta, and insights.
+    let (ok, samp_out, _) = run_cli(&["archive", "sample", arch_str, "--island", "0"], None);
+    assert!(ok, "archive sample failed: {samp_out}");
+    assert!(samp_out.contains("\"mode\":\"refine\""), "{samp_out}");
+    assert!(samp_out.contains("\"inspirations\":[{"), "{samp_out}");
+    assert!(
+        samp_out.contains("\"contrastive\":{\"winner\":"),
+        "{samp_out}"
+    );
+    assert!(
+        samp_out.contains("FMA fusion cuts both code size and GPR count on G13"),
+        "{samp_out}"
+    );
+
+    // Feed duplicate seed into island 0 three times -> novelty rejection triggers stagnation ("mode":"explore").
+    let dup_ndjson = format!(
+        "{{\"id\":\"dup\",\"path\":\"{}\"}}\n",
+        saxpy_path.to_str().expect("path")
+    );
+    for _ in 0..3 {
+        let (ok, dup_out, _) = run_cli(
+            &[
+                "archive",
+                "ingest",
+                arch_str,
+                "-",
+                "--case",
+                case_path.to_str().expect("path"),
+                "--island",
+                "0",
+                "--g13",
+                "--O0",
+            ],
+            Some(&dup_ndjson),
+        );
+        assert!(ok, "dup ingest failed: {dup_out}");
+        assert!(dup_out.contains("\"rejected_dups\":1"), "{dup_out}");
+    }
+    let (ok, stag_out, _) = run_cli(&["archive", "sample", arch_str, "--island", "0"], None);
+    assert!(ok, "stagnated sample failed: {stag_out}");
+    assert!(stag_out.contains("\"stagnated\":true"), "{stag_out}");
+    assert!(stag_out.contains("\"mode\":\"explore\""), "{stag_out}");
+
+    let (ok, status_out, _) = run_cli(&["archive", "status", arch_str], None);
+    assert!(ok, "archive status failed: {status_out}");
+    assert!(status_out.contains("\"insights\":1"), "{status_out}");
+
+    let _ = std::fs::remove_dir_all(&arch_dir);
 }
