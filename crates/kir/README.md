@@ -94,7 +94,8 @@ The scanner counts a kernel definition as lowered when every instruction has a K
 and the kernel passes verification. Matrix fragments and textures can satisfy that criterion as
 opaque instructions. CPU execution is measured by the separate oracle and kernel tests. Each
 failed entry contributes one first-unsupported full opcode, or an adapter error when the
-adapter cannot identify the opcode. [FS5 census](../ptx-census/census.md)
+adapter cannot identify the opcode. See [`docs/kir-spec.md`](../../docs/kir-spec.md) for the
+preliminary KIR v1 specification.
 
 | Corpus | PTX modules | Baseline lowered | Round 2 lowered | Round 2 entries with opaque instructions |
 | --- | ---: | ---: | ---: | ---: |

@@ -53,7 +53,7 @@ Measured back-to-back on an Apple M1 Pro (`AGXG13X`, 16 GiB) with bit-exact (`0 
 
 | Crate | Purpose | Platforms |
 |---|---|---|
-| [`crates/kir`](crates/kir) | NVIDIA PTX parser/lowerer, typed SSA IR, verifier, deterministic softfloat CPU interpreter | Any (macOS, Linux, Windows) |
+| [`crates/kir`](crates/kir) | NVIDIA PTX parser/lowerer, typed SSA IR ([KIR v1 Preliminary Spec](docs/kir-spec.md)), verifier, deterministic softfloat CPU interpreter | Any (macOS, Linux, Windows) |
 | [`crates/agx-codegen`](crates/agx-codegen) | Apple G13 ISA encoder/decoder, `-O2` optimizer, 23-byte USC descriptor builder, static hazard verifier, functional G13 simulator | Any |
 | [`crates/agx-iogpu`](crates/agx-iogpu) | `IOGPUFamily`/`AGXG13X` compute wire structs, CDM stream builder/verifier, pre-submit address/shader verifier, opt-in live IOKit probe | Offline on any OS; live IOKit on macOS Apple Silicon |
 
