@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  offline-check:
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Clippy (default offline build)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests (default offline build)
+        run: cargo test --workspace
+      - name: Clippy (macOS live-iogpu feature check)
+        if: runner.os == 'macOS'
+        run: cargo clippy -p agx-iogpu --features live-iogpu --all-targets -- -D warnings

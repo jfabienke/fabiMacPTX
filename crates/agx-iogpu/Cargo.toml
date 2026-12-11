@@ -1,0 +1,24 @@
+[package]
+name = "agx-iogpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Clean-room Apple IOGPUFamily/AGXG13X compute wire structs, CDM stream builder, pre-submit verifier, and gated direct IOKit compute transport (zero Metal.framework)."
+
+[dependencies]
+agx-codegen = { path = "../agx-codegen" }
+
+[features]
+default = []
+# Explicit opt-in live IOKit transport features for dedicated test Apple Silicon Macs.
+# Default builds link zero IOKit symbols and remain strictly disarmed at Stage::S0.
+live-iogpu-s1 = []
+live-iogpu-s2 = ["live-iogpu-s1"]
+live-iogpu-s2b = ["live-iogpu-s2"]
+live-iogpu-s3 = ["live-iogpu-s2b"]
+live-iogpu = ["live-iogpu-s3"]
+
+[lints]
+workspace = true

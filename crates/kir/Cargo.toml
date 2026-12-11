@@ -1,0 +1,11 @@
+[package]
+name = "kir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "NVIDIA PTX parser, SSA kernel IR (KIR), verifier, and deterministic IEEE-754 softfloat interpreter."
+
+[lints.clippy]
+unwrap_used = "deny"
