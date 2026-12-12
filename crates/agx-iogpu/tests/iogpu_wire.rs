@@ -48,6 +48,13 @@ fn safety_gate_is_unarmed_at_s0_and_enforces_build_allowlist() {
     )
     .expect("26B131 must be allow-listed");
     assert_eq!(profile.iogpu_version, "162.16.1");
+    assert_eq!(profile.check_compute_model("MacBookPro18,3"), Ok(()));
+    for model in ["Mac13,2", "MacBookPro18,30", ""] {
+        assert!(matches!(
+            profile.check_compute_model(model),
+            Err(GateError::ComputeModelDenied { .. })
+        ));
+    }
 
     assert!(matches!(
         check_build_allowlist(
@@ -744,27 +751,44 @@ EXIT:
 }
 
 #[test]
-fn default_build_is_disarmed_and_refuses_without_go_env() {
+fn transport_refuses_without_go_env() {
     use agx_iogpu::transport::{
         TransportError, run_d1_vecadd_soak, run_d2_ptx_and_shared, run_live_kir_batch,
         run_s1_readonly, run_s2_objects_only, run_s2b_resources_only, run_s3_write_magic,
         verify_live_host,
     };
-
-    assert_eq!(run_s1_readonly(), Err(TransportError::DisarmedBuild));
-    assert_eq!(run_s2_objects_only(), Err(TransportError::DisarmedBuild));
-    assert_eq!(run_s2b_resources_only(), Err(TransportError::DisarmedBuild));
-    assert_eq!(
-        run_s3_write_magic(0xcafe_f00d),
-        Err(TransportError::DisarmedBuild)
-    );
-    assert_eq!(run_d1_vecadd_soak(16), Err(TransportError::DisarmedBuild));
-    assert_eq!(run_d2_ptx_and_shared(), Err(TransportError::DisarmedBuild));
-    assert_eq!(
-        run_live_kir_batch(&[], &[], 4),
-        Err(TransportError::DisarmedBuild)
-    );
+    // Never enter a live probe with an inherited opt-in.
+    assert_ne!(std::env::var("FABIMACPTX_LIVE_GO").as_deref(), Ok("1"));
     assert_eq!(verify_live_host(), Err(TransportError::MissingGoEnv));
+    let refusal = |enabled| {
+        if cfg!(target_os = "macos") && enabled {
+            TransportError::MissingGoEnv
+        } else {
+            TransportError::DisarmedBuild
+        }
+    };
+    assert_eq!(
+        run_s1_readonly(),
+        Err(refusal(cfg!(feature = "live-iogpu-s1")))
+    );
+    assert_eq!(
+        run_s2_objects_only(),
+        Err(refusal(cfg!(feature = "live-iogpu-s2")))
+    );
+    assert_eq!(
+        run_s2b_resources_only(),
+        Err(refusal(cfg!(feature = "live-iogpu-s2b")))
+    );
+    let s3 = cfg!(feature = "live-iogpu-s3");
+    assert_eq!(run_s3_write_magic(0xcafe_f00d), Err(refusal(s3)));
+    assert_eq!(run_d1_vecadd_soak(16), Err(refusal(s3)));
+    assert_eq!(run_d2_ptx_and_shared(), Err(refusal(s3)));
+    let empty = run_live_kir_batch(&[], &[], 4, |_, _| false);
+    if cfg!(target_os = "macos") && s3 {
+        assert!(matches!(empty, Err(TransportError::PreSubmitRejected(_))));
+    } else {
+        assert_eq!(empty, Err(TransportError::DisarmedBuild));
+    }
 }
 
 #[test]

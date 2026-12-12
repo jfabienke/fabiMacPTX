@@ -23,8 +23,45 @@ dependencies = [
  "agx-codegen",
  "agx-iogpu",
  "kir",
+ "kir-eval",
+ "kir-search",
 ]
 
 [[package]]
 name = "kir"
 version = "0.1.0"
+
+[[package]]
+name = "kir-eval"
+version = "0.1.0"
+dependencies = [
+ "agx-codegen",
+ "kir",
+ "kir-runtime",
+]
+
+[[package]]
+name = "kir-ffi"
+version = "0.1.0"
+dependencies = [
+ "kir",
+ "kir-runtime",
+]
+
+[[package]]
+name = "kir-runtime"
+version = "0.1.0"
+dependencies = [
+ "agx-codegen",
+ "agx-iogpu",
+ "kir",
+]
+
+[[package]]
+name = "kir-search"
+version = "0.1.0"
+dependencies = [
+ "agx-codegen",
+ "kir",
+ "kir-eval",
+]

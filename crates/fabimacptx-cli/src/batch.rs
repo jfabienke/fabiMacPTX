@@ -7,64 +7,17 @@
 //! optionally benchmarks the top-`K` unique survivors in a single gated Apple Silicon IOGPU session
 //! (`--live`), and emits one compact Pareto-ranked JSON line with failure histogram.
 
-use std::collections::BTreeMap;
+use agx_codegen::OptLevel;
+use agx_iogpu::transport::{LiveKernelInput, MAX_LIVE_BATCH_KERNELS};
+use kir::interp::FloatMode;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
-use std::thread;
 
-use agx_codegen::OptLevel;
-use agx_iogpu::transport::{LiveKernelInput, MAX_LIVE_BATCH_KERNELS, run_live_kir_batch};
-use kir::interp::FloatMode;
-
-use crate::case::{CaseSpec, pack_uniform_template_for_live};
-use crate::json::{self, escape};
-use crate::{
-    CompileMetrics, case_tg_threads, compile_for_g13, err_json, format_mix_json, load_case_opt,
-    parse_module_auto, read_input, run_agx_sim_differential, run_cpu_case, select_kernel,
-    verify_output_against_case,
-};
-
-pub(crate) struct CandidateInput {
-    pub id: String,
-    pub thought: String,
-    pub src: Result<String, (&'static str, String)>,
-}
-
-struct LiveSummary {
-    ok: bool,
-    guards: bool,
-    live_ulp: u32,
-    mismatches: usize,
-    min_ns: u64,
-    p50_ns: u64,
-    p90_ns: u64,
-    wall_us: u64,
-}
-
-struct EvalSuccess {
-    id: String,
-    thought: String,
-    order: usize,
-    int_us: u64,
-    max_ulp: u32,
-    metrics: CompileMetrics,
-    uniform_template: Option<(Vec<u8>, Vec<usize>)>,
-    cpu_global: Option<Vec<u8>>,
-    dup_count: usize,
-    pareto: bool,
-    live: Option<LiveSummary>,
-}
-
-enum EvalOutcome {
-    Ok(Box<EvalSuccess>),
-    Fail {
-        id: String,
-        stage: &'static str,
-        err: String,
-    },
-}
+use crate::{err_json, format_mix_json, load_case_opt, read_input};
+use kir_eval::json::{self, escape};
+use kir_search::batch::{BatchReport, CandidateInput, evaluate_batch, mark_pareto_front};
 
 fn apply_patches(base: &str, patch_val: &json::Val) -> Result<String, (&'static str, String)> {
     let items = patch_val.as_arr().map_err(|e| ("patch", e))?;
@@ -234,210 +187,6 @@ fn load_candidates(source_arg: &str) -> Result<Vec<CandidateInput>, String> {
     })
 }
 
-fn eval_one_candidate(
-    order: usize,
-    cand: &CandidateInput,
-    kernel_name: Option<&str>,
-    case: Option<&CaseSpec>,
-    mode: FloatMode,
-    opt_level: OptLevel,
-    need_live_prep: bool,
-) -> EvalOutcome {
-    let src = match &cand.src {
-        Ok(s) => s.as_str(),
-        Err((stage, msg)) => {
-            return EvalOutcome::Fail {
-                id: cand.id.clone(),
-                stage,
-                err: msg.clone(),
-            };
-        }
-    };
-    let (module, _) = match parse_module_auto(src) {
-        Ok(v) => v,
-        Err((stage, msg)) => {
-            return EvalOutcome::Fail {
-                id: cand.id.clone(),
-                stage,
-                err: msg,
-            };
-        }
-    };
-    let kernel = match select_kernel(&module, kernel_name) {
-        Ok(k) => k,
-        Err(msg) => {
-            return EvalOutcome::Fail {
-                id: cand.id.clone(),
-                stage: "kernel",
-                err: msg,
-            };
-        }
-    };
-
-    let mut int_us = 0u64;
-    let mut max_ulp = 0u32;
-    let mut cpu_global = None;
-    if let Some(c) = case {
-        let (global, us) = match run_cpu_case(&module, kernel, c, mode) {
-            Ok(v) => v,
-            Err(msg) => {
-                return EvalOutcome::Fail {
-                    id: cand.id.clone(),
-                    stage: "interp",
-                    err: msg,
-                };
-            }
-        };
-        int_us = us;
-        if c.check.is_some() {
-            match verify_output_against_case(c, &global, None) {
-                Ok(rep) => {
-                    if !rep.ok {
-                        let first_info = rep
-                            .first
-                            .map_or_else(String::new, |m| format!(" at idx {}", m.idx));
-                        return EvalOutcome::Fail {
-                            id: cand.id.clone(),
-                            stage: "interp",
-                            err: format!(
-                                "mismatch (max_ulp={}, count={}{first_info})",
-                                rep.max_ulp, rep.mismatches
-                            ),
-                        };
-                    }
-                    max_ulp = rep.max_ulp;
-                }
-                Err(msg) => {
-                    return EvalOutcome::Fail {
-                        id: cand.id.clone(),
-                        stage: "check",
-                        err: msg,
-                    };
-                }
-            }
-        }
-        cpu_global = Some(global);
-    }
-
-    let metrics = match compile_for_g13(kernel, opt_level, case_tg_threads(case)) {
-        Ok(m) => m,
-        Err(msg) => {
-            return EvalOutcome::Fail {
-                id: cand.id.clone(),
-                stage: "codegen",
-                err: msg,
-            };
-        }
-    };
-
-    if let (Some(c), Some(ref_global)) = (case, cpu_global.as_deref()) {
-        match run_agx_sim_differential(kernel, &metrics, c, ref_global) {
-            Ok(rep) if rep.ok => {}
-            Ok(rep) => {
-                return EvalOutcome::Fail {
-                    id: cand.id.clone(),
-                    stage: "sim_diff",
-                    err: format!(
-                        "tier1 sim diverged from KIR interp (sim_ulp={}, count={})",
-                        rep.max_ulp, rep.mismatches
-                    ),
-                };
-            }
-            Err(msg) => {
-                return EvalOutcome::Fail {
-                    id: cand.id.clone(),
-                    stage: "sim_diff",
-                    err: msg,
-                };
-            }
-        }
-    }
-
-    let uniform_template = if need_live_prep && let Some(c) = case {
-        match pack_uniform_template_for_live(
-            kernel,
-            metrics.uniform_regs,
-            metrics.ntid_uniform_base,
-            c,
-        ) {
-            Ok(v) => Some(v),
-            Err(msg) => {
-                return EvalOutcome::Fail {
-                    id: cand.id.clone(),
-                    stage: "case",
-                    err: msg,
-                };
-            }
-        }
-    } else {
-        None
-    };
-
-    EvalOutcome::Ok(Box::new(EvalSuccess {
-        id: cand.id.clone(),
-        thought: cand.thought.clone(),
-        order,
-        int_us,
-        max_ulp,
-        metrics,
-        uniform_template,
-        cpu_global,
-        dup_count: 1,
-        pareto: false,
-        live: None,
-    }))
-}
-
-fn mark_pareto_front(items: &mut [EvalSuccess], use_live: bool) {
-    let n = items.len();
-    for i in 0..n {
-        if use_live && items[i].live.as_ref().is_some_and(|l| !l.ok) {
-            items[i].pareto = false;
-            continue;
-        }
-        let a_is_live = use_live && items[i].live.is_some();
-        let (a_perf, a_gprs, a_bytes) = if a_is_live && let Some(ref l) = items[i].live {
-            (l.p50_ns, items[i].metrics.gprs, items[i].metrics.si_bytes)
-        } else {
-            (
-                items[i].metrics.est_cycles,
-                items[i].metrics.gprs,
-                items[i].metrics.si_bytes,
-            )
-        };
-        let mut dominated = false;
-        for (j, other) in items.iter().enumerate() {
-            if i == j {
-                continue;
-            }
-            let b_is_live = use_live && other.live.is_some();
-            // Keep measured (ns) and static (est_cycles) Pareto fronts dimensionally separate.
-            if a_is_live != b_is_live {
-                continue;
-            }
-            let (b_perf, b_gprs, b_bytes) = if b_is_live && let Some(ref l) = other.live {
-                if !l.ok {
-                    continue;
-                }
-                (l.p50_ns, other.metrics.gprs, other.metrics.si_bytes)
-            } else {
-                (
-                    other.metrics.est_cycles,
-                    other.metrics.gprs,
-                    other.metrics.si_bytes,
-                )
-            };
-            let le_all = b_perf <= a_perf && b_gprs <= a_gprs && b_bytes <= a_bytes;
-            let lt_any = b_perf < a_perf || b_gprs < a_gprs || b_bytes < a_bytes;
-            if le_all && lt_any {
-                dominated = true;
-                break;
-            }
-        }
-        items[i].pareto = !dominated;
-    }
-}
-
 pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
     let mut source: Option<&str> = None;
     let mut kernel_name: Option<&str> = None;
@@ -548,86 +297,26 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
         FloatMode::Ptx
     };
 
-    // Parallel CPU evaluation across available cores using `std::thread::scope` (zero external
-    // dependencies).
-    let n_threads = thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1)
-        .min(total);
-    let chunk_size = total.div_ceil(n_threads);
-    let mut outcomes: Vec<EvalOutcome> = Vec::with_capacity(total);
-    thread::scope(|s| {
-        let mut handles = Vec::with_capacity(n_threads);
-        for (chunk_idx, chunk) in candidates.chunks(chunk_size).enumerate() {
-            let base_order = chunk_idx * chunk_size;
-            let case_ref = case.as_ref();
-            handles.push(s.spawn(move || {
-                chunk
-                    .iter()
-                    .enumerate()
-                    .map(|(off, cand)| {
-                        eval_one_candidate(
-                            base_order + off,
-                            cand,
-                            kernel_name,
-                            case_ref,
-                            mode,
-                            opt_level,
-                            live_run,
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            }));
+    let BatchReport {
+        mut survivors,
+        valid_count,
+        dups,
+        mut fail_hist,
+        mut fail_samples,
+    } = match evaluate_batch(
+        candidates,
+        kernel_name,
+        case.as_ref(),
+        mode,
+        opt_level,
+        live_run,
+    ) {
+        Ok(report) => report,
+        Err(e) => {
+            println!("{}", err_json(e.stage, &e.message));
+            return ExitCode::FAILURE;
         }
-        for h in handles {
-            if let Ok(part) = h.join() {
-                outcomes.extend(part);
-            }
-        }
-    });
-
-    let mut valid_count = 0usize;
-    let mut fail_hist: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let mut fail_samples: Vec<(String, &'static str, String)> = Vec::new();
-    let mut by_hash: BTreeMap<u64, EvalSuccess> = BTreeMap::new();
-    let mut dups = 0usize;
-
-    for outcome in outcomes {
-        match outcome {
-            EvalOutcome::Ok(s) => {
-                valid_count += 1;
-                let h = s.metrics.code_hash;
-                if let Some(existing) = by_hash.get_mut(&h) {
-                    existing.dup_count += 1;
-                    if s.order < existing.order {
-                        let count = existing.dup_count;
-                        *existing = *s;
-                        existing.dup_count = count;
-                    }
-                    dups += 1;
-                } else {
-                    by_hash.insert(h, *s);
-                }
-            }
-            EvalOutcome::Fail { id, stage, err } => {
-                *fail_hist.entry(stage).or_insert(0) += 1;
-                if fail_samples.len() < 3 {
-                    fail_samples.push((id, stage, err));
-                }
-            }
-        }
-    }
-
-    let mut survivors: Vec<EvalSuccess> = by_hash.into_values().collect();
-    survivors.sort_by(|a, b| {
-        a.metrics
-            .est_cycles
-            .cmp(&b.metrics.est_cycles)
-            .then_with(|| a.metrics.gprs.cmp(&b.metrics.gprs))
-            .then_with(|| a.metrics.si_bytes.cmp(&b.metrics.si_bytes))
-            .then_with(|| a.order.cmp(&b.order))
-    });
-
+    };
     let mut live_meta = String::new();
     if live_run
         && !survivors.is_empty()
@@ -640,77 +329,51 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
                 live_inputs.push(LiveKernelInput {
                     id: s.id.clone(),
                     binary: s.metrics.silicon.clone(),
-                    grid: c.launch.grid,
-                    block: c.launch.block,
+                    grid: c.launch().grid,
+                    block: c.launch().block,
                     uniform_template: tmpl.clone(),
                     rebase_offsets: rebase.clone(),
                 });
             }
         }
-        let report = match run_live_kir_batch(&c.global_init, &live_inputs, live_iters) {
-            Ok(r) => r,
-            Err(e) => {
-                println!("{}", err_json("live", &e.to_string()));
-                return ExitCode::FAILURE;
-            }
-        };
-        let rc_delta = report
-            .post_recovery_count
-            .saturating_sub(report.pre_recovery_count);
-        let mut live_passed: usize = 0;
-        let mut live_failed: usize = 0;
-        for (slot, res) in report.results.iter().enumerate() {
-            let chk = match verify_output_against_case(
-                c,
-                &res.output_global,
-                survivors[slot].cpu_global.as_deref(),
-            ) {
+        if live_inputs.len() != live_n {
+            println!("{}", err_json("live_verify", "missing batch uniforms"));
+            return ExitCode::FAILURE;
+        }
+        let (report, results) =
+            match crate::measure_candidates(c, &live_inputs, live_iters, |slot| {
+                survivors[slot].cpu_global.as_deref()
+            }) {
                 Ok(r) => r,
                 Err(e) => {
-                    println!("{}", err_json("live_check", &e));
+                    println!("{}", err_json(e.stage, &e.message));
                     return ExitCode::FAILURE;
                 }
             };
-            let ok = res.guards_ok && chk.ok;
-            if ok {
+        let rc_delta = report
+            .post_recovery_count
+            .saturating_sub(report.pre_recovery_count);
+        let mut live_passed = 0;
+        for (candidate, result) in survivors.iter_mut().zip(results) {
+            if result.passed() {
                 live_passed += 1;
-                survivors[slot].live = Some(LiveSummary {
-                    ok: true,
-                    guards: res.guards_ok,
-                    live_ulp: chk.max_ulp,
-                    mismatches: chk.mismatches,
-                    min_ns: res.gpu_min_ns,
-                    p50_ns: res.gpu_p50_ns,
-                    p90_ns: res.gpu_p90_ns,
-                    wall_us: res.wall_med_us,
-                });
             } else {
-                live_failed += 1;
                 *fail_hist.entry("live_verify").or_insert(0) += 1;
                 if fail_samples.len() < 8 {
                     fail_samples.push((
-                        survivors[slot].id.clone(),
+                        candidate.id.clone(),
                         "live_verify",
                         format!(
                             "live verification failed (guards={}, mismatches={}, max_ulp={})",
-                            res.guards_ok, chk.mismatches, chk.max_ulp
+                            result.guards, result.mismatches, result.live_ulp
                         ),
                     ));
                 }
-                survivors[slot].live = Some(LiveSummary {
-                    ok: false,
-                    guards: res.guards_ok,
-                    live_ulp: chk.max_ulp,
-                    mismatches: chk.mismatches,
-                    min_ns: res.gpu_min_ns,
-                    p50_ns: res.gpu_p50_ns,
-                    p90_ns: res.gpu_p90_ns,
-                    wall_us: res.wall_med_us,
-                });
             }
+            candidate.live = Some(result);
         }
-        // Exclude all live-failed candidates from survivors and Pareto selection.
-        survivors.retain(|s| s.live.as_ref().is_none_or(|l| l.ok));
+        let live_failed = live_n - live_passed;
+        survivors.retain(|s| s.live.as_ref().is_none_or(|l| l.passed()));
         let _ = write!(
             live_meta,
             ",\"live\":{{\"dev\":{},\"tested\":{},\"passed\":{live_passed},\"failed\":{live_failed},\"iters\":{},\"rc_delta\":{rc_delta}}}",
@@ -727,7 +390,7 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => a.metrics.est_cycles.cmp(&b.metrics.est_cycles),
         });
-        mark_pareto_front(&mut survivors, true);
+        mark_pareto_front(&mut survivors);
         if live_passed == 0 {
             println!(
                 "{}",
@@ -738,8 +401,6 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
             );
             return ExitCode::FAILURE;
         }
-    } else {
-        mark_pareto_front(&mut survivors, false);
     }
 
     let unique = survivors.len();

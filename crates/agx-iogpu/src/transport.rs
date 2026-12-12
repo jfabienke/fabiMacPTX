@@ -8,12 +8,13 @@
 //!    execution on a primary workstation).
 //! 3. `sw_vers -buildVersion` and loaded `IOGPUFamily` / `AGXG13X` kext UUIDs match
 //!    [`crate::gate::ALLOWLIST`].
-//! 4. Pre- and post-run `ioreg` `recoveryCount` / `lastRecoveryTime` health gate.
+//! 4. Compute submissions additionally require a qualified model on that profile.
+//! 5. Pre- and post-run `ioreg` `recoveryCount` / `lastRecoveryTime` health gate.
 
 use std::fmt;
 use std::process::Command;
 
-use crate::gate::{GateError, check_build_allowlist};
+use crate::gate::{GateError, Stage, check_build_allowlist};
 
 /// Environment variable required to arm live IOKit probes at runtime (`=1`).
 pub const ENV_LIVE_GO: &str = "FABIMACPTX_LIVE_GO";
@@ -157,7 +158,7 @@ pub struct D2Report {
 pub const MAX_LIVE_BATCH_KERNELS: usize = 16;
 
 /// One compiled silicon G13 binary plus launch geometry and uniform buffer template.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiveKernelInput {
     pub id: String,
     pub binary: agx_codegen::SiliconBinary,
@@ -184,6 +185,8 @@ pub struct LiveKernelMetrics {
     pub wall_med_us: u64,
     pub output_global: Vec<u8>,
     pub guards_ok: bool,
+    /// Zero if the caller rejected the initial result. Timing fields are then invalid.
+    pub timed_samples: u32,
 }
 
 /// Results from a multi-kernel live Apple Silicon batch session (`run_live_kir_batch`).
@@ -239,6 +242,63 @@ pub fn prepare_live_kernel_slot(
     Ok((patched, cdm))
 }
 
+/// Validate G13 pointer fields against the unguarded logical arena, before
+/// simulation or device allocation. This checks bases, not data-dependent indices.
+///
+/// # Errors
+/// Returns [`TransportError::PreSubmitRejected`] for overlapping fields, invalid
+/// uniform slots, or a base that cannot address a complete aligned 32-bit word.
+pub fn validate_uniform_offsets(
+    template: &[u8],
+    offsets: &[usize],
+    arena_len: usize,
+) -> Result<(), TransportError> {
+    for (i, &off) in offsets.iter().enumerate() {
+        let rel = uniform_offset(template, off)?;
+        if !off.is_multiple_of(4) || offsets[..i].iter().any(|&prev| off.abs_diff(prev) < 8) {
+            return Err(TransportError::PreSubmitRejected(format!(
+                "misaligned or overlapping uniform field at {off}"
+            )));
+        }
+        if !rel.is_multiple_of(4) || rel.checked_add(4).is_none_or(|end| end > arena_len as u64) {
+            return Err(TransportError::PreSubmitRejected(format!(
+                "uniform field {off} points to {rel:#x} outside aligned arena words ({arena_len} bytes)"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn uniform_offset(template: &[u8], off: usize) -> Result<u64, TransportError> {
+    let slot = template
+        .get(off..)
+        .and_then(|bytes| bytes.first_chunk::<8>())
+        .ok_or_else(|| {
+            TransportError::PreSubmitRejected(format!("rebase offset {off} out of uniform bounds"))
+        })?;
+    Ok(u64::from_le_bytes(*slot))
+}
+
+#[cfg(any(test, all(target_os = "macos", feature = "live-iogpu-s3")))]
+fn check_resource_extent(
+    label: &str,
+    requested: u64,
+    res: &crate::wire::NewResourceReturnData,
+) -> Result<(), TransportError> {
+    if res.cpu_va == 0
+        || res.cpu_va.checked_add(requested).is_none()
+        || res.gpu_va.checked_add(requested).is_none()
+        || res.gpu_mapping_size < requested
+        || res.resident_size < requested
+    {
+        return Err(TransportError::PreSubmitRejected(format!(
+            "{label} invalid mapping id={} requested={requested:#x} resident={:#x} mapped={:#x}",
+            res.resource_id, res.resident_size, res.gpu_mapping_size
+        )));
+    }
+    Ok(())
+}
+
 /// Rebases 64-bit buffer-offset fields in `template` by adding `global_gpu_va`.
 ///
 /// # Errors
@@ -250,18 +310,52 @@ pub fn rebase_uniform_buffer(
 ) -> Result<Vec<u8>, TransportError> {
     let mut out = template.to_vec();
     for &off in rebase_offsets {
-        let slot = out.get_mut(off..off + 8).ok_or_else(|| {
-            TransportError::PreSubmitRejected(format!("rebase offset {off} out of uniform bounds"))
-        })?;
-        let rel = u64::from_le_bytes([
-            slot[0], slot[1], slot[2], slot[3], slot[4], slot[5], slot[6], slot[7],
-        ]);
+        let rel = uniform_offset(template, off)?;
+        let slot = &mut out[off..off + 8];
         let abs = global_gpu_va.checked_add(rel).ok_or_else(|| {
             TransportError::PreSubmitRejected("uniform pointer rebase overflow".to_owned())
         })?;
         slot.copy_from_slice(&abs.to_le_bytes());
     }
     Ok(out)
+}
+
+// Keep resets and comparisons outside both timing intervals. A bad first numerical
+// result rejects only that candidate. Damaged guards or nondeterminism abort the batch.
+#[cfg(any(test, all(target_os = "macos", feature = "live-iogpu-s3")))]
+fn checked_replays(
+    guarded_init: &[u8],
+    verified: &[u8],
+    readback: &mut [u8],
+    iters: u32,
+    verify: impl FnOnce(&[u8]) -> bool,
+    mut replay: impl FnMut(&[u8], &mut [u8]) -> Result<(u64, u64), TransportError>,
+) -> Result<Vec<(u64, u64)>, TransportError> {
+    let (init, guards) = guarded_init
+        .split_at_checked(verified.len())
+        .ok_or_else(|| {
+            TransportError::VerificationFailed("verification output exceeds arena".into())
+        })?;
+    if guards.len() != 16 || readback.get(init.len()..) != Some(guards) {
+        return Err(TransportError::VerificationFailed(
+            "guard changed before timing".into(),
+        ));
+    }
+    if !verify(verified) {
+        return Ok(Vec::new());
+    }
+    let mut samples = Vec::with_capacity(iters as usize);
+    for iteration in 1..=iters {
+        let (gpu, wall) = replay(init, readback)?;
+        let (output, tail) = readback.split_at(init.len());
+        if output != verified || tail != guards {
+            return Err(TransportError::VerificationFailed(format!(
+                "output or guard changed on timed replay {iteration}"
+            )));
+        }
+        samples.push((gpu, wall));
+    }
+    Ok(samples)
 }
 
 /// Errors from host verification or live IOKit transport calls.
@@ -283,6 +377,7 @@ pub enum TransportError {
     },
     PreSubmitRejected(String),
     TrapStatusFailed(u32),
+    VerificationFailed(String),
     CompletionUncertain(String),
     OutputMismatch {
         expected: u32,
@@ -324,6 +419,7 @@ impl fmt::Display for TransportError {
                 write!(f, "IOKit `{op}` failed with kern_return {kern_return:#x}")
             }
             Self::PreSubmitRejected(msg) => write!(f, "pre-submit verifier rejected job: {msg}"),
+            Self::VerificationFailed(msg) => write!(f, "live verification failed: {msg}"),
             Self::TrapStatusFailed(status) => {
                 write!(f, "trap 0 returned non-zero out_status {status:#x}")
             }
@@ -418,6 +514,10 @@ fn extract_kext_uuid(kmutil_out: &str, bundle_id: &str) -> Option<String> {
 /// # Errors
 /// Returns [`TransportError`] if any opt-in env var, host confirmation, or kext UUID check fails.
 pub fn verify_live_host() -> Result<HostSnapshot, TransportError> {
+    verify_host(Stage::S1)
+}
+
+fn verify_host(stage: Stage) -> Result<HostSnapshot, TransportError> {
     if std::env::var_os(ENV_LIVE_GO).as_deref() != Some(std::ffi::OsStr::new("1")) {
         return Err(TransportError::MissingGoEnv);
     }
@@ -438,8 +538,13 @@ pub fn verify_live_host() -> Result<HostSnapshot, TransportError> {
     let agx_uuid = extract_kext_uuid(&km, "com.apple.AGXG13X")
         .ok_or(TransportError::CommandFailed("kmutil AGXG13X UUID"))?;
 
-    check_build_allowlist(&macos_build, &iogpu_uuid, &agx_uuid, "G13")
+    let profile = check_build_allowlist(&macos_build, &iogpu_uuid, &agx_uuid, "G13")
         .map_err(TransportError::Gate)?;
+    if stage == Stage::S3 {
+        profile
+            .check_compute_model(&hw_model)
+            .map_err(TransportError::Gate)?;
+    }
     let (recovery_count, last_recovery_time) = read_gpu_health()?;
 
     Ok(HostSnapshot {
@@ -460,7 +565,7 @@ mod iokit {
     use std::ffi::{CString, c_char, c_void};
 
     use super::{
-        AGX_USER_CLIENT_TYPE, S1Report, TransportError, read_gpu_health, verify_live_host,
+        AGX_USER_CLIENT_TYPE, S1Report, Stage, TransportError, read_gpu_health, verify_host,
     };
 
     type MachPort = u32;
@@ -610,8 +715,8 @@ mod iokit {
         }
     }
 
-    pub(super) fn run_s1_inner() -> Result<S1Report, TransportError> {
-        let pre = verify_live_host()?;
+    pub(super) fn run_s1_inner(stage: Stage) -> Result<S1Report, TransportError> {
+        let pre = verify_host(stage)?;
         let (config_bytes, device_name, device_info_bytes) = {
             let client = UserClient::open_agx()?;
             let mut cfg = [0u8; 64];
@@ -652,7 +757,7 @@ mod iokit {
             SEL_GET_NEXT_GID_GROUP, SEL_NEW_COMMAND_QUEUE, SEL_SET_NOTIFICATION_QUEUE,
         };
 
-        let s1 = run_s1_inner()?;
+        let s1 = run_s1_inner(Stage::S2)?;
         let (
             gid_start,
             gid_end,
@@ -850,7 +955,7 @@ mod iokit {
 
         const PROBE_RES_BYTES: u64 = 0x4000;
 
-        let s1 = run_s1_inner()?;
+        let s1 = run_s1_inner(Stage::S2)?;
         let (
             gid_start,
             gid_end,
@@ -1370,7 +1475,7 @@ mod iokit {
         const SCHEDULED_TOKEN: u64 = 0x0000_0000_1111_0001;
         const COMPLETED_TOKEN: u64 = 0x0000_0000_2222_0002;
 
-        let s1 = run_s1_inner()?;
+        let s1 = run_s1_inner(Stage::S3)?;
         let client = UserClient::open_agx()?;
 
         // 1. GID group + notification ring + command queue + attach.
@@ -1825,7 +1930,7 @@ mod iokit {
         const GRID_SIZE: [u32; 3] = [ELEM_COUNT as u32, 1, 1];
         const THREADGROUP_SIZE: [u32; 3] = [64, 1, 1];
 
-        let s1 = run_s1_inner()?;
+        let s1 = run_s1_inner(Stage::S3)?;
         let client = UserClient::open_agx()?;
 
         // 1. GID group allocator + notification ring + command queue + attach.
@@ -2486,7 +2591,7 @@ EXIT:
         const LAT_ITERS: u32 = 32;
         const BW_ITERS: u32 = 32;
 
-        let s1 = run_s1_inner()?;
+        let s1 = run_s1_inner(Stage::S3)?;
         let client = UserClient::open_agx()?;
 
         // 1. GID allocator + NQ + queue + shmems.
@@ -3204,6 +3309,8 @@ EXIT:
         global_init: &[u8],
         kernels: &[super::LiveKernelInput],
         timed_iters: u32,
+        stream: Option<&crate::session::Stream>,
+        verify: &dyn Fn(usize, &[u8]) -> bool,
     ) -> Result<super::LiveBatchReport, TransportError> {
         use std::sync::atomic::{Ordering, fence};
         use std::time::{Duration, Instant};
@@ -3239,6 +3346,11 @@ EXIT:
         }
         let iters = timed_iters.clamp(1, 128);
         for k in kernels {
+            super::validate_uniform_offsets(
+                &k.uniform_template,
+                &k.rebase_offsets,
+                global_init.len(),
+            )?;
             if k.binary.code.len() > CODE_STRIDE as usize {
                 return Err(TransportError::PreSubmitRejected(format!(
                     "kernel `{}` code {} B exceeds slot stride {} B",
@@ -3261,10 +3373,13 @@ EXIT:
         })?;
         let data_len = global_with_guards_len
             .max(CTRL_LEN)
-            .next_multiple_of(0x4000);
+            .checked_next_multiple_of(0x4000)
+            .ok_or_else(|| {
+                TransportError::PreSubmitRejected("aligned arena size overflow".into())
+            })?;
         let data_bytes = data_len as u64;
 
-        let s1 = run_s1_inner()?;
+        let s1 = run_s1_inner(Stage::S3)?;
         let client = UserClient::open_agx()?;
 
         // 1. GID pool, notification ring, command queue, 4-slot seg_shmem ring, and cmd_shmem.
@@ -3359,6 +3474,14 @@ EXIT:
             create_shmem(0, "sel 14 seg_list shmem 3")?,
         ];
         let cmd_shmem = create_shmem(1, "sel 14 cmd_buf shmem")?;
+        for sh in seg_shmems.iter().chain([&cmd_shmem]) {
+            if sh.shmem_cpu_va == 0 || u64::from(sh.shmem_length) < CTRL_BYTES {
+                return Err(TransportError::PreSubmitRejected(format!(
+                    "invalid command mapping id={} size={}",
+                    sh.shmem_id, sh.shmem_length
+                )));
+            }
+        }
 
         // 2. Six GPU resources: unified Pool 5 `global`, `uniform`, `cdm`, `aux` + Pool 1 `code`,
         //    `pipeline`.
@@ -3368,7 +3491,9 @@ EXIT:
             let in_bytes = args.to_bytes();
             let mut out_bytes = [0u8; core::mem::size_of::<NewResourceReturnData>()];
             let _ = client.call_method(SEL_NEW_RESOURCE, op, &[], &in_bytes, &mut out_bytes)?;
-            Ok(NewResourceReturnData::from_bytes(&out_bytes))
+            let res = NewResourceReturnData::from_bytes(&out_bytes);
+            super::check_resource_extent(op, args.allocation_size, &res)?;
+            Ok(res)
         };
         let res_global = alloc("sel 9 global", NewResourceArgs::data_buffer(data_bytes))?;
         let res_uniform = alloc("sel 9 uniform", NewResourceArgs::data_buffer(CTRL_BYTES))?;
@@ -3476,8 +3601,12 @@ EXIT:
             let (patched_bin, cdm) = super::prepare_live_kernel_slot(
                 &k.binary,
                 res_uniform.gpu_va,
-                base_code_off + code_slot_off,
-                base_pipe_off + pipe_slot_off,
+                base_code_off.checked_add(code_slot_off).ok_or_else(|| {
+                    TransportError::PreSubmitRejected("code slot overflow".into())
+                })?,
+                base_pipe_off.checked_add(pipe_slot_off).ok_or_else(|| {
+                    TransportError::PreSubmitRejected("pipeline slot overflow".into())
+                })?,
                 k.grid,
                 k.block,
             )?;
@@ -3540,7 +3669,7 @@ EXIT:
         let mut token_seq: u64 = 0x7777_0000;
         let mut seg_slot: usize = 0;
         let mut dispatch_idx: u32 = 0;
-        let mut submit_and_wait = || -> Result<u64, TransportError> {
+        let mut submit_and_wait = |slot: usize| -> Result<u64, TransportError> {
             dispatch_idx += 1;
             let cur_seg = seg_shmems[seg_slot];
             seg_slot = (seg_slot + 1) % seg_shmems.len();
@@ -3599,9 +3728,31 @@ EXIT:
                 poll_notification_ring(ring_cpu_va, sched_tok, comp_tok, Duration::from_secs(2))
             }?;
             if entry.status != 0 {
+                let k = &kernels[slot];
+                let offsets: Vec<_> = k
+                    .rebase_offsets
+                    .iter()
+                    .map(|&off| (off, super::uniform_offset(&k.uniform_template, off).ok()))
+                    .collect();
+                let mappings = [
+                    res_global,
+                    res_uniform,
+                    res_cdm,
+                    res_aux,
+                    res_code,
+                    res_pipeline,
+                ]
+                .map(|r| (r.resource_id, r.gpu_va, r.resident_size, r.gpu_mapping_size));
                 return Err(TransportError::CompletionUncertain(format!(
-                    "live batch dispatch #{dispatch_idx} status {:#x}",
-                    entry.status
+                    "live batch dispatch #{dispatch_idx} status {:#x} queue={queue_id} segment={} token={comp_tok:#x} slot={slot} kernel={:?} code={:016x} grid={:?} block={:?} arena={} requested={data_bytes:#x} controls={CTRL_BYTES:#x} relocations(field,relative)={offsets:?} mappings(global,uniform,cdm,aux,code,pipe; id,va,resident,size)={mappings:#x?} recovery_before={}",
+                    entry.status,
+                    cur_seg.shmem_id,
+                    k.id,
+                    agx_codegen::fnv1a64(&k.binary.code),
+                    k.grid,
+                    k.block,
+                    global_init.len(),
+                    s1.pre_recovery_count
                 )));
             }
             fence(Ordering::Acquire);
@@ -3623,49 +3774,113 @@ EXIT:
         let mut results = Vec::with_capacity(prepared.len());
         let mut read_buf = vec![0u8; global_with_guards_len];
 
-        for (id, rebased_u, cdm) in prepared {
-            for (va, cap, data) in [
-                (res_global.cpu_va, data_len, global_init_guarded.as_slice()),
-                (res_uniform.cpu_va, CTRL_LEN, rebased_u.as_slice()),
-                (res_cdm.cpu_va, CTRL_LEN, cdm.as_slice()),
-            ] {
-                // SAFETY: All mapped buffers are live writable allocations and prior job finished.
-                unsafe {
-                    zero_and_write_mapped(va, cap, data)?;
-                }
-            }
+        for (slot, (id, rebased_u, cdm)) in prepared.into_iter().enumerate() {
+            let mut dispatch_once =
+                |guarded: &[u8], read_buf: &mut [u8]| -> Result<(bool, Vec<u8>), TransportError> {
+                    for (va, cap, data) in [
+                        (res_global.cpu_va, data_len, guarded),
+                        (res_uniform.cpu_va, CTRL_LEN, rebased_u.as_slice()),
+                        (res_cdm.cpu_va, CTRL_LEN, cdm.as_slice()),
+                    ] {
+                        // SAFETY: All mapped buffers are live writable allocations and prior job finished.
+                        unsafe {
+                            zero_and_write_mapped(va, cap, data)?;
+                        }
+                    }
 
-            if let Err(e) = submit_and_wait() {
-                std::mem::forget(client);
-                return Err(e);
-            }
-            // SAFETY: `res_global.cpu_va` is a live `data_len`-byte mapping and GPU completed.
-            unsafe {
-                read_mapped_bytes(res_global.cpu_va, &mut read_buf)?;
-            }
-            let guards_after_verify = check_guards(&read_buf);
-            let output_global = read_buf[..global_init.len()].to_vec();
-
-            let mut gpu_samples = Vec::with_capacity(iters as usize);
-            let mut wall_samples = Vec::with_capacity(iters as usize);
-            for _ in 0..iters {
-                let t0 = Instant::now();
-                let ns = match submit_and_wait() {
-                    Ok(v) => v,
+                    submit_and_wait(slot)?;
+                    // SAFETY: `res_global.cpu_va` is a live `data_len`-byte mapping and GPU completed.
+                    unsafe {
+                        read_mapped_bytes(res_global.cpu_va, read_buf)?;
+                    }
+                    Ok((
+                        check_guards(read_buf),
+                        read_buf[..global_init.len()].to_vec(),
+                    ))
+                };
+            // A native session keeps the verified descriptor, queue and mappings
+            // alive. No timing replays: each request executes exactly once.
+            let (guards_after_verify, output_global) = loop {
+                let (guards_ok, output) = match dispatch_once(&global_init_guarded, &mut read_buf) {
+                    Ok(result) => result,
                     Err(e) => {
                         std::mem::forget(client);
                         return Err(e);
                     }
                 };
-                wall_samples.push(t0.elapsed().as_micros() as u64);
-                gpu_samples.push(ns);
+                let Some(session) = stream else {
+                    break (guards_ok, output);
+                };
+                if !guards_ok {
+                    return Err(TransportError::CompletionUncertain(
+                        "live guard check failed".into(),
+                    ));
+                }
+                let (after, _) = read_gpu_health()?;
+                if after != s1.pre_recovery_count {
+                    return Err(TransportError::RecoveryCountChanged {
+                        before: s1.pre_recovery_count,
+                        after,
+                    });
+                }
+                if session.respond.send(output).is_err() {
+                    break (true, Vec::new());
+                }
+                let Ok(next) = session.receive.recv() else {
+                    break (true, Vec::new());
+                };
+                if next.len() != global_init.len() {
+                    return Err(TransportError::PreSubmitRejected(
+                        "live allocation size changed".into(),
+                    ));
+                }
+                let host = verify_host(Stage::S3)?;
+                if host.recovery_count != s1.pre_recovery_count {
+                    return Err(TransportError::RecoveryCountChanged {
+                        before: s1.pre_recovery_count,
+                        after: host.recovery_count,
+                    });
+                }
+                global_init_guarded[..next.len()].copy_from_slice(&next);
+            };
+            if stream.is_some() {
+                break;
             }
-            // SAFETY: `res_global.cpu_va` is a live `data_len`-byte mapping and GPU completed.
-            unsafe {
-                read_mapped_bytes(res_global.cpu_va, &mut read_buf)?;
-            }
-            let guards_ok = guards_after_verify && check_guards(&read_buf);
 
+            let samples = super::checked_replays(
+                &global_init_guarded,
+                &output_global,
+                &mut read_buf,
+                iters,
+                |output| verify(slot, output),
+                |initial, readback| {
+                    // SAFETY: Prior job has completed and the owned mapping includes
+                    // the entire arena. Leave the trailing guard words untouched.
+                    unsafe {
+                        write_mapped_prefix(res_global.cpu_va, data_len, initial)?;
+                    }
+                    let t0 = Instant::now();
+                    let ns = submit_and_wait(slot)?;
+                    let wall = t0.elapsed().as_micros() as u64;
+                    // SAFETY: Completion has been observed and read_buf fits the mapping.
+                    unsafe {
+                        read_mapped_bytes(res_global.cpu_va, readback)?;
+                    }
+                    Ok((ns, wall))
+                },
+            );
+            let samples = match samples {
+                Ok(samples) => samples,
+                Err(TransportError::VerificationFailed(msg)) => {
+                    return Err(TransportError::VerificationFailed(format!("{id}: {msg}")));
+                }
+                Err(e) => {
+                    std::mem::forget(client);
+                    return Err(e);
+                }
+            };
+            let timed_samples = samples.len() as u32;
+            let (mut gpu_samples, mut wall_samples): (Vec<_>, Vec<_>) = samples.into_iter().unzip();
             gpu_samples.sort_unstable();
             wall_samples.sort_unstable();
             let p50_idx = gpu_samples.len() / 2;
@@ -3680,7 +3895,8 @@ EXIT:
                     .copied()
                     .unwrap_or(0),
                 output_global,
-                guards_ok,
+                guards_ok: guards_after_verify,
+                timed_samples,
             });
         }
 
@@ -3777,7 +3993,7 @@ pub fn run_s1_readonly() -> Result<S1Report, TransportError> {
         any(feature = "live-iogpu-s1", feature = "live-iogpu-s2")
     ))]
     {
-        iokit::run_s1_inner()
+        iokit::run_s1_inner(Stage::S1)
     }
     #[cfg(not(all(
         target_os = "macos",
@@ -3872,8 +4088,11 @@ pub fn run_d2_ptx_and_shared() -> Result<D2Report, TransportError> {
 }
 
 /// Runs and benchmarks up to [`MAX_LIVE_BATCH_KERNELS`] arbitrary compiled silicon G13 KIR/PTX
-/// kernels in a single gated IOGPU session against a unified Pool 5 `global` buffer, with full
-/// pre-submit verification, trailing guard checks, and pre/post `recoveryCount` gating.
+/// kernels in a single gated IOGPU session against a unified Pool 5 `global` buffer, with
+/// pre-submit checks, trailing guards and pre/post `recoveryCount` gating.
+/// `verify(slot, output)` checks the first dispatch before timing. A rejected slot
+/// has zero timed samples. Each replay restores the input and must reproduce the
+/// entire verified arena exactly. Guard or replay failures abort the batch.
 ///
 /// # Errors
 /// Returns [`TransportError::DisarmedBuild`] unless compiled with `--features live-iogpu-s3`.
@@ -3881,14 +4100,144 @@ pub fn run_live_kir_batch(
     global_init: &[u8],
     kernels: &[LiveKernelInput],
     timed_iters: u32,
+    verify: impl Fn(usize, &[u8]) -> bool,
 ) -> Result<LiveBatchReport, TransportError> {
     #[cfg(all(target_os = "macos", feature = "live-iogpu-s3"))]
     {
-        iokit::run_live_kir_batch_inner(global_init, kernels, timed_iters)
+        iokit::run_live_kir_batch_inner(global_init, kernels, timed_iters, None, &verify)
     }
     #[cfg(not(all(target_os = "macos", feature = "live-iogpu-s3")))]
     {
-        let _ = (global_init, kernels, timed_iters);
+        let _ = (global_init, kernels, timed_iters, verify);
         Err(TransportError::DisarmedBuild)
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "live-iogpu-s3"))]
+pub(crate) fn run_session(
+    data: &[u8],
+    kernels: &[LiveKernelInput],
+    stream: &crate::session::Stream,
+) -> Result<(), TransportError> {
+    iokit::run_live_kir_batch_inner(data, kernels, 0, Some(stream), &|_, _| false).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        TransportError, check_resource_extent, checked_replays, rebase_uniform_buffer,
+        validate_uniform_offsets,
+    };
+    use crate::wire::NewResourceReturnData;
+
+    #[test]
+    fn failed_first_dispatch_never_replays() {
+        let init = [0; 20];
+        let mut readback = init;
+        readback[0] = 1;
+        let output = [1, 0, 0, 0];
+        let samples = checked_replays(
+            &init,
+            &output,
+            &mut readback,
+            3,
+            |actual| actual == [2, 0, 0, 0],
+            |_, _| unreachable!(),
+        )
+        .expect("rejected candidate");
+        assert!(samples.is_empty());
+        readback[4] = 1;
+        let result = checked_replays(
+            &init,
+            &output,
+            &mut readback,
+            3,
+            |_| true,
+            |_, _| unreachable!(),
+        );
+        assert!(matches!(result, Err(TransportError::VerificationFailed(_))));
+    }
+
+    #[test]
+    fn in_place_replays_reset_inputs_and_check_each_result_and_guard() {
+        for corrupt in [None, Some(0), Some(19)] {
+            let init = [3; 20];
+            let mut readback = init;
+            readback[0] += 1;
+            let mut count = 0;
+            let result = checked_replays(
+                &init,
+                &[4, 3, 3, 3],
+                &mut readback,
+                4,
+                |out| out[0] == 4,
+                |initial, raw| {
+                    count += 1;
+                    raw[..4].copy_from_slice(initial);
+                    raw[0] += 1;
+                    if count == 2
+                        && let Some(byte) = corrupt
+                    {
+                        raw[byte] ^= 1;
+                    }
+                    Ok((25, 10))
+                },
+            );
+            if corrupt.is_some() {
+                assert!(matches!(result, Err(TransportError::VerificationFailed(_))));
+                assert_eq!(count, 2);
+            } else {
+                assert_eq!(result.expect("identical replays"), vec![(25, 10); 4]);
+            }
+        }
+    }
+
+    #[test]
+    fn logical_arena_excludes_guard_words_and_allocation_padding() {
+        let mut template = [0; 16];
+        template[8..].copy_from_slice(&12_u64.to_le_bytes());
+        assert!(validate_uniform_offsets(&template, &[0, 8], 16).is_ok());
+        assert!(validate_uniform_offsets(&template, &[0, 8], 15).is_err());
+        assert!(validate_uniform_offsets(&template, &[0, 4], 16).is_err());
+        assert!(validate_uniform_offsets(&template, &[0, 0], 16).is_err());
+        assert!(validate_uniform_offsets(&template, &[usize::MAX], 16).is_err());
+        assert!(rebase_uniform_buffer(&template, &[usize::MAX], 0).is_err());
+        for rel in [1_u64, 16, 20, u64::MAX - 3] {
+            assert!(validate_uniform_offsets(&rel.to_le_bytes(), &[0], 16).is_err());
+        }
+    }
+
+    #[test]
+    fn hd_arena_requires_complete_mapping_and_residency() {
+        let arena = 1920_u64 * 1080 * 4 * 4;
+        let requested = (arena + 16).next_multiple_of(0x4000);
+        let mapping = NewResourceReturnData {
+            cpu_va: 0x4000,
+            gpu_va: crate::POOL5_DATA_BASE,
+            resident_size: requested,
+            gpu_mapping_size: requested,
+            ..Default::default()
+        };
+        assert!(check_resource_extent("global", requested, &mapping).is_ok());
+        for bad in [
+            NewResourceReturnData {
+                gpu_mapping_size: arena,
+                ..mapping
+            },
+            NewResourceReturnData {
+                resident_size: arena,
+                ..mapping
+            },
+            NewResourceReturnData {
+                cpu_va: 0,
+                ..mapping
+            },
+            NewResourceReturnData {
+                gpu_va: u64::MAX - 4,
+                ..mapping
+            },
+        ] {
+            assert!(check_resource_extent("global", requested, &bad).is_err());
+        }
     }
 }

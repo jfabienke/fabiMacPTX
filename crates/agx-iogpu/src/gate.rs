@@ -33,6 +33,8 @@ pub struct BuildProfile {
     pub agx_version: &'static str,
     pub agx_uuid: &'static str,
     pub gpu_gen: &'static str,
+    /// Models qualified for S3 on this specific driver profile.
+    pub compute_models: &'static [&'static str],
 }
 
 /// Verified macOS `26B131` Apple Silicon G13 (`AGXG13X`) profile.
@@ -43,6 +45,8 @@ pub const ALLOWLIST: &[BuildProfile] = &[BuildProfile {
     agx_version: "362.5.1",
     agx_uuid: "575E0947-F306-3EBE-808F-9CD4ABBF37A3",
     gpu_gen: "G13",
+    // Mac13,2 matches these UUIDs but experienced a GPU recovery during HD luma.
+    compute_models: &["MacBookPro18,3"],
 }];
 
 /// Errors returned by the direct IOGPU safety gate.
@@ -56,6 +60,8 @@ pub enum GateError {
         iogpu_uuid: String,
         agx_uuid: String,
     },
+    /// Driver identity alone does not qualify a machine for submission.
+    ComputeModelDenied { model: String },
     /// Selector is not permitted at the active stage.
     SelectorDenied { selector: u32, stage: Stage },
     /// Trap index is not permitted at the active stage.
@@ -76,6 +82,10 @@ impl fmt::Display for GateError {
             } => write!(
                 f,
                 "host build ({macos_build}, IOGPU={iogpu_uuid}, AGX={agx_uuid}) is not in the verified allow-list"
+            ),
+            Self::ComputeModelDenied { model } => write!(
+                f,
+                "direct compute suspended or unqualified on {model} for this driver profile"
             ),
             Self::SelectorDenied { selector, stage } => {
                 write!(f, "IOGPU selector {selector:#x} denied at stage {stage:?}")
@@ -112,6 +122,22 @@ pub fn check_build_allowlist(
             iogpu_uuid: iogpu_uuid.to_owned(),
             agx_uuid: agx_uuid.to_owned(),
         })
+}
+
+impl BuildProfile {
+    /// Checks the actual hardware model before opening a compute client.
+    ///
+    /// # Errors
+    /// Returns [`GateError::ComputeModelDenied`] for unqualified or suspended hosts.
+    pub fn check_compute_model(&self, model: &str) -> Result<(), GateError> {
+        if self.compute_models.contains(&model) {
+            Ok(())
+        } else {
+            Err(GateError::ComputeModelDenied {
+                model: model.to_owned(),
+            })
+        }
+    }
 }
 
 /// Checks whether `selector` is allowed at `requested_stage` under [`ARMED_STAGE_CEILING`].

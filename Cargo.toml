@@ -2,6 +2,10 @@
 resolver = "2"
 members = [
     "crates/kir",
+    "crates/kir-runtime",
+    "crates/kir-eval",
+    "crates/kir-search",
+    "crates/kir-ffi",
     "crates/agx-codegen",
     "crates/agx-iogpu",
     "crates/fabimacptx-cli",

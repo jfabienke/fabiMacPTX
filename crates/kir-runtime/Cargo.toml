@@ -1,0 +1,18 @@
+[package]
+name = "kir-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kir = { path = "../kir" }
+agx-codegen = { path = "../agx-codegen" }
+agx-iogpu = { path = "../agx-iogpu" }
+
+[features]
+default = []
+live-iogpu = ["agx-iogpu/live-iogpu"]
+
+[lints]
+workspace = true

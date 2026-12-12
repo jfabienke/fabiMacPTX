@@ -20,6 +20,15 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests (default offline build)
         run: cargo test --workspace
+      - name: Native KIR and language bindings
+        run: |
+          cargo test -p kir-runtime --example compare_metal
+          cargo run -p kir-runtime --example saxpy
+          cargo run -p kir-search --example optimize
+          cargo build -p kir-ffi
+          cc -Wall -Werror -Icrates/kir-ffi/include crates/kir-ffi/tests/saxpy.c -Ltarget/debug -lkir_ffi -Wl,-rpath,"$PWD/target/debug" -o target/debug/kir-c-test
+          target/debug/kir-c-test
+          PYTHONPATH=crates/kir-ffi/python python3 -B crates/kir-ffi/tests/test_map.py
       - name: Clippy (macOS live-iogpu feature check)
         if: runner.os == 'macOS'
-        run: cargo clippy -p agx-iogpu --features live-iogpu --all-targets -- -D warnings
+        run: cargo clippy --workspace --features live-iogpu --all-targets -- -D warnings

@@ -16,7 +16,10 @@ fn examples_dir() -> PathBuf {
 
 fn run_cli(args: &[&str], stdin_data: Option<&str>) -> (bool, String, String) {
     let mut cmd = Command::new(bin());
-    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.env_remove("FABIMACPTX_LIVE_GO")
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if stdin_data.is_some() {
         cmd.stdin(Stdio::piped());
     }
@@ -1195,4 +1198,83 @@ end
     assert!(!ok_inf, "inf mismatch should fail check: {out_inf}");
     assert!(out_inf.contains("\"got\":\"inf\""), "{out_inf}");
     assert!(!out_inf.contains("\"got\":inf"), "{out_inf}");
+}
+
+#[test]
+fn maximum_ulp_does_not_hide_integer_mismatch() {
+    let path = examples_dir().join("vec_add.kir");
+    let case = r#"{"bufs":{"a":{"f32":[1]},"b":{"f32":[1]},"c":{"zeros":4}},"params":[{"buf":"a"},{"buf":"b"},{"buf":"c"}],"check":{"buf":"c","u32":[0],"max_ulp":4294967295}}"#;
+    let (ok, out, _) = run_cli(
+        &[
+            "eval",
+            path.to_str().expect("path"),
+            "--case-json",
+            case,
+            "--interp-only",
+        ],
+        None,
+    );
+    assert!(!ok && out.contains(r#""got_hex":"40000000""#), "{out}");
+}
+
+#[test]
+fn extra_input_store_cannot_pass_a_named_output_check() {
+    let path = examples_dir().join("vec_add.kir");
+    let case_path = examples_dir().join("vec_add.case.json");
+    let case = case_path.to_str().expect("case");
+    let original = path.to_str().expect("path");
+    let bad = std::fs::read_to_string(original)
+        .expect("read")
+        .replace("  ret", "  = store gpu relaxed %17 %22\n  ret");
+    let dir = std::env::temp_dir().join(format!("fabi-store-{}", std::process::id()));
+    std::fs::create_dir(&dir).expect("test directory");
+    let bad_path = dir.join("bad.kir");
+    std::fs::write(&bad_path, &bad).expect("write fixture");
+    let changed = bad_path.to_str().expect("bad path");
+    let (ok, out, _) = run_cli(&["eval", changed, "--case", case, "--g13"], None);
+    assert!(!ok && out.contains(r#""buf":"a""#), "{out}");
+    let (ok, out, _) = run_cli(&["diff", original, changed, "--case", case, "--g13"], None);
+    assert!(
+        !ok && out.contains(r#""equiv":false"#) && out.contains(r#""mismatches":8"#),
+        "{out}"
+    );
+    let (ok, out, _) = run_cli(&["evolve", changed, "--case", case, "--g13"], None);
+    assert!(!ok && out.contains("baseline seed failed"), "{out}");
+    let line = format!("{{\"id\":\"stray\",\"src\":{bad:?}}}\n");
+    let (_, out, _) = run_cli(&["batch", "-", "--case", case, "--g13"], Some(&line));
+    assert!(
+        out.contains(r#""valid":0"#) && out.contains(r#""interp":1"#),
+        "{out}"
+    );
+    let archive_path = dir.join("archive");
+    let archive = archive_path.to_str().expect("archive");
+    let (ok, out, _) = run_cli(
+        &[
+            "archive", "init", archive, "--seed", original, "--case", case, "--g13",
+        ],
+        None,
+    );
+    assert!(ok, "{out}");
+    let (_, out, _) = run_cli(&["archive", "ingest", archive, "-", "--g13"], Some(&line));
+    assert!(
+        out.contains(r#""accepted":0"#) && out.contains(r#""interp":1"#),
+        "{out}"
+    );
+    std::fs::remove_dir_all(dir).expect("clean test directory");
+}
+
+#[test]
+fn ambiguous_arguments_and_incompatible_buffer_roles_fail_before_execution() {
+    let src = "kir 1\nkernel sample 0 0 8\nparam x f32 0 8\nblock ^0\n  ret\nend\n";
+    for (arg, message) in [
+        (r#"{"buf":"a","u64":0}"#, "single argument"),
+        (r#"{"buf":"a"}"#, "global buffer pointer"),
+    ] {
+        let case = format!(r#"{{"bufs":{{"a":{{"zeros":4}}}},"params":[{arg}]}}"#);
+        let (ok, out, _) = run_cli(
+            &["eval", "-", "--interp-only", "--case-json", &case],
+            Some(src),
+        );
+        assert!(!ok && out.contains(message), "{out}");
+    }
 }

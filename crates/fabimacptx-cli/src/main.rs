@@ -4,31 +4,73 @@
 
 mod archive;
 mod batch;
-mod case;
 mod evolve;
-mod json;
-mod mutate;
 
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read};
 use std::process::ExitCode;
-use std::time::Instant;
 
-use agx_codegen::{
-    AgxBinary, FpPolicy, G13Occupancy, InstMix, LowerConfig, OptLevel, OptTune, SchedulePolicy,
-    ScoreboardPolicy, SiliconBinary, SimMemory, classify_inst_mix, estimate_binary_cycles, fnv1a64,
-    g13_occupancy, lower_kir_to_silicon_bundle, simulate_binary,
+use agx_codegen::{FpPolicy, InstMix, OptLevel, OptTune, SchedulePolicy, ScoreboardPolicy};
+use agx_iogpu::transport::{LiveKernelInput, run_live_kir_batch};
+use kir::interp::FloatMode;
+use kir::ir::Module;
+use kir_eval::{
+    CaseSpec, CompareReport, CpuResult, EvalError, case_tg_threads, compare_all_buffers,
+    compile_for_g13, evaluate, evaluate_cpu,
+    json::{escape, hex_encode},
+    load_case, parse_module_auto, run_cpu_case, select_kernel, verify_output_against_case,
 };
-use agx_iogpu::transport::{LiveKernelInput, rebase_uniform_buffer, run_live_kir_batch};
-use kir::interp::{FloatMode, run_with_float_mode, static_memory};
-use kir::ir::{Kernel, Module};
 
-use crate::case::{
-    CaseSpec, CompareReport, compare_all_buffers, compare_bytes, load_case, pack_params_with_base,
-    pack_uniform_template_for_live,
-};
-use crate::json::{escape, hex_encode};
+/// Keep device access in the command-line adapter. All search modes require a
+/// complete, ordered batch before they associate a timing with a candidate.
+fn measure_candidates<'a>(
+    case: &CaseSpec,
+    inputs: &[LiveKernelInput],
+    iterations: u32,
+    reference: impl Fn(usize) -> Option<&'a [u8]>,
+) -> Result<
+    (
+        agx_iogpu::transport::LiveBatchReport,
+        Vec<kir_search::LiveResult>,
+    ),
+    EvalError,
+> {
+    let report = run_live_kir_batch(case.initial_memory(), inputs, iterations, |slot, output| {
+        verify_output_against_case(case, output, reference(slot)).is_ok_and(|r| r.ok)
+    })
+    .map_err(|e| EvalError::new("live", e.to_string()))?;
+    if !report
+        .results
+        .iter()
+        .map(|r| &r.id)
+        .eq(inputs.iter().map(|i| &i.id))
+    {
+        return Err(EvalError::new(
+            "live_verify",
+            "missing or out-of-order live results",
+        ));
+    }
+    let mut measurements = Vec::with_capacity(inputs.len());
+    for (slot, res) in report.results.iter().enumerate() {
+        let chk = verify_output_against_case(case, &res.output_global, reference(slot))
+            .map_err(|e| EvalError::new("live_check", e))?;
+        measurements.push(kir_search::LiveResult {
+            ok: res.timed_samples > 0
+                && res.timed_samples == report.timed_iters
+                && res.guards_ok
+                && chk.ok,
+            guards: res.guards_ok,
+            live_ulp: chk.max_ulp,
+            mismatches: chk.mismatches,
+            min_ns: res.gpu_min_ns,
+            p50_ns: res.gpu_p50_ns,
+            p90_ns: res.gpu_p90_ns,
+            wall_us: res.wall_med_us,
+        });
+    }
+    Ok((report, measurements))
+}
 
 pub(crate) fn read_input(path: &str) -> Result<String, String> {
     if path == "-" {
@@ -39,42 +81,6 @@ pub(crate) fn read_input(path: &str) -> Result<String, String> {
         Ok(s)
     } else {
         fs::read_to_string(path).map_err(|e| format!("read `{path}` failed: {e}"))
-    }
-}
-
-fn is_kir_source(src: &str) -> bool {
-    src.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("//"))
-        .is_some_and(|first| first.starts_with("kir "))
-}
-
-pub(crate) fn parse_module_auto(
-    src: &str,
-) -> Result<(Module, &'static str), (&'static str, String)> {
-    if is_kir_source(src) {
-        let m: Module = src.parse().map_err(|e| ("parse", format!("{e}")))?;
-        m.verify().map_err(|e| ("verify", format!("{e}")))?;
-        Ok((m, "kir"))
-    } else {
-        let m = kir::ptx::lower(src).map_err(|e| ("ptx", format!("{e}")))?;
-        m.verify().map_err(|e| ("verify", format!("{e}")))?;
-        Ok((m, "ptx"))
-    }
-}
-
-pub(crate) fn select_kernel<'a>(
-    module: &'a Module,
-    name: Option<&str>,
-) -> Result<&'a Kernel, String> {
-    match name {
-        Some(n) => module
-            .kernel(n)
-            .ok_or_else(|| format!("kernel `{n}` not found")),
-        None => module
-            .kernels
-            .first()
-            .ok_or_else(|| "module contains no kernels".to_owned()),
     }
 }
 
@@ -104,7 +110,8 @@ fn format_mismatch_field(rep: &CompareReport) -> String {
         Some(m) => {
             if m.is_f32 {
                 format!(
-                    ",\"first\":{{\"idx\":{},\"exp\":{},\"got\":{},\"exp_hex\":\"{:08x}\",\"got_hex\":\"{:08x}\"}}",
+                    ",\"first\":{{\"buf\":{},\"idx\":{},\"exp\":{},\"got\":{},\"exp_hex\":\"{:08x}\",\"got_hex\":\"{:08x}\"}}",
+                    escape(&m.buffer),
                     m.idx,
                     format_f32_json(m.exp_bits),
                     format_f32_json(m.got_bits),
@@ -113,8 +120,13 @@ fn format_mismatch_field(rep: &CompareReport) -> String {
                 )
             } else {
                 format!(
-                    ",\"first\":{{\"idx\":{},\"exp\":{},\"got\":{},\"exp_hex\":\"{:08x}\",\"got_hex\":\"{:08x}\"}}",
-                    m.idx, m.exp_bits, m.got_bits, m.exp_bits, m.got_bits
+                    ",\"first\":{{\"buf\":{},\"idx\":{},\"exp\":{},\"got\":{},\"exp_hex\":\"{:08x}\",\"got_hex\":\"{:08x}\"}}",
+                    escape(&m.buffer),
+                    m.idx,
+                    m.exp_bits,
+                    m.got_bits,
+                    m.exp_bits,
+                    m.got_bits
                 )
             }
         }
@@ -122,193 +134,11 @@ fn format_mismatch_field(rep: &CompareReport) -> String {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct CompileMetrics {
-    pub tier1_binary: AgxBinary,
-    pub silicon: SiliconBinary,
-    pub ntid_uniform_base: u8,
-    pub si_bytes: usize,
-    pub gprs: u8,
-    pub occ: G13Occupancy,
-    pub uniform_regs: u16,
-    pub shared_bytes: u32,
-    pub insts: usize,
-    pub est_cycles: u64,
-    pub stall_cycles: u64,
-    pub mix: InstMix,
-    pub fma_fused: usize,
-    pub dce: usize,
-    pub compile_us: u64,
-    pub code_hash: u64,
-    pub si_hex: String,
-}
-
 pub(crate) fn format_mix_json(m: InstMix) -> String {
     format!(
         "{{\"f32\":{},\"i32\":{},\"ld\":{},\"st\":{},\"tg\":{},\"wait\":{},\"bar\":{},\"cf\":{}}}",
         m.f32_ops, m.i32_ops, m.dev_ld, m.dev_st, m.tg_mem, m.wait, m.barrier, m.cf
     )
-}
-
-pub(crate) fn compile_for_g13(
-    kernel: &Kernel,
-    opt_level: OptLevel,
-    tg_threads: u32,
-) -> Result<CompileMetrics, String> {
-    let cfg = LowerConfig {
-        opt_level,
-        ..LowerConfig::default()
-    };
-    let t0 = Instant::now();
-    let bundle = lower_kir_to_silicon_bundle(kernel, cfg).map_err(|e| e.to_string())?;
-    let compile_us = t0.elapsed().as_micros() as u64;
-
-    let cyc = estimate_binary_cycles(&bundle.tier1.binary).map_err(|e| e.to_string())?;
-    let mix = classify_inst_mix(&bundle.tier1.binary).map_err(|e| e.to_string())?;
-
-    let shared_bytes = kernel.layout.shared as u32;
-    let occ = g13_occupancy(bundle.silicon.reg_groups, shared_bytes, tg_threads);
-    let code_hash = fnv1a64(&bundle.silicon.code);
-    let si_hex = hex_encode(&bundle.silicon.code);
-    let si_bytes = bundle.silicon.code.len();
-    let gprs = bundle.silicon.gpr_count;
-    let uniform_regs = bundle.tier1.uniform_regs;
-    let ntid_uniform_base = bundle.tier1.ntid_uniform_base;
-    let fma_fused = bundle.tier1.opt_report.peephole.fmas_fused;
-    let dce = bundle.tier1.opt_report.peephole.dead_insts_removed;
-
-    Ok(CompileMetrics {
-        tier1_binary: bundle.tier1.binary,
-        silicon: bundle.silicon,
-        ntid_uniform_base,
-        si_bytes,
-        gprs,
-        occ,
-        uniform_regs,
-        shared_bytes,
-        insts: cyc.instructions,
-        est_cycles: cyc.total_cycles,
-        stall_cycles: cyc.stall_cycles,
-        mix,
-        fma_fused,
-        dce,
-        compile_us,
-        code_hash,
-        si_hex,
-    })
-}
-
-/// Runs the offline Tier-1 Apple G13 simulator on `cm.tier1_binary` and compares its device memory
-/// against `cpu_ref` (the KIR CPU interpreter output) to establish offline differential equivalence
-/// between KIR semantics and compiled G13 code.
-pub(crate) fn run_agx_sim_differential(
-    kernel: &Kernel,
-    cm: &CompileMetrics,
-    case: &CaseSpec,
-    cpu_ref: &[u8],
-) -> Result<CompareReport, String> {
-    const SIM_BASE_VA: u64 = 0x15_0000_0000;
-    let (tmpl, rebase) =
-        pack_uniform_template_for_live(kernel, cm.uniform_regs, cm.ntid_uniform_base, case)?;
-    let rebased = rebase_uniform_buffer(&tmpl, &rebase, SIM_BASE_VA).map_err(|e| e.to_string())?;
-    let mut uniforms = Vec::with_capacity(rebased.len() / 4);
-    for chunk in rebased.as_chunks::<4>().0 {
-        uniforms.push(u32::from_le_bytes(*chunk));
-    }
-    let mut sim_mem = SimMemory {
-        base_va: SIM_BASE_VA,
-        device: case.global_init.clone(),
-        uniforms,
-        shared_bytes: cm.shared_bytes as usize,
-    };
-    let _ = simulate_binary(
-        &cm.tier1_binary,
-        case.launch.grid,
-        case.launch.block,
-        &mut sim_mem,
-        10_000,
-    )
-    .map_err(|e| e.to_string())?;
-
-    let allowed_ulp = if let Some(ref chk) = case.check {
-        chk.max_ulp
-    } else if cm.fma_fused > 0 {
-        1
-    } else {
-        0
-    };
-    if let Some(ref chk) = case.check
-        && let Some(&(off, len)) = case.buffers.get(&chk.buf_name)
-    {
-        let exp = cpu_ref
-            .get(off as usize..off as usize + len)
-            .ok_or_else(|| "sim compare buffer out of bounds".to_owned())?;
-        let got = sim_mem
-            .device
-            .get(off as usize..off as usize + len)
-            .ok_or_else(|| "sim device buffer out of bounds".to_owned())?;
-        return compare_bytes(exp, got, &chk.format, allowed_ulp);
-    }
-    compare_all_buffers(case, cpu_ref, &sim_mem.device, allowed_ulp)
-}
-
-pub(crate) fn case_tg_threads(case: Option<&CaseSpec>) -> u32 {
-    case.map_or(64, |c| {
-        c.launch.block[0]
-            .saturating_mul(c.launch.block[1])
-            .saturating_mul(c.launch.block[2])
-    })
-}
-
-pub(crate) fn verify_output_against_case(
-    case: &CaseSpec,
-    got_global: &[u8],
-    cpu_ref: Option<&[u8]>,
-) -> Result<CompareReport, String> {
-    if let Some(ref chk) = case.check {
-        let &(off, len) = case
-            .buffers
-            .get(&chk.buf_name)
-            .ok_or_else(|| "missing check buffer".to_owned())?;
-        let slice = got_global
-            .get(off as usize..off as usize + len)
-            .ok_or_else(|| "check buffer out of bounds".to_owned())?;
-        return compare_bytes(&chk.expected, slice, &chk.format, chk.max_ulp);
-    }
-    if let Some(ref_global) = cpu_ref {
-        return compare_all_buffers(case, ref_global, got_global, 0);
-    }
-    Ok(CompareReport {
-        ok: true,
-        max_ulp: 0,
-        mismatches: 0,
-        first: None,
-    })
-}
-
-pub(crate) fn run_cpu_case(
-    module: &Module,
-    kernel: &Kernel,
-    case: &CaseSpec,
-    mode: FloatMode,
-) -> Result<(Vec<u8>, u64), String> {
-    let mut mem = static_memory(module).map_err(|e| e.to_string())?;
-    let dyn_base = mem.global.len().next_multiple_of(256);
-    let params = pack_params_with_base(kernel, case, dyn_base as u64)?;
-    mem.global.resize(dyn_base + case.global_init.len(), 0);
-    mem.global[dyn_base..dyn_base + case.global_init.len()].copy_from_slice(&case.global_init);
-    let t0 = Instant::now();
-    run_with_float_mode(
-        kernel,
-        case.launch,
-        &params,
-        &mut mem.global,
-        &mem.constant,
-        mode,
-    )
-    .map_err(|e| e.to_string())?;
-    let int_us = t0.elapsed().as_micros() as u64;
-    Ok((mem.global.split_off(dyn_base), int_us))
 }
 
 fn cmd_lower(args: &[String]) -> ExitCode {
@@ -406,6 +236,48 @@ pub(crate) fn load_case_opt(
         return load_case(&text).map(Some);
     }
     Ok(None)
+}
+
+fn eval_failure(e: EvalError, kernel: &str, mode_label: &str) -> ExitCode {
+    match (e.stage, e.comparison.as_deref()) {
+        ("interp", Some(rep)) => {
+            println!(
+                "{{\"ok\":false,\"stage\":\"interp\",\"kernel\":{},\"mode\":\"{mode_label}\",\"max_ulp\":{},\"mismatches\":{}{}}}",
+                escape(kernel),
+                rep.max_ulp,
+                rep.mismatches,
+                format_mismatch_field(rep)
+            );
+        }
+        ("sim_diff", Some(sim_rep)) => {
+            println!(
+                "{{\"ok\":false,\"stage\":\"sim_diff\",\"kernel\":{},\"sim_ulp\":{},\"mismatches\":{}{}}}",
+                escape(kernel),
+                sim_rep.max_ulp,
+                sim_rep.mismatches,
+                format_mismatch_field(sim_rep)
+            );
+        }
+        _ => println!("{}", err_json(e.stage, &e.message)),
+    }
+    ExitCode::FAILURE
+}
+
+fn format_interp_fields(cpu: &CpuResult, mode_label: &str) -> String {
+    let mut interp_fields = String::new();
+    let int_us = cpu.int_us;
+    let _ = write!(
+        interp_fields,
+        ",\"mode\":\"{mode_label}\",\"int_us\":{int_us}"
+    );
+    if let Some(rep) = &cpu.check {
+        let _ = write!(
+            interp_fields,
+            ",\"max_ulp\":{},\"mismatches\":0",
+            rep.max_ulp
+        );
+    }
+    interp_fields
 }
 
 fn cmd_eval(args: &[String]) -> ExitCode {
@@ -587,47 +459,14 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     let mode_label = if g13_mode { "g13" } else { "ptx" };
 
     let mut interp_fields = String::new();
-    let mut cpu_global: Option<Vec<u8>> = None;
-    if let Some(ref c) = case {
-        let (global, int_us) = match run_cpu_case(&module, kernel, c, mode) {
-            Ok(v) => v,
-            Err(e) => {
-                println!("{}", err_json("interp", &e));
-                return ExitCode::FAILURE;
-            }
-        };
-        let _ = write!(
-            interp_fields,
-            ",\"mode\":\"{mode_label}\",\"int_us\":{int_us}"
-        );
-        if c.check.is_some() {
-            let rep = match verify_output_against_case(c, &global, None) {
-                Ok(r) => r,
-                Err(e) => {
-                    println!("{}", err_json("check", &e));
-                    return ExitCode::FAILURE;
-                }
-            };
-            if !rep.ok {
-                println!(
-                    "{{\"ok\":false,\"stage\":\"interp\",\"kernel\":{},\"mode\":\"{mode_label}\",\"max_ulp\":{},\"mismatches\":{}{}}}",
-                    escape(&kernel.name),
-                    rep.max_ulp,
-                    rep.mismatches,
-                    format_mismatch_field(&rep)
-                );
-                return ExitCode::FAILURE;
-            }
-            let _ = write!(
-                interp_fields,
-                ",\"max_ulp\":{},\"mismatches\":0",
-                rep.max_ulp
-            );
-        }
-        cpu_global = Some(global);
-    }
 
     if interp_only {
+        if let Some(c) = &case {
+            match evaluate_cpu(&module, kernel, c, mode, None) {
+                Ok(cpu) => interp_fields = format_interp_fields(&cpu, mode_label),
+                Err(e) => return eval_failure(e, &kernel.name, mode_label),
+            }
+        }
         println!(
             "{{\"ok\":true,\"kernel\":{}{}}}",
             escape(&kernel.name),
@@ -636,73 +475,56 @@ fn cmd_eval(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let cm = match compile_for_g13(kernel, opt_level, case_tg_threads(case.as_ref())) {
-        Ok(m) => m,
-        Err(e) => {
-            println!("{}", err_json("codegen", &e));
-            return ExitCode::FAILURE;
-        }
-    };
-
-    // Offline differential equivalence: execute compiled Tier-1 G13 binary on the offline
-    // simulator and verify its output matches the KIR CPU interpreter before claiming success.
     let mut sim_field = String::new();
-    if let (Some(c), Some(ref_global)) = (case.as_ref(), cpu_global.as_deref()) {
-        let sim_rep = match run_agx_sim_differential(kernel, &cm, c, ref_global) {
+    let (cm, cpu_global, uniforms) = if let Some(c) = &case {
+        let result = match evaluate(&module, kernel_name, c, mode, opt_level, None) {
             Ok(r) => r,
-            Err(e) => {
-                println!("{}", err_json("sim_diff", &e));
-                return ExitCode::FAILURE;
-            }
+            Err(e) => return eval_failure(e, &kernel.name, mode_label),
         };
-        if !sim_rep.ok {
-            println!(
-                "{{\"ok\":false,\"stage\":\"sim_diff\",\"kernel\":{},\"sim_ulp\":{},\"mismatches\":{}{}}}",
-                escape(&kernel.name),
-                sim_rep.max_ulp,
-                sim_rep.mismatches,
-                format_mismatch_field(&sim_rep)
-            );
-            return ExitCode::FAILURE;
-        }
+        interp_fields = format_interp_fields(&result.cpu, mode_label);
+        let sim_rep = result.simulation;
         let _ = write!(
             sim_field,
             ",\"sim_ok\":true,\"sim_ulp\":{}",
             sim_rep.max_ulp
         );
-    }
 
+        (
+            result.metrics,
+            Some(result.cpu.output),
+            Some(result.uniforms),
+        )
+    } else {
+        match compile_for_g13(kernel, opt_level, case_tg_threads(None)) {
+            Ok(m) => (m, None, None),
+            Err(e) => {
+                println!("{}", err_json("codegen", &e));
+                return ExitCode::FAILURE;
+            }
+        }
+    };
     let mut live_field = String::new();
     let mut overall_ok = true;
     if live_run {
-        let Some(ref c) = case else {
+        let (Some(c), Some((uniform_template, rebase_offsets))) = (&case, uniforms) else {
             println!(
                 "{}",
                 err_json("args", "--live requires --case or --case-json")
             );
             return ExitCode::FAILURE;
         };
-        let (uniform_template, rebase_offsets) = match pack_uniform_template_for_live(
-            kernel,
-            cm.uniform_regs,
-            cm.ntid_uniform_base,
-            c,
-        ) {
-            Ok(v) => v,
-            Err(e) => {
-                println!("{}", err_json("case", &e));
-                return ExitCode::FAILURE;
-            }
-        };
         let input = LiveKernelInput {
             id: kernel.name.clone(),
             binary: cm.silicon.clone(),
-            grid: c.launch.grid,
-            block: c.launch.block,
+            grid: c.launch().grid,
+            block: c.launch().block,
             uniform_template,
             rebase_offsets,
         };
-        let rep = match run_live_kir_batch(&c.global_init, &[input], live_iters) {
+        let rep = match run_live_kir_batch(c.initial_memory(), &[input], live_iters, |_, output| {
+            let reference = cpu_global.as_deref();
+            verify_output_against_case(c, output, reference).is_ok_and(|r| r.ok)
+        }) {
             Ok(r) => r,
             Err(e) => {
                 println!("{}", err_json("live", &e.to_string()));
@@ -720,14 +542,14 @@ fn cmd_eval(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let live_ok = res.guards_ok && chk.ok;
+        let live_ok = res.timed_samples > 0 && res.guards_ok && chk.ok;
         if !live_ok {
             overall_ok = false;
         }
         let rc_delta = rep
             .post_recovery_count
             .saturating_sub(rep.pre_recovery_count);
-        let buf_bytes: usize = c.buffers.values().map(|(_, l)| *l).sum();
+        let buf_bytes: usize = c.buffers().values().map(|(_, l)| *l).sum();
         let gbs = if res.gpu_p50_ns > 0 && buf_bytes > 0 {
             (buf_bytes as f64) / (res.gpu_p50_ns as f64)
         } else {
@@ -740,7 +562,7 @@ fn cmd_eval(args: &[String]) -> ExitCode {
             res.guards_ok,
             chk.max_ulp,
             chk.mismatches,
-            rep.timed_iters,
+            res.timed_samples,
             res.gpu_min_ns,
             res.gpu_p50_ns,
             res.gpu_p90_ns,
@@ -750,7 +572,7 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     }
 
     let hex_field = if show_hex {
-        format!(",\"si_hex\":\"{}\"", cm.si_hex)
+        format!(",\"si_hex\":\"{}\"", hex_encode(&cm.silicon.code))
     } else {
         String::new()
     };
@@ -894,18 +716,7 @@ fn cmd_diff(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let rep = match if let Some(ref chk) = c.check
-            && let Some(&(off, len)) = c.buffers.get(&chk.buf_name)
-        {
-            compare_bytes(
-                &ga[off as usize..off as usize + len],
-                &gb[off as usize..off as usize + len],
-                &chk.format,
-                max_ulp,
-            )
-        } else {
-            compare_all_buffers(c, &ga, &gb, max_ulp)
-        } {
+        let rep = match compare_all_buffers(c, Some(&ga), &gb, max_ulp) {
             Ok(r) => r,
             Err(e) => {
                 println!("{}", err_json("diff_check", &e));

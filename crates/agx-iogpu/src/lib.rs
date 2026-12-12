@@ -7,6 +7,7 @@
 pub mod builder;
 pub mod cdm;
 pub mod gate;
+pub mod session;
 pub mod transport;
 pub mod wire;
 

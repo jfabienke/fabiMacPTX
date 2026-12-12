@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Compact JSON test-case loader, buffer packer, and ULP comparator for `fabimacptx`.
+//! Compact JSON test-case loader, buffer packer, and ULP comparator for KIR kernels.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use kir::interp::Launch;
-use kir::ir::Kernel;
+use kir::ir::{Kernel, Space, Type};
 
 use crate::json::{self, Val};
 
@@ -22,19 +23,51 @@ pub struct CheckSpec {
     pub max_ulp: u32,
 }
 
+/// Immutable parsed case. Launch overrides share the input buffers, check and source text.
 #[derive(Clone, Debug)]
 pub struct CaseSpec {
-    pub launch: Launch,
-    pub buffers: BTreeMap<String, (u64, usize)>,
-    pub buffer_formats: BTreeMap<String, CheckFormat>,
-    pub global_init: Vec<u8>,
-    pub params_raw: Vec<Val>,
-    pub check: Option<CheckSpec>,
-    pub raw_json: String,
+    pub(crate) launch: Launch,
+    data: Arc<CaseData>,
+}
+
+#[derive(Debug)]
+struct CaseData {
+    buffers: BTreeMap<String, (u64, usize)>,
+    buffer_formats: BTreeMap<String, CheckFormat>,
+    global_init: Vec<u8>,
+    params_raw: Vec<Val>,
+    check: Option<CheckSpec>,
+    raw_json: String,
+}
+
+impl CaseSpec {
+    pub fn launch(&self) -> Launch {
+        self.launch
+    }
+
+    /// Initial contents of all dynamic buffers, including alignment padding.
+    pub fn initial_memory(&self) -> &[u8] {
+        &self.data.global_init
+    }
+
+    pub fn check(&self) -> Option<&CheckSpec> {
+        self.data.check.as_ref()
+    }
+
+    /// Byte offset and length in the packed arena.
+    pub fn buffers(&self) -> &BTreeMap<String, (u64, usize)> {
+        &self.data.buffers
+    }
+
+    /// Exact input used for archive validation, including whitespace.
+    pub fn source(&self) -> &str {
+        &self.data.raw_json
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Mismatch {
+    pub buffer: String,
     pub idx: usize,
     pub exp_bits: u32,
     pub got_bits: u32,
@@ -190,10 +223,9 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
             .ok_or_else(|| "check.buf is required".to_owned())?
             .as_str()?
             .to_owned();
-        let &(buf_off, buf_len) = buffers
+        let &(_, buf_len) = buffers
             .get(&buf_name)
             .ok_or_else(|| format!("check.buf `{buf_name}` not found in bufs"))?;
-        let _ = buf_off;
         let max_ulp = match chk_obj.get("max_ulp") {
             Some(v) => v.as_u32()?,
             None => 0,
@@ -222,12 +254,14 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
             dynamic_shared,
             step_limit,
         },
-        buffers,
-        buffer_formats,
-        global_init,
-        params_raw,
-        check,
-        raw_json: json_text.to_owned(),
+        data: Arc::new(CaseData {
+            buffers,
+            buffer_formats,
+            global_init,
+            params_raw,
+            check,
+            raw_json: json_text.to_owned(),
+        }),
     })
 }
 
@@ -236,18 +270,24 @@ fn pack_params_inner(
     case: &CaseSpec,
     dyn_base: u64,
 ) -> Result<(Vec<u8>, Vec<usize>), String> {
-    if case.params_raw.len() != kernel.params.len() {
+    if case.data.params_raw.len() != kernel.params.len() {
         return Err(format!(
             "case provides {} params, kernel `{}` expects {}",
-            case.params_raw.len(),
+            case.data.params_raw.len(),
             kernel.name,
             kernel.params.len()
         ));
     }
     let mut out = vec![0u8; kernel.layout.param];
     let mut rebase_offsets = Vec::new();
-    for (desc, raw) in kernel.params.iter().zip(case.params_raw.iter()) {
+    for (desc, raw) in kernel.params.iter().zip(case.data.params_raw.iter()) {
         let obj = raw.as_obj()?;
+        if obj.len() != 1 {
+            return Err(format!(
+                "param `{}` requires a single argument value",
+                desc.name
+            ));
+        }
         let mut is_buf = false;
         let bytes: Vec<u8> = if let Some(v) = obj.get("u32") {
             v.as_u32()?.to_le_bytes().to_vec()
@@ -258,8 +298,15 @@ fn pack_params_inner(
         } else if let Some(v) = obj.get("u64") {
             v.as_u64()?.to_le_bytes().to_vec()
         } else if let Some(v) = obj.get("buf") {
+            if !matches!(desc.ty, Type::I64 | Type::Ptr(Space::Global)) {
+                return Err(format!(
+                    "param `{}` cannot hold a global buffer pointer",
+                    desc.name
+                ));
+            }
             let name = v.as_str()?;
             let &(off, _) = case
+                .data
                 .buffers
                 .get(name)
                 .ok_or_else(|| format!("param references unknown buffer `{name}`"))?;
@@ -283,7 +330,10 @@ fn pack_params_inner(
             ));
         }
         let off = desc.offset as usize;
-        out[off..off + bytes.len()].copy_from_slice(&bytes);
+        out.get_mut(off..)
+            .and_then(|tail| tail.get_mut(..bytes.len()))
+            .ok_or_else(|| format!("param `{}` outside parameter layout", desc.name))?
+            .copy_from_slice(&bytes);
         if is_buf {
             rebase_offsets.push(off);
         }
@@ -300,37 +350,33 @@ pub fn pack_params_with_base(
     Ok(bytes)
 }
 
-pub fn pack_uniform_template_for_live(
+pub fn pack_uniform_template(
     kernel: &Kernel,
     uniform_regs: u16,
     ntid_uniform_base: u8,
     case: &CaseSpec,
 ) -> Result<(Vec<u8>, Vec<usize>), String> {
     let (param_bytes, rebase_offsets) = pack_params_inner(kernel, case, 0)?;
-    let total_bytes = usize::from(uniform_regs) * 4;
-    let ntid_off = usize::from(ntid_uniform_base) * 4;
-    if param_bytes.len() > total_bytes || ntid_off + 12 > total_bytes {
-        return Err("uniform buffer layout smaller than params + ntid".to_owned());
-    }
-    let mut out = vec![0u8; total_bytes];
-    out[..param_bytes.len()].copy_from_slice(&param_bytes);
-    out[ntid_off..ntid_off + 4].copy_from_slice(&case.launch.block[0].to_le_bytes());
-    out[ntid_off + 4..ntid_off + 8].copy_from_slice(&case.launch.block[1].to_le_bytes());
-    out[ntid_off + 8..ntid_off + 12].copy_from_slice(&case.launch.block[2].to_le_bytes());
+    let out = kir_runtime::g13::uniforms(
+        &param_bytes,
+        uniform_regs,
+        ntid_uniform_base,
+        case.launch.block,
+    )?;
     Ok((out, rebase_offsets))
 }
 
-fn f32_ulp_diff(a_bits: u32, b_bits: u32) -> u32 {
+fn f32_ulp_diff(a_bits: u32, b_bits: u32) -> Option<u32> {
     if a_bits == b_bits {
-        return 0;
+        return Some(0);
     }
     let af = f32::from_bits(a_bits);
     let bf = f32::from_bits(b_bits);
     if af.is_nan() && bf.is_nan() {
-        return 0;
+        return Some(0);
     }
     if af.is_nan() || bf.is_nan() || af.is_infinite() || bf.is_infinite() {
-        return u32::MAX;
+        return None;
     }
     let to_ordered = |bits: u32| -> i64 {
         if (bits & 0x8000_0000) != 0 {
@@ -339,12 +385,11 @@ fn f32_ulp_diff(a_bits: u32, b_bits: u32) -> u32 {
             i64::from(bits)
         }
     };
-    to_ordered(a_bits)
-        .abs_diff(to_ordered(b_bits))
-        .min(u64::from(u32::MAX)) as u32
+    u32::try_from(to_ordered(a_bits).abs_diff(to_ordered(b_bits))).ok()
 }
 
-pub fn compare_bytes(
+fn compare_bytes(
+    name: &str,
     expected: &[u8],
     got: &[u8],
     format: &CheckFormat,
@@ -372,20 +417,18 @@ pub fn compare_bytes(
             expected[o + 3],
         ]);
         let gb = u32::from_le_bytes([got[o], got[o + 1], got[o + 2], got[o + 3]]);
-        let ulp = if is_f32 {
+        let distance = if is_f32 {
             f32_ulp_diff(eb, gb)
-        } else if eb == gb {
-            0
         } else {
-            u32::MAX
+            (eb == gb).then_some(0)
         };
-        if ulp > max_ulp {
-            max_ulp = ulp;
-        }
-        if ulp > max_ulp_allowed {
+        // Preserve the JSON diagnostic for incomparable values. It is never a tolerance.
+        max_ulp = max_ulp.max(distance.unwrap_or(u32::MAX));
+        if distance.is_none_or(|ulp| ulp > max_ulp_allowed) {
             mismatches += 1;
             if first.is_none() {
                 first = Some(Mismatch {
+                    buffer: name.to_owned(),
                     idx: i,
                     exp_bits: eb,
                     got_bits: gb,
@@ -402,47 +445,119 @@ pub fn compare_bytes(
     })
 }
 
-/// Compares **all** buffers declared in `case` (using each buffer's declared [`CheckFormat`]) so
-/// equivalence never depends on alphabetical buffer naming when `case.check` is omitted.
+/// A named check declares one writable buffer. Compare its contents against either
+/// the supplied reference (diff/simulator) or the case expectation. All other
+/// bytes must be preserved by both programs. Without a check, compare all buffers
+/// against the reference using their declared formats.
 pub fn compare_all_buffers(
     case: &CaseSpec,
-    expected_global: &[u8],
-    got_global: &[u8],
+    reference: Option<&[u8]>,
+    got: &[u8],
     max_ulp_allowed: u32,
 ) -> Result<CompareReport, String> {
-    if case.buffers.is_empty() {
-        return compare_bytes(
-            expected_global,
-            got_global,
-            &CheckFormat::U32,
-            max_ulp_allowed,
-        );
+    let init = &case.data.global_init;
+    if init.len() != got.len() || reference.is_some_and(|r| r.len() != init.len()) {
+        return Err("global arena length mismatch".into());
     }
-    let mut max_ulp: u32 = 0;
-    let mut mismatches: usize = 0;
-    let mut first: Option<Mismatch> = None;
+    let mut total = CompareReport {
+        ok: true,
+        max_ulp: 0,
+        mismatches: 0,
+        first: None,
+    };
+    let mut end = 0;
+    for (name, &(off, len)) in &case.data.buffers {
+        let start = off as usize;
+        let padding = end..start;
+        if got[padding.clone()] != init[padding.clone()]
+            || reference.is_some_and(|r| r[padding.clone()] != init[padding.clone()])
+        {
+            return Err(format!("modified alignment padding before buffer `{name}`"));
+        }
+        end = start + len;
+        let range = start..end;
+        let actual = &got[range.clone()];
+        let original = &init[range.clone()];
+        let other = reference.map(|r| &r[range]);
+        let (expected, observed, format) = match &case.data.check {
+            Some(chk) if chk.buf_name == *name => {
+                (other.unwrap_or(&chk.expected), actual, &chk.format)
+            }
+            Some(_) => {
+                // Both sides of a diff must preserve inputs, even for identical stray writes.
+                let changed = other.filter(|&r| r != original).unwrap_or(actual);
+                (original, changed, &CheckFormat::U32)
+            }
+            None => (
+                other.ok_or("missing reference for multi-buffer comparison")?,
+                actual,
+                case.data
+                    .buffer_formats
+                    .get(name)
+                    .unwrap_or(&CheckFormat::U32),
+            ),
+        };
+        if expected == observed {
+            continue;
+        }
+        let rep = compare_bytes(name, expected, observed, format, max_ulp_allowed)?;
+        total.ok &= rep.ok;
+        total.max_ulp = total.max_ulp.max(rep.max_ulp);
+        total.mismatches += rep.mismatches;
+        total.first = total.first.or(rep.first);
+    }
+    Ok(total)
+}
 
-    for (name, &(off, len)) in &case.buffers {
-        let fmt = case.buffer_formats.get(name).unwrap_or(&CheckFormat::U32);
-        let exp = expected_global
-            .get(off as usize..off as usize + len)
-            .ok_or_else(|| format!("expected buffer `{name}` out of bounds"))?;
-        let got = got_global
-            .get(off as usize..off as usize + len)
-            .ok_or_else(|| format!("got buffer `{name}` out of bounds"))?;
-        let rep = compare_bytes(exp, got, fmt, max_ulp_allowed)?;
-        if rep.max_ulp > max_ulp {
-            max_ulp = rep.max_ulp;
+#[cfg(test)]
+mod tests {
+    use super::{CheckFormat, compare_all_buffers, compare_bytes, load_case};
+
+    #[test]
+    fn tolerance_only_applies_to_comparable_floats() {
+        let accepts = |a: f32, b: f32, fmt: CheckFormat, limit| {
+            compare_bytes("out", &a.to_le_bytes(), &b.to_le_bytes(), &fmt, limit)
+                .expect("one word")
+                .ok
+        };
+        use CheckFormat::{F32, U32};
+        for (a, b) in [
+            (f32::INFINITY, f32::NEG_INFINITY),
+            (f32::INFINITY, f32::MAX),
+            (f32::NAN, 1.0),
+        ] {
+            assert!(!accepts(a, b, F32, u32::MAX));
         }
-        mismatches += rep.mismatches;
-        if first.is_none() && rep.first.is_some() {
-            first = rep.first;
-        }
+        let other_nan = f32::from_bits(0xffc0_0001);
+        assert!(accepts(f32::NAN, other_nan, F32, 0));
+        assert!(accepts(-0.0, 0.0, F32, 0));
+        assert!(accepts(f32::INFINITY, f32::INFINITY, F32, 0));
+        assert!(accepts(1.0, 1.0 + f32::EPSILON, F32, 1));
+        assert!(!accepts(f32::NAN, other_nan, U32, u32::MAX));
+        assert!(!accepts(-0.0, 0.0, U32, u32::MAX));
     }
-    Ok(CompareReport {
-        ok: mismatches == 0,
-        max_ulp,
-        mismatches,
-        first,
-    })
+
+    #[test]
+    fn named_check_protects_inputs_and_alignment_padding_on_both_sides() {
+        let case = load_case(
+            r#"{"bufs":{"x":{"f32":[0]},"y":{"zeros":4}},"check":{"buf":"y","f32":[0]}}"#,
+        )
+        .expect("case");
+        let mut bytes = case.data.global_init.clone();
+        bytes[3] = 128;
+        for (a, b) in [
+            (&bytes, &bytes),
+            (&bytes, &case.data.global_init),
+            (&case.data.global_init, &bytes),
+        ] {
+            assert!(
+                !compare_all_buffers(&case, Some(a), b, u32::MAX)
+                    .expect("comparison")
+                    .ok
+            );
+        }
+        bytes[3] = 0;
+        bytes[4] = 1;
+        assert!(compare_all_buffers(&case, None, &bytes, 0).is_err());
+    }
 }
