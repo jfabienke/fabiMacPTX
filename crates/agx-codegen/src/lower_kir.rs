@@ -837,9 +837,16 @@ impl<'a> KirToMir<'a> {
 pub fn lower_kir_kernel(kernel: &Kernel, config: LowerConfig) -> Result<LoweredKernel, LowerError> {
     validate_g13_capabilities(kernel)?;
     let param_u32s = kernel.layout.param.div_ceil(4);
-    let ntid_uniform_base = u8::try_from(param_u32s)
-        .map_err(|_| LowerError::UnsupportedOp("kernel parameter uniform count > 255".into()))?;
-    let total_uniforms = u16::from(ntid_uniform_base) + 3;
+    let total_uniforms_usize = param_u32s.saturating_add(3);
+    if total_uniforms_usize > 31 {
+        return Err(LowerError::Codegen(CodegenError::Usc(
+            crate::UscError::InvalidUniformSize(
+                u8::try_from(total_uniforms_usize.saturating_mul(2)).unwrap_or(u8::MAX),
+            ),
+        )));
+    }
+    let ntid_uniform_base = param_u32s as u8;
+    let total_uniforms = total_uniforms_usize as u16;
     let shared_bytes = u32::try_from(kernel.layout.shared)
         .map_err(|_| LowerError::UnsupportedOp("shared layout > u32".into()))?;
 

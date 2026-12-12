@@ -849,23 +849,108 @@ fn g13_f32_mul(a_bits: u32, b_bits: u32) -> u32 {
     g13_f32_from_exact_f64(prod)
 }
 
+/// Classifies exact pre-rounding underflow (`|a * b + c| < 2^-126`) for three finite,
+/// FTZ-flushed F32 inputs using exact `u128` significands. Returns `Some(signed_zero_bits)` if
+/// the exact mathematical sum is zero or strictly below `f32::MIN_POSITIVE`, or `None` if the
+/// result magnitude is `>= 2^-126`.
+#[inline]
+fn g13_f32_fma_exact_underflow(a_bits: u32, b_bits: u32, c_bits: u32) -> Option<u32> {
+    let a_sign = (a_bits >> 31) != 0;
+    let b_sign = (b_bits >> 31) != 0;
+    let c_sign = (c_bits >> 31) != 0;
+    let a_exp_raw = ((a_bits >> 23) & 0xff) as i32;
+    let b_exp_raw = ((b_bits >> 23) & 0xff) as i32;
+    let c_exp_raw = ((c_bits >> 23) & 0xff) as i32;
+    let p_sign = a_sign ^ b_sign;
+
+    let zero_bits = |neg: bool| -> u32 { if neg { 0x8000_0000 } else { 0x0000_0000 } };
+
+    // Because inputs are already FTZ-flushed, raw exponent 0 means exact ±0.0.
+    let p_is_zero = a_exp_raw == 0 || b_exp_raw == 0;
+    let c_is_zero = c_exp_raw == 0;
+    if p_is_zero && c_is_zero {
+        return Some(zero_bits(p_sign && c_sign));
+    }
+    if p_is_zero {
+        // Result is exact `c`, which is normalized (`|c| >= 2^-126`).
+        return None;
+    }
+
+    let a_sig = u128::from((a_bits & 0x007f_ffff) | 0x0080_0000);
+    let b_sig = u128::from((b_bits & 0x007f_ffff) | 0x0080_0000);
+    let p_sig = a_sig * b_sig; // 47 or 48 bits, exact
+    let p_exp = (a_exp_raw - 127) + (b_exp_raw - 127) - 46;
+    let p_msb = p_exp + (127 - p_sig.leading_zeros() as i32);
+
+    if c_is_zero {
+        return if p_msb < -126 {
+            Some(zero_bits(p_sign))
+        } else {
+            None
+        };
+    }
+
+    // Both `p` and `c` are non-zero finite values; `|c| >= 2^-126`.
+    if p_sign == c_sign {
+        return None;
+    }
+
+    let c_sig = u128::from((c_bits & 0x007f_ffff) | 0x0080_0000); // 24 bits
+    let c_exp = (c_exp_raw - 127) - 23;
+    let c_msb = c_exp_raw - 127;
+
+    if p_msb < c_msb - 50 {
+        // `|p| < 2^(c_msb - 49)`, so `|c| - |p| < 2^-126` iff `|c| == 2^-126` exactly.
+        if c_msb == -126 && c_sig == (1u128 << 23) {
+            return Some(zero_bits(c_sign));
+        }
+        return None;
+    }
+    if p_msb > c_msb + 50 {
+        // `|p| >= 2^(c_msb + 50) >= 2^-76`, so `|p| - |c| >> 2^-126`.
+        return None;
+    }
+
+    // `|p_msb - c_msb| <= 50` => both significands align losslessly inside `u128`.
+    let (p_aligned, c_aligned, min_exp) = if p_exp >= c_exp {
+        (p_sig << (p_exp - c_exp) as u32, c_sig, c_exp)
+    } else {
+        (p_sig, c_sig << (c_exp - p_exp) as u32, p_exp)
+    };
+    let diff = p_aligned.abs_diff(c_aligned);
+    if diff == 0 {
+        // Exact cancellation of opposite signs yields +0.0 under RNE.
+        return Some(0x0000_0000);
+    }
+    let diff_msb = min_exp + (127 - diff.leading_zeros() as i32);
+    if diff_msb < -126 {
+        let diff_sign = if p_aligned > c_aligned {
+            p_sign
+        } else {
+            c_sign
+        };
+        Some(zero_bits(diff_sign))
+    } else {
+        None
+    }
+}
+
 /// Apple G13 F32 fused multiply-add: FTZ inputs, exact product + addend, RNE,
 /// flush-before-rounding underflow, canonical QNaN.
 #[inline]
 fn g13_f32_fma(a_bits: u32, b_bits: u32, c_bits: u32) -> u32 {
-    let fa = f32::from_bits(g13_f32_flush_bits(a_bits));
-    let fb = f32::from_bits(g13_f32_flush_bits(b_bits));
-    let fc = f32::from_bits(g13_f32_flush_bits(c_bits));
-    let exact_f64 = f64::from(fa).mul_add(f64::from(fb), f64::from(fc));
-    if exact_f64.is_nan() {
-        return G13_CANONICAL_NAN_F32;
-    }
-    if exact_f64.abs() < f64::from(f32::MIN_POSITIVE) {
-        return if exact_f64.is_sign_negative() {
-            0x8000_0000
-        } else {
-            0x0000_0000
-        };
+    let ab = g13_f32_flush_bits(a_bits);
+    let bb = g13_f32_flush_bits(b_bits);
+    let cb = g13_f32_flush_bits(c_bits);
+    let fa = f32::from_bits(ab);
+    let fb = f32::from_bits(bb);
+    let fc = f32::from_bits(cb);
+    if fa.is_finite()
+        && fb.is_finite()
+        && fc.is_finite()
+        && let Some(flushed) = g13_f32_fma_exact_underflow(ab, bb, cb)
+    {
+        return flushed;
     }
     let r = fa.mul_add(fb, fc);
     if r.is_nan() {
@@ -910,6 +995,25 @@ mod telemetry_tests {
         assert_eq!(
             g13_f32_fma(one_plus.to_bits(), one_minus.to_bits(), (-1.0f32).to_bits()),
             one_plus.mul_add(one_minus, -1.0f32).to_bits()
+        );
+        // Exact pre-rounding underflow across wide exponent separation (`2^-126 - 2^-252` and
+        // negative counterpart) where an `f64` intermediate loses the subtraction.
+        assert_eq!(
+            g13_f32_fma(0x8080_0000, 0x0080_0000, 0x0080_0000),
+            0x0000_0000
+        );
+        assert_eq!(
+            g13_f32_fma(0x0080_0000, 0x0080_0000, 0x8080_0000),
+            0x8000_0000
+        );
+        // Same-sign or > MIN_POSITIVE must NOT flush to zero.
+        assert_eq!(
+            g13_f32_fma(0x0080_0000, 0x0080_0000, 0x0080_0000),
+            0x0080_0000
+        );
+        assert_eq!(
+            g13_f32_fma(0x8080_0000, 0x0080_0000, 0x0080_0001),
+            0x0080_0001
         );
     }
 

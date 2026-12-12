@@ -953,6 +953,29 @@ fn code_review_regressions_cr01_through_cr08() {
     assert!(!ok_over, "64 half-regs must be rejected: {out_over}");
     assert!(out_over.contains("\"stage\":\"codegen\""), "{out_over}");
 
+    // CR-01 edge: 1,020-byte param layout + `special ntid.y` MUST reject cleanly before MIR
+    // construction without panicking on `u8` uniform index overflow in debug builds.
+    let huge_ntid_kir = "\
+kir 1
+kernel huge_ntid 0 0 1020
+param out i64 0 8
+block ^0
+  %0:i64 = const 0x0
+  %1:ptr.param = address %0
+  %2:i64 = load gpu relaxed %1
+  %3:i32 = special ntid.y
+  %4:ptr.global = address %2
+  = store gpu relaxed %4 %3
+  ret
+end
+";
+    let (ok_huge, out_huge, _) = run_cli(&["eval", "-"], Some(huge_ntid_kir));
+    assert!(
+        !ok_huge,
+        "1020B param + ntid.y must be rejected: {out_huge}"
+    );
+    assert!(out_huge.contains("\"stage\":\"codegen\""), "{out_huge}");
+
     // CR-02: G13 simulator flushes f32 subnormal inputs identically to KIR G13 interpreter.
     // 0x00800000 (MIN_POSITIVE) + 0x807fffff (-max subnormal) => 0x00800000 in G13 mode.
     let subnormal_case = r#"{
@@ -977,6 +1000,31 @@ fn code_review_regressions_cr01_through_cr08() {
     );
     assert!(out_g13.contains("\"sim_ok\":true"), "{out_g13}");
     assert!(out_g13.contains("\"sim_ulp\":0"), "{out_g13}");
+
+    // CR-02 edge: SAXPY FMA pre-rounding underflow (`-2^-126 * 2^-126 + 2^-126 = 2^-126 - 2^-252`)
+    // MUST flush to +0.0 in BOTH KIR G13 interpreter and AGX Tier-1 simulator.
+    let fma_uf_case = r#"{
+      "grid":[1,1,1],"block":[1,1,1],
+      "bufs":{"x":{"u32":[8388608]},"y":{"u32":[8388608]}},
+      "params":[{"u32":1},{"f32":-1.1754943508222875e-38},{"buf":"x"},{"buf":"y"}],
+      "check":{"buf":"y","u32":[0],"max_ulp":0}
+    }"#;
+    let (ok_fma_uf, out_fma_uf, _) = run_cli(
+        &[
+            "eval",
+            saxpy.to_str().expect("path"),
+            "--case-json",
+            fma_uf_case,
+            "--g13",
+        ],
+        None,
+    );
+    assert!(
+        ok_fma_uf,
+        "G13 FMA pre-rounding underflow must match sim & interp: {out_fma_uf}"
+    );
+    assert!(out_fma_uf.contains("\"sim_ok\":true"), "{out_fma_uf}");
+    assert!(out_fma_uf.contains("\"sim_ulp\":0"), "{out_fma_uf}");
 
     // CR-03: Partial expected-output array MUST be rejected at case load time.
     let partial_case = r#"{
@@ -1065,21 +1113,27 @@ end
         "9007199254740993 must preserve low bit 1: {out_u64}"
     );
 
-    let u64_case_ovf = r#"{
-      "grid":[1,1,1],"block":[1,1,1],
-      "bufs":{"out":{"zeros":4}},
-      "params":[{"buf":"out"},{"u64":18446744073709551616}],
-      "check":{"buf":"out","u32":[0],"max_ulp":0}
-    }"#;
-    let (ok_ovf, out_ovf, _) = run_cli(
-        &["eval", "-", "--case-json", u64_case_ovf, "--interp-only"],
-        Some(u64_kir),
-    );
-    assert!(!ok_ovf, "2^64 must be rejected by u64 parser: {out_ovf}");
-    assert!(
-        out_ovf.contains("expected non-negative u64 integer"),
-        "{out_ovf}"
-    );
+    for bad_u64 in [
+        "18446744073709551616",
+        "9007199254740993.0",
+        "9007199254740993e0",
+    ] {
+        let u64_case_bad = format!(
+            r#"{{"grid":[1,1,1],"block":[1,1,1],"bufs":{{"out":{{"zeros":4}}}},"params":[{{"buf":"out"}},{{"u64":{bad_u64}}}],"check":{{"buf":"out","u32":[0],"max_ulp":0}}}}"#
+        );
+        let (ok_bad, out_bad, _) = run_cli(
+            &["eval", "-", "--case-json", &u64_case_bad, "--interp-only"],
+            Some(u64_kir),
+        );
+        assert!(
+            !ok_bad,
+            "{bad_u64} must be rejected by exact u64 parser: {out_bad}"
+        );
+        assert!(
+            out_bad.contains("expected exact integer token for u64"),
+            "{out_bad}"
+        );
+    }
 
     // CR-06: Multi-module evolve preserves selected kernel identity even when kernel indices differ.
     let helper_body = "\

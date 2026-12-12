@@ -58,16 +58,9 @@ impl Val {
             Self::Num(Number::Signed(i)) => {
                 u64::try_from(*i).map_err(|_| format!("expected non-negative integer, got {i}"))
             }
-            Self::Num(Number::Float(n)) => {
-                if !n.is_finite()
-                    || *n < 0.0
-                    || n.fract() != 0.0
-                    || *n >= 18_446_744_073_709_551_616.0
-                {
-                    return Err(format!("expected non-negative u64 integer, got {n}"));
-                }
-                Ok(*n as u64)
-            }
+            Self::Num(Number::Float(n)) => Err(format!(
+                "expected exact integer token for u64, got float {n}"
+            )),
             _ => Err("expected JSON number".to_owned()),
         }
     }
@@ -84,16 +77,9 @@ impl Val {
             Self::Num(Number::Signed(i)) => {
                 i32::try_from(*i).map_err(|_| format!("integer {i} exceeds i32"))
             }
-            Self::Num(Number::Float(n)) => {
-                if !n.is_finite()
-                    || n.fract() != 0.0
-                    || *n < f64::from(i32::MIN)
-                    || *n > f64::from(i32::MAX)
-                {
-                    return Err(format!("expected i32, got {n}"));
-                }
-                Ok(*n as i32)
-            }
+            Self::Num(Number::Float(n)) => Err(format!(
+                "expected exact integer token for i32, got float {n}"
+            )),
             _ => Err("expected JSON number".to_owned()),
         }
     }
