@@ -25,7 +25,7 @@ use kir::interp::{FloatMode, run_with_float_mode, static_memory};
 use kir::ir::{Kernel, Module};
 
 use crate::case::{
-    CaseSpec, CompareReport, compare_all_buffers, compare_bytes, load_case, pack_params_for_kernel,
+    CaseSpec, CompareReport, compare_all_buffers, compare_bytes, load_case, pack_params_with_base,
     pack_uniform_template_for_live,
 };
 use crate::json::{escape, hex_encode};
@@ -86,6 +86,19 @@ pub(crate) fn err_json(stage: &str, msg: &str) -> String {
     )
 }
 
+fn format_f32_json(bits: u32) -> String {
+    let v = f32::from_bits(bits);
+    if v.is_finite() {
+        format!("{v}")
+    } else if v.is_nan() {
+        "\"NaN\"".to_owned()
+    } else if v.is_sign_negative() {
+        "\"-inf\"".to_owned()
+    } else {
+        "\"inf\"".to_owned()
+    }
+}
+
 fn format_mismatch_field(rep: &CompareReport) -> String {
     match &rep.first {
         Some(m) => {
@@ -93,8 +106,8 @@ fn format_mismatch_field(rep: &CompareReport) -> String {
                 format!(
                     ",\"first\":{{\"idx\":{},\"exp\":{},\"got\":{},\"exp_hex\":\"{:08x}\",\"got_hex\":\"{:08x}\"}}",
                     m.idx,
-                    f32::from_bits(m.exp_bits),
-                    f32::from_bits(m.got_bits),
+                    format_f32_json(m.exp_bits),
+                    format_f32_json(m.got_bits),
                     m.exp_bits,
                     m.got_bits
                 )
@@ -279,12 +292,11 @@ pub(crate) fn run_cpu_case(
     case: &CaseSpec,
     mode: FloatMode,
 ) -> Result<(Vec<u8>, u64), String> {
-    let params = pack_params_for_kernel(kernel, case)?;
     let mut mem = static_memory(module).map_err(|e| e.to_string())?;
-    if mem.global.len() < case.global_init.len() {
-        mem.global.resize(case.global_init.len(), 0);
-    }
-    mem.global[..case.global_init.len()].copy_from_slice(&case.global_init);
+    let dyn_base = mem.global.len().next_multiple_of(256);
+    let params = pack_params_with_base(kernel, case, dyn_base as u64)?;
+    mem.global.resize(dyn_base + case.global_init.len(), 0);
+    mem.global[dyn_base..dyn_base + case.global_init.len()].copy_from_slice(&case.global_init);
     let t0 = Instant::now();
     run_with_float_mode(
         kernel,
@@ -296,7 +308,7 @@ pub(crate) fn run_cpu_case(
     )
     .map_err(|e| e.to_string())?;
     let int_us = t0.elapsed().as_micros() as u64;
-    Ok((mem.global, int_us))
+    Ok((mem.global.split_off(dyn_base), int_us))
 }
 
 fn cmd_lower(args: &[String]) -> ExitCode {

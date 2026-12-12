@@ -929,3 +929,216 @@ fn second_review_regressions_address_scaling_archive_contract_mem_barriers_and_f
     assert!(o1.contains("\"fma_fused\":0"), "{o1}");
     assert!(o2.contains("\"fma_fused\":0"), "{o2}");
 }
+
+#[test]
+fn code_review_regressions_cr01_through_cr08() {
+    let dir = examples_dir();
+    let vec_add = dir.join("vec_add.kir");
+    let saxpy = dir.join("saxpy.kir");
+    let saxpy_src = std::fs::read_to_string(&saxpy).expect("read saxpy.kir");
+    let saxpy_case = dir.join("saxpy.case.json");
+
+    // CR-01: Uniform descriptor capacity boundary (max 63 half-regs => max 31 full u32 uniforms =
+    // 28 param u32s + 3 ntid u32s). Offset 108 (size 4 => 28 param u32s => 62 half-regs) succeeds;
+    // offset 112 (size 4 => 29 param u32s => 64 half-regs) MUST be rejected at codegen.
+    let make_unif_kir = |last_off: u32| -> String {
+        let param_bytes = last_off + 4;
+        format!(
+            "kir 1\nkernel unif_lim 0 0 {param_bytes}\nparam out i64 0 8\nparam tail i32 {last_off} 4\nblock ^0\n  %0:i64 = const 0x0\n  %1:ptr.param = address %0\n  %2:i64 = load gpu relaxed %1\n  %3:i64 = const {last_off:#x}\n  %4:ptr.param = address %3\n  %5:i32 = load gpu relaxed %4\n  %6:ptr.global = address %2\n  = store gpu relaxed %6 %5\n  ret\nend\n"
+        )
+    };
+    let (ok_fit, out_fit, _) = run_cli(&["eval", "-"], Some(&make_unif_kir(108)));
+    assert!(ok_fit, "62 half-regs must compile: {out_fit}");
+    let (ok_over, out_over, _) = run_cli(&["eval", "-"], Some(&make_unif_kir(112)));
+    assert!(!ok_over, "64 half-regs must be rejected: {out_over}");
+    assert!(out_over.contains("\"stage\":\"codegen\""), "{out_over}");
+
+    // CR-02: G13 simulator flushes f32 subnormal inputs identically to KIR G13 interpreter.
+    // 0x00800000 (MIN_POSITIVE) + 0x807fffff (-max subnormal) => 0x00800000 in G13 mode.
+    let subnormal_case = r#"{
+      "grid":[1,1,1],"block":[1,1,1],
+      "bufs":{"a":{"u32":[8388608]},"b":{"u32":[2155872255]},"c":{"zeros":4}},
+      "params":[{"buf":"a"},{"buf":"b"},{"buf":"c"}],
+      "check":{"buf":"c","u32":[8388608],"max_ulp":0}
+    }"#;
+    let (ok_g13, out_g13, _) = run_cli(
+        &[
+            "eval",
+            vec_add.to_str().expect("path"),
+            "--case-json",
+            subnormal_case,
+            "--g13",
+        ],
+        None,
+    );
+    assert!(
+        ok_g13,
+        "G13 subnormal FTZ must match sim & interp: {out_g13}"
+    );
+    assert!(out_g13.contains("\"sim_ok\":true"), "{out_g13}");
+    assert!(out_g13.contains("\"sim_ulp\":0"), "{out_g13}");
+
+    // CR-03: Partial expected-output array MUST be rejected at case load time.
+    let partial_case = r#"{
+      "grid":[1,1,1],"block":[8,1,1],
+      "bufs":{"a":{"f32":[1,2,3,4,5,6,7,8]},"b":{"f32":[10,20,30,40,50,60,70,80]},"c":{"zeros":32}},
+      "params":[{"buf":"a"},{"buf":"b"},{"buf":"c"}],
+      "check":{"buf":"c","f32":[11.0],"max_ulp":0}
+    }"#;
+    let (ok_part, out_part, _) = run_cli(
+        &[
+            "eval",
+            vec_add.to_str().expect("path"),
+            "--case-json",
+            partial_case,
+            "--g13",
+        ],
+        None,
+    );
+    assert!(!ok_part, "partial check array must be rejected: {out_part}");
+    assert!(out_part.contains("\"stage\":\"case\""), "{out_part}");
+
+    // CR-04: Static global initializers MUST survive case buffer initialization.
+    let static_kir = "\
+kir 1
+kernel read_static 0 0 8
+param out i64 0 8
+data global init 0 4 4 2a000000
+block ^0
+  %0:i64 = const 0x0
+  %1:ptr.param = address %0
+  %2:i64 = load gpu relaxed %1
+  %3:ptr.global = address %0
+  %4:i32 = load gpu relaxed %3
+  %5:ptr.global = address %2
+  = store gpu relaxed %5 %4
+  ret
+end
+";
+    let static_case = r#"{
+      "grid":[1,1,1],"block":[1,1,1],
+      "bufs":{"out":{"zeros":4}},
+      "params":[{"buf":"out"}],
+      "check":{"buf":"out","u32":[42],"max_ulp":0}
+    }"#;
+    let (ok_stat, out_stat, _) = run_cli(
+        &["eval", "-", "--case-json", static_case, "--interp-only"],
+        Some(static_kir),
+    );
+    assert!(
+        ok_stat,
+        "static global init must survive case buffers: {out_stat}"
+    );
+
+    // CR-05: Large 64-bit integer parameters preserve exact low bits (`2^53 + 1`), and `2^64`
+    // is rejected instead of saturating.
+    let u64_kir = "\
+kir 1
+kernel low32 0 0 16
+param out i64 0 8
+param val i64 8 8
+block ^0
+  %0:i64 = const 0x0
+  %1:ptr.param = address %0
+  %2:i64 = load gpu relaxed %1
+  %3:i64 = const 0x8
+  %4:ptr.param = address %3
+  %5:i64 = load gpu relaxed %4
+  %6:i32 = cvt false false false rne false false %5
+  %7:ptr.global = address %2
+  = store gpu relaxed %7 %6
+  ret
+end
+";
+    let u64_case_ok = r#"{
+      "grid":[1,1,1],"block":[1,1,1],
+      "bufs":{"out":{"zeros":4}},
+      "params":[{"buf":"out"},{"u64":9007199254740993}],
+      "check":{"buf":"out","u32":[1],"max_ulp":0}
+    }"#;
+    let (ok_u64, out_u64, _) = run_cli(
+        &["eval", "-", "--case-json", u64_case_ok, "--interp-only"],
+        Some(u64_kir),
+    );
+    assert!(
+        ok_u64,
+        "9007199254740993 must preserve low bit 1: {out_u64}"
+    );
+
+    let u64_case_ovf = r#"{
+      "grid":[1,1,1],"block":[1,1,1],
+      "bufs":{"out":{"zeros":4}},
+      "params":[{"buf":"out"},{"u64":18446744073709551616}],
+      "check":{"buf":"out","u32":[0],"max_ulp":0}
+    }"#;
+    let (ok_ovf, out_ovf, _) = run_cli(
+        &["eval", "-", "--case-json", u64_case_ovf, "--interp-only"],
+        Some(u64_kir),
+    );
+    assert!(!ok_ovf, "2^64 must be rejected by u64 parser: {out_ovf}");
+    assert!(
+        out_ovf.contains("expected non-negative u64 integer"),
+        "{out_ovf}"
+    );
+
+    // CR-06: Multi-module evolve preserves selected kernel identity even when kernel indices differ.
+    let helper_body = "\
+kernel helper 0 0 8
+param out i64 0 8
+block ^0
+  ret
+end
+";
+    let saxpy_body = saxpy_src.strip_prefix("kir 1\n").unwrap_or(&saxpy_src);
+    let seed_a_src = format!("kir 1\n{saxpy_body}\n{helper_body}");
+    let seed_b_src = format!("kir 1\n{helper_body}\n{saxpy_body}");
+    let tmp = std::env::temp_dir().join(format!("fabimacptx_cr06_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    std::fs::write(tmp.join("seed_a.kir"), seed_a_src).expect("write seed_a");
+    std::fs::write(tmp.join("seed_b.kir"), seed_b_src).expect("write seed_b");
+    let (ok_ev, out_ev, _) = run_cli(
+        &[
+            "evolve",
+            tmp.to_str().expect("path"),
+            "--kernel",
+            "saxpy",
+            "--case",
+            saxpy_case.to_str().expect("path"),
+            "--gens",
+            "3",
+            "--pop",
+            "6",
+            "--islands",
+            "2",
+            "--seed",
+            "7",
+            "--g13",
+        ],
+        None,
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(ok_ev, "multi-module evolve failed: {out_ev}");
+    assert!(!out_ev.contains("\"kernel\":"), "{out_ev}");
+
+    // CR-08: Nonfinite mismatch (`+inf`) MUST emit valid JSON (quoted `"inf"`, not bare `inf`).
+    let inf_case = r#"{
+      "grid":[1,1,1],"block":[1,1,1],
+      "bufs":{"a":{"f32":[3.4e38]},"b":{"f32":[3.4e38]},"c":{"zeros":4}},
+      "params":[{"buf":"a"},{"buf":"b"},{"buf":"c"}],
+      "check":{"buf":"c","f32":[0.0],"max_ulp":0}
+    }"#;
+    let (ok_inf, out_inf, _) = run_cli(
+        &[
+            "eval",
+            vec_add.to_str().expect("path"),
+            "--case-json",
+            inf_case,
+            "--interp-only",
+        ],
+        None,
+    );
+    assert!(!ok_inf, "inf mismatch should fail check: {out_inf}");
+    assert!(out_inf.contains("\"got\":\"inf\""), "{out_inf}");
+    assert!(!out_inf.contains("\"got\":inf"), "{out_inf}");
+}

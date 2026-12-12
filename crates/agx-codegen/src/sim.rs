@@ -383,32 +383,25 @@ pub fn simulate_binary(
                                         ip += 1;
                                     }
                                     AgxInst::FAdd { dst, a, b } => {
-                                        let fa =
-                                            f32::from_bits(read_reg(&regs, &pending, a)? as u32);
-                                        let fb =
-                                            f32::from_bits(read_reg(&regs, &pending, b)? as u32);
-                                        write_reg(&mut regs, dst, u64::from((fa + fb).to_bits()));
+                                        let ab = read_reg(&regs, &pending, a)? as u32;
+                                        let bb = read_reg(&regs, &pending, b)? as u32;
+                                        write_reg(&mut regs, dst, u64::from(g13_f32_add(ab, bb)));
                                         ip += 1;
                                     }
                                     AgxInst::FMul { dst, a, b } => {
-                                        let fa =
-                                            f32::from_bits(read_reg(&regs, &pending, a)? as u32);
-                                        let fb =
-                                            f32::from_bits(read_reg(&regs, &pending, b)? as u32);
-                                        write_reg(&mut regs, dst, u64::from((fa * fb).to_bits()));
+                                        let ab = read_reg(&regs, &pending, a)? as u32;
+                                        let bb = read_reg(&regs, &pending, b)? as u32;
+                                        write_reg(&mut regs, dst, u64::from(g13_f32_mul(ab, bb)));
                                         ip += 1;
                                     }
                                     AgxInst::FFma { dst, a, b, c } => {
-                                        let fa =
-                                            f32::from_bits(read_reg(&regs, &pending, a)? as u32);
-                                        let fb =
-                                            f32::from_bits(read_reg(&regs, &pending, b)? as u32);
-                                        let fc =
-                                            f32::from_bits(read_reg(&regs, &pending, c)? as u32);
+                                        let ab = read_reg(&regs, &pending, a)? as u32;
+                                        let bb = read_reg(&regs, &pending, b)? as u32;
+                                        let cb = read_reg(&regs, &pending, c)? as u32;
                                         write_reg(
                                             &mut regs,
                                             dst,
-                                            u64::from(fa.mul_add(fb, fc).to_bits()),
+                                            u64::from(g13_f32_fma(ab, bb, cb)),
                                         );
                                         ip += 1;
                                     }
@@ -802,9 +795,123 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     h
 }
 
+const G13_CANONICAL_NAN_F32: u32 = 0x7fc0_0000;
+
+/// Flushes IEEE-754 F32 subnormals to signed zero (Apple G13 F32 input FTZ semantics).
+#[inline]
+const fn g13_f32_flush_bits(bits: u32) -> u32 {
+    if (bits & 0x7f80_0000) == 0 {
+        bits & 0x8000_0000
+    } else {
+        bits
+    }
+}
+
+/// Rounds an exact `f64` result to Apple G13 F32 semantics:
+/// canonical QNaN (`0x7fc0_0000`), flush-before-rounding underflow to signed zero, RNE.
+#[inline]
+fn g13_f32_from_exact_f64(val: f64) -> u32 {
+    if val.is_nan() {
+        return G13_CANONICAL_NAN_F32;
+    }
+    if val.abs() < f64::from(f32::MIN_POSITIVE) {
+        return if val.is_sign_negative() {
+            0x8000_0000
+        } else {
+            0x0000_0000
+        };
+    }
+    (val as f32).to_bits()
+}
+
+/// Apple G13 F32 addition: FTZ inputs, RNE, flush-before-rounding underflow, canonical QNaN.
+#[inline]
+fn g13_f32_add(a_bits: u32, b_bits: u32) -> u32 {
+    let fa = f32::from_bits(g13_f32_flush_bits(a_bits));
+    let fb = f32::from_bits(g13_f32_flush_bits(b_bits));
+    g13_f32_from_exact_f64(f64::from(fa) + f64::from(fb))
+}
+
+/// Apple G13 F32 multiplication: FTZ inputs, native `+0.0` product addend (so signed zero
+/// products normalize to `+0.0` in RNE), flush-before-rounding underflow, canonical QNaN.
+#[inline]
+fn g13_f32_mul(a_bits: u32, b_bits: u32) -> u32 {
+    let fa = f32::from_bits(g13_f32_flush_bits(a_bits));
+    let fb = f32::from_bits(g13_f32_flush_bits(b_bits));
+    let prod = f64::from(fa) * f64::from(fb);
+    if prod.is_nan() {
+        return G13_CANONICAL_NAN_F32;
+    }
+    // G13 native FMul is implemented as FMA(a, b, +0.0), so exact -0.0 becomes +0.0.
+    if prod == 0.0 {
+        return 0x0000_0000;
+    }
+    g13_f32_from_exact_f64(prod)
+}
+
+/// Apple G13 F32 fused multiply-add: FTZ inputs, exact product + addend, RNE,
+/// flush-before-rounding underflow, canonical QNaN.
+#[inline]
+fn g13_f32_fma(a_bits: u32, b_bits: u32, c_bits: u32) -> u32 {
+    let fa = f32::from_bits(g13_f32_flush_bits(a_bits));
+    let fb = f32::from_bits(g13_f32_flush_bits(b_bits));
+    let fc = f32::from_bits(g13_f32_flush_bits(c_bits));
+    let exact_f64 = f64::from(fa).mul_add(f64::from(fb), f64::from(fc));
+    if exact_f64.is_nan() {
+        return G13_CANONICAL_NAN_F32;
+    }
+    if exact_f64.abs() < f64::from(f32::MIN_POSITIVE) {
+        return if exact_f64.is_sign_negative() {
+            0x8000_0000
+        } else {
+            0x0000_0000
+        };
+    }
+    let r = fa.mul_add(fb, fc);
+    if r.is_nan() {
+        G13_CANONICAL_NAN_F32
+    } else {
+        r.to_bits()
+    }
+}
+
 #[cfg(test)]
 mod telemetry_tests {
-    use super::{fnv1a64, g13_occupancy};
+    use super::{fnv1a64, g13_f32_add, g13_f32_fma, g13_f32_mul, g13_occupancy};
+
+    #[test]
+    fn g13_sim_f32_arithmetic_matches_apple_g13_ftz_and_fma_semantics() {
+        // Subnormal input flushed to signed zero before addition (CR-02 vector).
+        assert_eq!(g13_f32_add(0x0080_0000, 0x807f_ffff), 0x0080_0000);
+        // Underflow flush-before-rounding to signed zero.
+        assert_eq!(g13_f32_add(0x0080_0001, 0x8080_0000), 0x0000_0000);
+        assert_eq!(
+            g13_f32_mul(f32::MIN_POSITIVE.to_bits(), 0.5f32.to_bits()),
+            0x0000_0000
+        );
+        assert_eq!(
+            g13_f32_mul((-f32::MIN_POSITIVE).to_bits(), 0.5f32.to_bits()),
+            0x8000_0000
+        );
+        // Native FMul adds +0.0, normalizing -0.0 product to +0.0.
+        assert_eq!(
+            g13_f32_mul((-2.0f32).to_bits(), 0.0f32.to_bits()),
+            0x0000_0000
+        );
+        // Signed zero addition.
+        assert_eq!(g13_f32_add(0x8000_0000, 0x8000_0000), 0x8000_0000);
+        assert_eq!(g13_f32_add(0x8000_0000, 0x0000_0000), 0x0000_0000);
+        // Canonical NaN.
+        assert_eq!(g13_f32_add(0x7f80_0000, 0xff80_0000), 0x7fc0_0000);
+        assert_eq!(g13_f32_add(0x7fc1_2345, 0x3f80_0000), 0x7fc0_0000);
+        // Fused multiply-add preserves exact product before subtracting 1.0.
+        let one_plus = f32::from_bits(0x3f80_0001);
+        let one_minus = f32::from_bits(0x3f7f_ffff);
+        assert_eq!(
+            g13_f32_fma(one_plus.to_bits(), one_minus.to_bits(), (-1.0f32).to_bits()),
+            one_plus.mul_add(one_minus, -1.0f32).to_bits()
+        );
+    }
 
     #[test]
     fn g13_occupancy_matches_mesa_curve_and_shared_sram() {

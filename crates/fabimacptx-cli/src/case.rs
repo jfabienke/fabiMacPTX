@@ -190,14 +190,21 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
             .ok_or_else(|| "check.buf is required".to_owned())?
             .as_str()?
             .to_owned();
-        if !buffers.contains_key(&buf_name) {
-            return Err(format!("check.buf `{buf_name}` not found in bufs"));
-        }
+        let &(buf_off, buf_len) = buffers
+            .get(&buf_name)
+            .ok_or_else(|| format!("check.buf `{buf_name}` not found in bufs"))?;
+        let _ = buf_off;
         let max_ulp = match chk_obj.get("max_ulp") {
             Some(v) => v.as_u32()?,
             None => 0,
         };
         let (expected, format) = decode_buf_spec(chk_val)?;
+        if expected.len() != buf_len {
+            return Err(format!(
+                "check expected length ({} B) does not match buffer `{buf_name}` length ({buf_len} B)",
+                expected.len()
+            ));
+        }
         Some(CheckSpec {
             buf_name,
             format,
@@ -224,7 +231,11 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
     })
 }
 
-fn pack_params_inner(kernel: &Kernel, case: &CaseSpec) -> Result<(Vec<u8>, Vec<usize>), String> {
+fn pack_params_inner(
+    kernel: &Kernel,
+    case: &CaseSpec,
+    dyn_base: u64,
+) -> Result<(Vec<u8>, Vec<usize>), String> {
     if case.params_raw.len() != kernel.params.len() {
         return Err(format!(
             "case provides {} params, kernel `{}` expects {}",
@@ -253,7 +264,10 @@ fn pack_params_inner(kernel: &Kernel, case: &CaseSpec) -> Result<(Vec<u8>, Vec<u
                 .get(name)
                 .ok_or_else(|| format!("param references unknown buffer `{name}`"))?;
             is_buf = true;
-            off.to_le_bytes().to_vec()
+            off.checked_add(dyn_base)
+                .ok_or_else(|| "buffer address overflow".to_owned())?
+                .to_le_bytes()
+                .to_vec()
         } else {
             return Err(format!(
                 "param `{}` requires one of u32, i32, f32, u64, buf",
@@ -277,8 +291,12 @@ fn pack_params_inner(kernel: &Kernel, case: &CaseSpec) -> Result<(Vec<u8>, Vec<u
     Ok((out, rebase_offsets))
 }
 
-pub fn pack_params_for_kernel(kernel: &Kernel, case: &CaseSpec) -> Result<Vec<u8>, String> {
-    let (bytes, _) = pack_params_inner(kernel, case)?;
+pub fn pack_params_with_base(
+    kernel: &Kernel,
+    case: &CaseSpec,
+    dyn_base: u64,
+) -> Result<Vec<u8>, String> {
+    let (bytes, _) = pack_params_inner(kernel, case, dyn_base)?;
     Ok(bytes)
 }
 
@@ -288,7 +306,7 @@ pub fn pack_uniform_template_for_live(
     ntid_uniform_base: u8,
     case: &CaseSpec,
 ) -> Result<(Vec<u8>, Vec<usize>), String> {
-    let (param_bytes, rebase_offsets) = pack_params_inner(kernel, case)?;
+    let (param_bytes, rebase_offsets) = pack_params_inner(kernel, case, 0)?;
     let total_bytes = usize::from(uniform_regs) * 4;
     let ntid_off = usize::from(ntid_uniform_base) * 4;
     if param_bytes.len() > total_bytes || ntid_off + 12 > total_bytes {
@@ -332,7 +350,7 @@ pub fn compare_bytes(
     format: &CheckFormat,
     max_ulp_allowed: u32,
 ) -> Result<CompareReport, String> {
-    if expected.len() > got.len() || !expected.len().is_multiple_of(4) {
+    if expected.len() != got.len() || !expected.len().is_multiple_of(4) {
         return Err(format!(
             "buffer size mismatch (expected {} B, got {} B)",
             expected.len(),

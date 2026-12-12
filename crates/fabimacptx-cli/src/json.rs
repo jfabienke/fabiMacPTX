@@ -4,11 +4,18 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Number {
+    Unsigned(u64),
+    Signed(i64),
+    Float(f64),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Val {
     Null,
     Bool(bool),
-    Num(f64),
+    Num(Number),
     Str(String),
     Arr(Vec<Val>),
     Obj(BTreeMap<String, Val>),
@@ -38,17 +45,31 @@ impl Val {
 
     pub fn as_f64(&self) -> Result<f64, String> {
         match self {
-            Self::Num(n) => Ok(*n),
+            Self::Num(Number::Unsigned(u)) => Ok(*u as f64),
+            Self::Num(Number::Signed(i)) => Ok(*i as f64),
+            Self::Num(Number::Float(f)) => Ok(*f),
             _ => Err("expected JSON number".to_owned()),
         }
     }
 
     pub fn as_u64(&self) -> Result<u64, String> {
-        let n = self.as_f64()?;
-        if !n.is_finite() || n < 0.0 || n.fract() != 0.0 {
-            return Err(format!("expected non-negative integer, got {n}"));
+        match self {
+            Self::Num(Number::Unsigned(u)) => Ok(*u),
+            Self::Num(Number::Signed(i)) => {
+                u64::try_from(*i).map_err(|_| format!("expected non-negative integer, got {i}"))
+            }
+            Self::Num(Number::Float(n)) => {
+                if !n.is_finite()
+                    || *n < 0.0
+                    || n.fract() != 0.0
+                    || *n >= 18_446_744_073_709_551_616.0
+                {
+                    return Err(format!("expected non-negative u64 integer, got {n}"));
+                }
+                Ok(*n as u64)
+            }
+            _ => Err("expected JSON number".to_owned()),
         }
-        Ok(n as u64)
     }
 
     pub fn as_u32(&self) -> Result<u32, String> {
@@ -56,12 +77,25 @@ impl Val {
     }
 
     pub fn as_i32(&self) -> Result<i32, String> {
-        let n = self.as_f64()?;
-        if !n.is_finite() || n.fract() != 0.0 || n < f64::from(i32::MIN) || n > f64::from(i32::MAX)
-        {
-            return Err(format!("expected i32, got {n}"));
+        match self {
+            Self::Num(Number::Unsigned(u)) => {
+                i32::try_from(*u).map_err(|_| format!("integer {u} exceeds i32"))
+            }
+            Self::Num(Number::Signed(i)) => {
+                i32::try_from(*i).map_err(|_| format!("integer {i} exceeds i32"))
+            }
+            Self::Num(Number::Float(n)) => {
+                if !n.is_finite()
+                    || n.fract() != 0.0
+                    || *n < f64::from(i32::MIN)
+                    || *n > f64::from(i32::MAX)
+                {
+                    return Err(format!("expected i32, got {n}"));
+                }
+                Ok(*n as i32)
+            }
+            _ => Err("expected JSON number".to_owned()),
         }
-        Ok(n as i32)
     }
 }
 
@@ -160,10 +194,20 @@ impl<'a> Parser<'a> {
         }
         let slice = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| "invalid utf8 in number".to_owned())?;
+        let is_float = slice.contains(['.', 'e', 'E']);
+        if !is_float {
+            if slice.starts_with('-') {
+                if let Ok(i) = slice.parse::<i64>() {
+                    return Ok(Val::Num(Number::Signed(i)));
+                }
+            } else if let Ok(u) = slice.parse::<u64>() {
+                return Ok(Val::Num(Number::Unsigned(u)));
+            }
+        }
         let n: f64 = slice
             .parse()
             .map_err(|_| format!("invalid number `{slice}` at byte {start}"))?;
-        Ok(Val::Num(n))
+        Ok(Val::Num(Number::Float(n)))
     }
 
     fn parse_arr(&mut self) -> Result<Val, String> {

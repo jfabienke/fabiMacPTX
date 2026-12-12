@@ -174,7 +174,6 @@ fn effective_case_for_block(base: &CaseSpec, block_x: Option<u32>) -> CaseSpec {
 
 fn evaluate_genome(
     genome: Genome,
-    kernel_idx: usize,
     base_case: &CaseSpec,
     mode: FloatMode,
     baseline_ref: Option<&[u8]>,
@@ -184,6 +183,9 @@ fn evaluate_genome(
     if genome.module.verify().is_err() {
         return Err("verify");
     }
+    let Some(kernel_idx) = genome.kernel_index() else {
+        return Err("kernel");
+    };
     let Some(kernel) = genome.module.kernels.get(kernel_idx) else {
         return Err("kernel");
     };
@@ -514,11 +516,11 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
     let baseline = match evaluate_genome(
         Genome {
             module: base_mod.clone(),
+            kernel_name: base_mod.kernels[*base_kidx].name.clone(),
             tune: OptTune::default(),
             block_x: None,
             lineage: format!("base:{base_id}"),
         },
-        *base_kidx,
         &case,
         mode,
         None,
@@ -595,25 +597,26 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
             ..OptTune::default()
         },
     ];
-    let mut gen0: Vec<(Genome, usize, usize, Option<usize>)> = Vec::new();
+    let mut gen0: Vec<(Genome, usize, Option<usize>)> = Vec::new();
     for (si, (id, m, kidx)) in seeds.iter().enumerate() {
+        let kname = m.kernels[*kidx].name.clone();
         for (pi, &tune) in presets.iter().enumerate() {
             let target_island = (si + pi) % n_islands;
             gen0.push((
                 Genome {
                     module: m.clone(),
+                    kernel_name: kname.clone(),
                     tune,
                     block_x: None,
                     lineage: format!("{id}>preset{pi}"),
                 },
-                *kidx,
                 target_island,
                 None,
             ));
         }
     }
 
-    let eval_batch_parallel = |batch: Vec<(Genome, usize, usize, Option<usize>)>| -> Vec<(
+    let eval_batch_parallel = |batch: Vec<(Genome, usize, Option<usize>)>| -> Vec<(
         usize,
         Option<usize>,
         Result<EvaluatedElite, &'static str>,
@@ -636,13 +639,12 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
                 handles.push(s.spawn(move || {
                     chunk
                         .iter()
-                        .map(|(g, kidx, isl_idx, arm_idx)| {
+                        .map(|(g, isl_idx, arm_idx)| {
                             (
                                 *isl_idx,
                                 *arm_idx,
                                 evaluate_genome(
                                     g.clone(),
-                                    *kidx,
                                     case_ref,
                                     mode,
                                     base_ref,
@@ -709,9 +711,8 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
     );
 
     // 3. Main Multi-Island MAP-Elites + UCB1 Bandit + Novelty-Weighted Sampling loop.
-    let kidx_default = seeds[0].2;
     for gen_idx in 0..gens {
-        let mut offspring: Vec<(Genome, usize, usize, Option<usize>)> = Vec::with_capacity(pop);
+        let mut offspring: Vec<(Genome, usize, Option<usize>)> = Vec::with_capacity(pop);
         for slot in 0..pop {
             let isl_idx = slot % n_islands;
             let Some(pa_key) = islands[isl_idx].sample_novelty_weighted(&mut rng) else {
@@ -732,9 +733,8 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
                 pa.genome.clone()
             };
             let arm_idx = bandit.select(&mut rng);
-            let mutated =
-                mutate_genome_with_arm(&base_child, kidx_default, bandit.arm(arm_idx), &mut rng);
-            offspring.push((mutated, kidx_default, isl_idx, Some(arm_idx)));
+            let mutated = mutate_genome_with_arm(&base_child, bandit.arm(arm_idx), &mut rng);
+            offspring.push((mutated, isl_idx, Some(arm_idx)));
         }
         ingest(
             eval_batch_parallel(offspring),

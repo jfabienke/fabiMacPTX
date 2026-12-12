@@ -161,7 +161,7 @@ pub fn run_with_float_mode(
         .checked_add(launch.dynamic_shared)
         .ok_or_else(|| error("shared allocation overflow"))?;
     let joins = postdominators(kernel);
-    let value_types = kernel
+    let value_types: HashMap<_, _> = kernel
         .blocks
         .iter()
         .flat_map(|block| {
@@ -172,11 +172,30 @@ pub fn run_with_float_mode(
         })
         .map(|def| (def.id, def.ty))
         .collect();
+    // Sparse IDs are legal in textual KIR. Only preallocate a dense file when
+    // IDs are compact and the per-CTA working set is bounded.
+    const MAX_DENSE_VALUES: usize = 1 << 18;
+    let slots = value_types
+        .keys()
+        .map(|id| id.0 as usize)
+        .max()
+        .and_then(|max| max.checked_add(1))
+        .filter(|&n| n <= value_types.len().saturating_mul(2) && n <= MAX_DENSE_VALUES / threads);
+    let mut registers = Registers::new(slots, threads);
+    let lane_ids: Vec<_> = (0..threads).collect();
     let mut remaining = launch.step_limit;
     for z in 0..launch.grid[2] {
         for y in 0..launch.grid[1] {
             for x in 0..launch.grid[0] {
+                // Verified SSA guarantees a definition before every read. Clear
+                // sparse entries so distinct paths across CTAs cannot accumulate.
+                if let Registers::Sparse(values) = &mut registers {
+                    values.clear();
+                }
                 let mut cta = Cta {
+                    registers: &mut registers,
+                    cta_waiting: 0,
+                    warp_waiting: 0,
                     threads: (0..threads)
                         .map(|_| Thread::new(kernel.layout.local))
                         .collect::<Result<_, _>>()?,
@@ -195,7 +214,7 @@ pub fn run_with_float_mode(
                     joins: &joins,
                     types: &value_types,
                 };
-                cta.execute(&mut remaining)?;
+                cta.execute(&mut remaining, &lane_ids)?;
             }
         }
     }
@@ -291,10 +310,44 @@ impl Copies {
     }
 }
 
+// Instructions execute across adjacent lanes, so the register index is
+// the outer dimension. A single allocation replaces a hash table per lane.
+enum Registers {
+    Dense { lanes: usize, values: Vec<Value> },
+    Sparse(HashMap<(ValueId, usize), Value>),
+}
+
+impl Registers {
+    fn new(slots: Option<usize>, lanes: usize) -> Self {
+        match slots {
+            Some(n) => Self::Dense {
+                lanes,
+                values: vec![Value::Undef; n * lanes],
+            },
+            None => Self::Sparse(HashMap::new()),
+        }
+    }
+
+    fn get(&self, lane: usize, id: ValueId) -> &Value {
+        match self {
+            Self::Dense { lanes, values } => &values[id.0 as usize * lanes + lane],
+            Self::Sparse(values) => &values[&(id, lane)],
+        }
+    }
+
+    fn set(&mut self, lane: usize, id: ValueId, value: Value) {
+        match self {
+            Self::Dense { lanes, values } => values[id.0 as usize * *lanes + lane] = value,
+            Self::Sparse(values) => {
+                values.insert((id, lane), value);
+            }
+        }
+    }
+}
+
 struct Thread {
     pc: Option<Pc>,
     wait: Option<Wait>,
-    values: HashMap<ValueId, Value>,
     frames: Vec<usize>,
     local: Vec<u8>,
     copies: Copies,
@@ -305,26 +358,13 @@ impl Thread {
         Ok(Self {
             pc: Some(Pc::default()),
             wait: None,
-            values: HashMap::new(),
             frames: Vec::new(),
             local: zero_bytes(local)?,
             copies: Copies::default(),
         })
     }
 
-    fn enter(&mut self, edge: &Edge, args: &[Def]) {
-        let values: Vec<_> = edge.args.iter().map(|id| self.values[id].clone()).collect();
-        self.values
-            .extend(args.iter().map(|def| def.id).zip(values));
-        self.pc = Some(Pc {
-            block: edge.target.0,
-            inst: 0,
-        });
-    }
-
-    fn complete(&mut self, defs: &[Def], values: Vec<Value>) {
-        self.values
-            .extend(defs.iter().map(|def| def.id).zip(values));
+    fn advance(&mut self) {
         if let Some(pc) = &mut self.pc {
             pc.inst += 1;
         }
@@ -343,6 +383,9 @@ struct Arrivals {
 }
 
 struct Cta<'a> {
+    registers: &'a mut Registers,
+    cta_waiting: usize,
+    warp_waiting: usize,
     threads: Vec<Thread>,
     launch: Launch,
     float_mode: FloatMode,
@@ -361,44 +404,95 @@ struct Cta<'a> {
 }
 
 impl Cta<'_> {
-    fn execute(&mut self, remaining: &mut u64) -> Result<(), Error> {
-        let mut next = vec![0; self.threads.len().div_ceil(WARP)];
+    fn enter(&mut self, lane: usize, edge: &Edge) {
+        let args = &self.kernel.blocks[edge.target.0].args;
+        // A loop backedge can swap block arguments. Read all inputs before
+        // writing any destination, even when both refer to the same block.
+        if !args.is_empty() {
+            let values: Vec<_> = edge
+                .args
+                .iter()
+                .map(|&id| self.registers.get(lane, id).clone())
+                .collect();
+            for (def, value) in args.iter().zip(values) {
+                self.registers.set(lane, def.id, value);
+            }
+        }
+        self.threads[lane].pc = Some(Pc {
+            block: edge.target.0,
+            inst: 0,
+        });
+    }
+
+    fn complete(&mut self, lane: usize, defs: &[Def], values: impl IntoIterator<Item = Value>) {
+        for (def, value) in defs.iter().zip(values) {
+            self.registers.set(lane, def.id, value);
+        }
+        self.threads[lane].advance();
+    }
+
+    fn execute(&mut self, remaining: &mut u64, lane_ids: &[usize]) -> Result<(), Error> {
+        // Until a warp diverges or waits, all its lanes issue together.
+        // Keep rotating the cursor so fallback preserves scheduling order.
+        let mut next = vec![(0, true); self.threads.len().div_ceil(WARP)];
+        let mut group = Vec::with_capacity(WARP);
+        let mut operands = Vec::with_capacity(4);
         while self.threads.iter().any(|thread| thread.pc.is_some()) {
             self.release_joins();
             let mut progress = false;
-            for (warp, cursor) in next.iter_mut().enumerate() {
+            for (warp, (cursor, lockstep)) in next.iter_mut().enumerate() {
                 let start = warp * WARP;
                 let width = (self.threads.len() - start).min(WARP);
                 let lanes = start..start + width;
-                let first = (0..width)
-                    .map(|i| start + (*cursor + i) % width)
-                    .find(|&lane| self.ready(lane));
+                let first = if *lockstep {
+                    self.threads[start].pc.map(|_| start + *cursor)
+                } else {
+                    (0..width)
+                        .map(|i| start + (*cursor + i) % width)
+                        .find(|&lane| self.ready(lane))
+                };
                 if let Some(first) = first {
                     *cursor = (first - start + 1) % width;
                     let thread = &self.threads[first];
                     let pc = thread.pc.ok_or_else(|| error("missing program counter"))?;
-                    let group: Vec<_> = lanes
-                        .clone()
-                        .filter(|&lane| {
+                    let issued = if *lockstep {
+                        &lane_ids[lanes.clone()]
+                    } else {
+                        group.clear();
+                        group.extend(lanes.clone().filter(|&lane| {
                             self.ready(lane)
                                 && self.threads[lane].pc == Some(pc)
                                 && self.threads[lane].frames == thread.frames
-                        })
-                        .collect();
+                        }));
+                        &group[..]
+                    };
                     *remaining = remaining
                         .checked_sub(1)
                         .ok_or_else(|| error("execution step budget exhausted"))?;
                     self.clock = self.launch.step_limit - *remaining;
-                    self.issue(pc, &group).map_err(|e| {
+                    self.issue(pc, issued, &mut operands).map_err(|e| {
                         error(format!(
                             "{} CTA {:?} warp {warp} ^{}:{}: {e}",
                             self.kernel.name, self.group, pc.block, pc.inst
                         ))
                     })?;
+                    if *lockstep
+                        && (self.threads[start].wait.is_some()
+                            || pc.inst == self.kernel.blocks[pc.block].insts.len())
+                    {
+                        *lockstep = false;
+                    }
                     progress = true;
                 }
-                progress |= self.release_warp(lanes)?;
-                progress |= self.release_cta()?;
+                // Only scan for rendezvous while there are participants.
+                // Exiting lanes can unblock an existing wait, so the check
+                // must also run on iterations that issue no barrier.
+                if self.warp_waiting != 0 {
+                    progress |= self.release_warp(lanes)?;
+                }
+                if self.cta_waiting != 0 || !self.arrivals.is_empty() {
+                    progress |= self.release_cta()?;
+                }
             }
             if !progress {
                 // A postdominator preference cannot prevent independent lane progress.
@@ -469,12 +563,22 @@ impl Cta<'_> {
         }
     }
 
-    fn issue(&mut self, pc: Pc, lanes: &[usize]) -> Result<(), Error> {
+    fn issue(&mut self, pc: Pc, lanes: &[usize], operands: &mut Vec<Value>) -> Result<(), Error> {
         let block = &self.kernel.blocks[pc.block];
         let Some(inst) = block.insts.get(pc.inst) else {
             return self.terminate(pc, lanes);
         };
-        let active = lanes.iter().fold(0u32, |bits, lane| bits | lane_bit(*lane));
+        // Source types are invariant across an issue. Only the first two
+        // operands carry types needed by the scalar evaluator.
+        let mut types = [Type::I32; 2];
+        for (ty, id) in types.iter_mut().zip(&inst.args) {
+            *ty = self.types[id];
+        }
+        let active = if inst.op == Op::ActiveMask {
+            lanes.iter().fold(0u32, |bits, lane| bits | lane_bit(*lane))
+        } else {
+            0
+        };
         for &lane in lanes {
             match &inst.op {
                 Op::Barrier {
@@ -482,9 +586,9 @@ impl Cta<'_> {
                     counted,
                     aligned,
                 } => {
-                    let args = self.args(lane, inst);
+                    let args = &inst.args;
                     let count = if *counted {
-                        let count = args[1].bits()? as usize;
+                        let count = self.registers.get(lane, args[1]).bits()? as usize;
                         if count == 0 || !count.is_multiple_of(WARP) || count > self.threads.len() {
                             return Err(error(format!("invalid CTA barrier count {count}")));
                         }
@@ -492,7 +596,7 @@ impl Cta<'_> {
                     } else {
                         None
                     };
-                    let id = args[0].bits()?;
+                    let id = self.registers.get(lane, args[0]).bits()?;
                     if id > 15 {
                         return Err(error(format!("invalid CTA barrier ID {id}")));
                     }
@@ -506,13 +610,17 @@ impl Cta<'_> {
                             return Err(error("incompatible CTA barrier arrivals"));
                         }
                         arrivals.lanes.push(lane);
-                        self.threads[lane].complete(&[], Vec::new());
+                        self.threads[lane].advance();
                     } else {
                         let pred = if *kind == Barrier::Sync {
                             false
                         } else {
-                            args[1 + usize::from(*counted)].bits()? != 0
+                            self.registers
+                                .get(lane, args[1 + usize::from(*counted)])
+                                .bits()?
+                                != 0
                         };
+                        self.cta_waiting += 1;
                         self.threads[lane].wait = Some(Wait::Cta {
                             id,
                             count,
@@ -531,19 +639,28 @@ impl Cta<'_> {
                     let mask = if inst.op == Op::MovMatrix {
                         u32::MAX
                     } else {
-                        self.threads[lane].values[&inst.args[inst.args.len() - 1]].bits()? as u32
+                        self.registers
+                            .get(lane, inst.args[inst.args.len() - 1])
+                            .bits()? as u32
                     };
                     if mask & lane_bit(lane) == 0 {
                         return Err(error("warp collective caller is outside its member mask"));
                     }
+                    self.warp_waiting += 1;
                     self.threads[lane].wait = Some(Wait::Warp {
                         mask,
                         site: (inst.op != Op::WarpBarrier).then_some(pc),
                     });
                 }
                 _ => {
-                    let values = self.evaluate(lane, inst, active)?;
-                    self.threads[lane].complete(&inst.results, values);
+                    operands.clear();
+                    operands.extend(
+                        inst.args
+                            .iter()
+                            .map(|&id| self.registers.get(lane, id).clone()),
+                    );
+                    let result = self.evaluate(lane, inst, active, operands, types)?;
+                    self.complete(lane, &inst.results, result);
                 }
             }
         }
@@ -560,13 +677,13 @@ impl Cta<'_> {
             Terminator::Unreachable => return Err(error("reached unreachable terminator")),
             Terminator::Branch(edge) => {
                 for &lane in lanes {
-                    self.threads[lane].enter(edge, &self.kernel.blocks[edge.target.0].args);
+                    self.enter(lane, edge);
                 }
             }
             Terminator::Cond { pred, yes, no } => {
                 let conditions: Vec<_> = lanes
                     .iter()
-                    .map(|&lane| self.threads[lane].values[pred].bits())
+                    .map(|&lane| self.registers.get(lane, *pred).bits())
                     .collect::<Result<_, _>>()?;
                 if yes.target != no.target
                     && conditions.iter().any(|&bit| bit != conditions[0])
@@ -587,18 +704,11 @@ impl Cta<'_> {
                 }
                 for (&lane, bit) in lanes.iter().zip(conditions) {
                     let edge = if bit != 0 { yes } else { no };
-                    self.threads[lane].enter(edge, &self.kernel.blocks[edge.target.0].args);
+                    self.enter(lane, edge);
                 }
             }
         }
         Ok(())
-    }
-
-    fn args(&self, lane: usize, inst: &Inst) -> Vec<Value> {
-        inst.args
-            .iter()
-            .map(|id| self.threads[lane].values[id].clone())
-            .collect()
     }
 
     fn release_cta(&mut self) -> Result<bool, Error> {
@@ -687,7 +797,8 @@ impl Cta<'_> {
                         Barrier::And => vec![Value::Bits(u64::from(votes == count as u64))],
                         Barrier::Or => vec![Value::Bits(u64::from(votes != 0))],
                     };
-                    self.threads[lane].complete(defs, out);
+                    self.cta_waiting -= 1;
+                    self.complete(lane, defs, out);
                 }
                 self.arrivals.remove(&id);
                 changed = true;
@@ -717,9 +828,10 @@ impl Cta<'_> {
                 .ok_or_else(|| error("missing warp collective PC"))?;
             // Cross-site arrivals are barriers and have no result definitions to share.
             let inst = &self.kernel.blocks[pc.block].insts[pc.inst];
-            let results = warp_results(inst, &self.threads, &lanes)?;
+            let results = warp_results(inst, self.registers, &lanes)?;
             for (&lane, values) in lanes.iter().zip(results) {
-                self.threads[lane].complete(&inst.results, values);
+                self.warp_waiting -= 1;
+                self.complete(lane, &inst.results, values);
             }
             progress = true;
         }
@@ -733,14 +845,14 @@ fn lane_bit(tid: usize) -> u32 {
 
 fn warp_results(
     inst: &Inst,
-    threads: &[Thread],
+    registers: &Registers,
     lanes: &[usize],
 ) -> Result<Vec<Vec<Value>>, Error> {
     if inst.op == Op::WarpBarrier {
         return Ok(vec![Vec::new(); lanes.len()]);
     }
     let member_bits = lanes.iter().fold(0, |mask, &i| mask | lane_bit(i));
-    let input = |lane: usize, arg: usize| threads[lane].values[&inst.args[arg]].bits();
+    let input = |lane: usize, arg: usize| registers.get(lane, inst.args[arg]).bits();
     if let Op::Vote(kind) = inst.op {
         let mut ballot = 0;
         for &lane in lanes {
@@ -927,9 +1039,14 @@ fn postdominators(kernel: &Kernel) -> Vec<Option<usize>> {
 }
 
 impl Cta<'_> {
-    fn evaluate(&mut self, lane: usize, inst: &Inst, active: u32) -> Result<Vec<Value>, Error> {
-        let args = self.args(lane, inst);
-        let ty = |index: usize| self.types[&inst.args[index]];
+    fn evaluate(
+        &mut self,
+        lane: usize,
+        inst: &Inst,
+        active: u32,
+        args: &[Value],
+        types: [Type; 2],
+    ) -> Result<Option<Value>, Error> {
         let out = inst.results.first().map_or(Type::I32, |def| def.ty);
         let bits = |index: usize| args[index].bits();
         if let Op::Select = inst.op {
@@ -938,7 +1055,7 @@ impl Cta<'_> {
                 Value::Bits(0) => args[2].clone(),
                 _ => args[1].clone(),
             };
-            return Ok(vec![selected]);
+            return Ok(Some(selected));
         }
         if let Op::OpaqueTexture(opcode) = &inst.op {
             return Err(error(format!(
@@ -969,7 +1086,7 @@ impl Cta<'_> {
             ) {
                 return Err(error("undefined memory operand"));
             }
-            return Ok(vec![Value::Undef; inst.results.len()]);
+            return Ok(inst.results.first().map(|_| Value::Undef));
         }
         let result = match inst.op {
             Op::Const(value) => Value::Bits(value),
@@ -978,7 +1095,7 @@ impl Cta<'_> {
             Op::ActiveMask => Value::Bits(u64::from(active)),
             Op::EnvReg(_) => Value::Bits(0),
             Op::Trap => return Err(error("PTX trap")),
-            Op::NanoSleep => return Ok(Vec::new()),
+            Op::NanoSleep => return Ok(None),
             Op::Alu {
                 kind,
                 signed,
@@ -987,10 +1104,10 @@ impl Cta<'_> {
             } => evaluate_alu(
                 kind,
                 out,
-                ty(0),
+                types[0],
                 signed,
                 signed_rhs,
-                &args,
+                args,
                 |element, inputs| match self.float_mode {
                     FloatMode::Ptx => softfloat::arithmetic(element, kind, inputs, float),
                     FloatMode::G13 => softfloat::g13_arithmetic(element, kind, inputs, float),
@@ -1001,7 +1118,7 @@ impl Cta<'_> {
                 signed: is_signed,
                 ftz,
             } => {
-                let scalar = ty(0)
+                let scalar = types[0]
                     .scalar()
                     .ok_or_else(|| error("expected scalar comparison"))?;
                 let a = bits(0)?;
@@ -1021,7 +1138,7 @@ impl Cta<'_> {
                 integral,
                 float,
             } => {
-                let src = ty(0)
+                let src = types[0]
                     .scalar()
                     .ok_or_else(|| error("expected scalar source"))?;
                 let dst = out
@@ -1058,10 +1175,10 @@ impl Cta<'_> {
                 Value::Bits(u64::from(low) | (u64::from(high) << 8))
             }
             Op::Bitcast => {
-                if out.scalar().is_some() && ty(0).scalar().is_some() {
+                if out.scalar().is_some() && types[0].scalar().is_some() {
                     args[0].clone()
                 } else {
-                    decode(out, &encode(ty(0), &args[0])?)
+                    decode(out, &encode(types[0], &args[0])?)
                 }
             }
             Op::Pack => Value::Aggregate(args.iter().map(Value::bits).collect::<Result<_, _>>()?),
@@ -1069,19 +1186,19 @@ impl Cta<'_> {
             Op::Address => Value::Bits(bits(0)?),
             Op::AddrBits => {
                 let bits = bits(0)?;
-                if bits & !mask(out.bits()) != 0 && ty(0) == Type::Ptr(Space::Generic) {
+                if bits & !mask(out.bits()) != 0 && types[0] == Type::Ptr(Space::Generic) {
                     return Err(error("generic address does not fit destination width"));
                 }
                 Value::Bits(bits & mask(out.bits()))
             }
-            Op::SpaceCast => Value::Bits(cast_address(ty(0), out, bits(0)?)?),
+            Op::SpaceCast => Value::Bits(cast_address(types[0], out, bits(0)?)?),
             Op::IsSpace(space) => {
-                Value::Bits(u64::from(resolve_address(ty(0), bits(0)?)?.0 == space))
+                Value::Bits(u64::from(resolve_address(types[0], bits(0)?)?.0 == space))
             }
-            Op::Load(_) => self.load(lane, ty(0), bits(0)?, out)?,
+            Op::Load(_) => self.load(lane, types[0], bits(0)?, out)?,
             Op::Store(_) => {
-                self.store(lane, ty(0), bits(0)?, ty(1), &args[1])?;
-                return Ok(Vec::new());
+                self.store(lane, types[0], bits(0)?, types[1], &args[1])?;
+                return Ok(None);
             }
             Op::AsyncCopy { bytes, source } => {
                 let bytes = usize::from(bytes);
@@ -1093,37 +1210,37 @@ impl Cta<'_> {
                     CopySource::Ignore => bytes,
                 };
                 self.async_copy(lane, bits(0)?, bits(1)?, bytes, read)?;
-                return Ok(Vec::new());
+                return Ok(None);
             }
             Op::AsyncCommit => {
                 self.threads[lane].copies.commit();
-                return Ok(Vec::new());
+                return Ok(None);
             }
             Op::AsyncWait(keep) => {
                 self.threads[lane].copies.wait(&mut self.shared, keep);
-                return Ok(Vec::new());
+                return Ok(None);
             }
-            Op::Fence(_) => return Ok(Vec::new()),
+            Op::Fence(_) => return Ok(None),
             Op::Atomic { kind, signed, .. } => {
                 let addr = bits(0)?;
-                let data_type = ty(1);
-                let (space, _) = resolve_address(ty(0), addr)?;
+                let data_type = types[1];
+                let (space, _) = resolve_address(types[0], addr)?;
                 if !matches!(space, Space::Global | Space::Shared) {
                     return Err(error("atomics require global or shared memory"));
                 }
-                let old = self.load(lane, ty(0), addr, data_type)?;
+                let old = self.load(lane, types[0], addr, data_type)?;
                 let operand = &args[1];
                 let swap = args.get(2).map(Value::bits).transpose()?.unwrap_or(0);
                 let next = atomic_result(kind, signed, space, data_type, &old, operand, swap)?;
-                self.store(lane, ty(0), addr, data_type, &next)?;
+                self.store(lane, types[0], addr, data_type, &next)?;
                 if inst.results.is_empty() {
-                    return Ok(Vec::new());
+                    return Ok(None);
                 }
                 old
             }
             _ => return Err(error("operation must execute in the scheduler")),
         };
-        Ok(vec![result])
+        Ok(Some(result))
     }
 
     fn async_copy(
@@ -1232,7 +1349,11 @@ impl Cta<'_> {
         let target = bytes
             .get_mut(range)
             .ok_or_else(|| error(format!("out-of-bounds {space} store at {offset}")))?;
-        target.copy_from_slice(&encode(ty, value)?);
+        if let Value::Bits(bits) = value {
+            target.copy_from_slice(&bits.to_le_bytes()[..target.len()]);
+        } else {
+            target.copy_from_slice(&encode(ty, value)?);
+        }
         Ok(())
     }
 }
@@ -1373,14 +1494,16 @@ fn evaluate_alu(
             ))
         }
         Type::Scalar(element) => {
-            let inputs = args
-                .iter()
-                .map(Value::bits)
-                .collect::<Result<Vec<_>, _>>()?;
+            // The widest scalar operation is the four-operand bit-field insert.
+            let mut words = [0; 4];
+            let inputs = &mut words[..args.len()];
+            for (word, arg) in inputs.iter_mut().zip(args) {
+                *word = arg.bits()?;
+            }
             let result = if element.is_float() {
-                float_alu(element, &inputs)
+                float_alu(element, inputs)
             } else {
-                integer_alu(kind, &inputs, src.bits(), is_signed, signed_rhs)
+                integer_alu(kind, inputs, src.bits(), is_signed, signed_rhs)
             };
             Ok(Value::Bits(result & mask(dst.bits())))
         }

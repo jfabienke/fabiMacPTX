@@ -192,25 +192,34 @@ pub fn color_vregs_with_options(
 
     // Chaitin-Briggs simplify phase.
     let k = usize::from(MAX_GPR) + 1;
-    let mut remaining: BTreeSet<VReg> = adj.keys().copied().collect();
-    let mut stack: Vec<VReg> = Vec::with_capacity(remaining.len());
+    // When every vertex starts below K, removals can only decrease degree.
+    // The usual first-eligible rule then picks exactly the sorted key order.
+    let mut stack: Vec<VReg> =
+        if adj.len() <= k || adj.values().all(|neighbors| neighbors.len() < k) {
+            adj.keys().copied().collect()
+        } else {
+            let mut remaining: BTreeSet<VReg> = adj.keys().copied().collect();
+            let mut stack: Vec<VReg> = Vec::with_capacity(remaining.len());
 
-    while !remaining.is_empty() {
-        let low_deg = remaining
-            .iter()
-            .copied()
-            .find(|v| adj[v].iter().filter(|n| remaining.contains(n)).count() < k);
-        let pick = match low_deg {
-            Some(v) => v,
-            None => remaining
-                .iter()
-                .copied()
-                .min_by_key(|v| adj[v].iter().filter(|n| remaining.contains(n)).count())
-                .unwrap_or(VReg(0)),
+            while !remaining.is_empty() {
+                let low_deg = remaining
+                    .iter()
+                    .copied()
+                    .find(|v| adj[v].iter().filter(|n| remaining.contains(n)).count() < k);
+                let pick = match low_deg {
+                    Some(v) => v,
+                    None => remaining
+                        .iter()
+                        .copied()
+                        .min_by_key(|v| adj[v].iter().filter(|n| remaining.contains(n)).count())
+                        .unwrap_or(VReg(0)),
+                };
+                remaining.remove(&pick);
+                stack.push(pick);
+            }
+
+            stack
         };
-        remaining.remove(&pick);
-        stack.push(pick);
-    }
 
     // Select phase with move-coalescing preference.
     let mut colors: BTreeMap<VReg, u8> = BTreeMap::new();
@@ -361,9 +370,9 @@ pub fn allocate_and_emit_with_options(
         }
     };
 
+    let mut uses = Vec::with_capacity(3);
     for (bi, block) in prog.blocks.iter().enumerate() {
-        let cur_pc: usize = items.iter().map(EmitItem::byte_len).sum();
-        block_starts.push(cur_pc);
+        block_starts.push(items.len());
 
         for &vinst in &block.insts {
             // Drop coalesced `Mov rX, rX`!
@@ -377,9 +386,9 @@ pub fn allocate_and_emit_with_options(
             }
 
             // Ensure all source and destination physical regs are not pending on an async load.
-            let mut u = Vec::new();
-            vinst.uses(&mut u);
-            for vr in u {
+            uses.clear();
+            vinst.uses(&mut uses);
+            for &vr in &uses {
                 ensure_reg(
                     map_r(vr),
                     &mut items,
@@ -586,6 +595,19 @@ pub fn allocate_and_emit_with_options(
                 }
             }
         }
+    }
+
+    // Convert instruction indices to byte offsets in a single forward pass.
+    // Consecutive empty blocks may share a start index.
+    let mut cursor = 0;
+    let mut offset = 0;
+    for start in &mut block_starts {
+        offset += items[cursor..*start]
+            .iter()
+            .map(EmitItem::byte_len)
+            .sum::<usize>();
+        cursor = *start;
+        *start = offset;
     }
 
     // Patch PC-relative branch offsets.

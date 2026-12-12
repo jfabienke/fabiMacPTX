@@ -110,9 +110,13 @@ pub fn compile_vprogram(
         uniform_regs: work.uniform_regs,
         shared_memory_bytes: work.shared_bytes,
     };
-    let uniform_half_regs = u8::try_from((work.uniform_regs * 2).min(63))
-        .unwrap_or(62)
-        .max(2);
+    let uniform_half_u16 = work.uniform_regs.saturating_mul(2);
+    if uniform_half_u16 > 63 {
+        return Err(CodegenError::Usc(crate::UscError::InvalidUniformSize(
+            u8::try_from(uniform_half_u16).unwrap_or(u8::MAX),
+        )));
+    }
+    let uniform_half_regs = (uniform_half_u16 as u8).max(2);
     let binary = AgxBinary::assemble(
         work.name,
         &insts,

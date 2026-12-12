@@ -184,9 +184,20 @@ impl Ucb1Bandit {
 #[derive(Clone, Debug)]
 pub struct Genome {
     pub module: Module,
+    pub kernel_name: String,
     pub tune: OptTune,
     pub block_x: Option<u32>,
     pub lineage: String,
+}
+
+impl Genome {
+    #[must_use]
+    pub fn kernel_index(&self) -> Option<usize> {
+        self.module
+            .kernels
+            .iter()
+            .position(|k| k.name == self.kernel_name)
+    }
 }
 
 const UNROLL_CHOICES: [usize; 4] = [1, 2, 4, 8];
@@ -271,6 +282,7 @@ pub fn crossover_genomes(a: &Genome, b: &Genome, rng: &mut Rng) -> Genome {
     let block_x = if rng.gen_bool() { a.block_x } else { b.block_x };
     Genome {
         module: a.module.clone(),
+        kernel_name: a.kernel_name.clone(),
         tune,
         block_x,
         lineage: format!("xover({}+{})", short_tag(&a.lineage), short_tag(&b.lineage)),
@@ -284,13 +296,9 @@ fn short_tag(s: &str) -> &str {
 /// Applies a specific bandit-selected [`MutatorArm`] to `parent` (with a 25% chance of pairing a
 /// secondary compiler-knob tweak so compound improvements remain reachable).
 #[must_use]
-pub fn mutate_genome_with_arm(
-    parent: &Genome,
-    kernel_idx: usize,
-    arm: MutatorArm,
-    rng: &mut Rng,
-) -> Genome {
+pub fn mutate_genome_with_arm(parent: &Genome, arm: MutatorArm, rng: &mut Rng) -> Genome {
     let mut child = parent.clone();
+    let kernel_idx = child.kernel_index();
     let mut tags: Vec<&'static str> = Vec::new();
 
     match arm {
@@ -324,7 +332,7 @@ pub fn mutate_genome_with_arm(
         | MutatorArm::SwapAdj
         | MutatorArm::CseConst
         | MutatorArm::MarkUnif => {
-            if let Some(k) = child.module.kernels.get_mut(kernel_idx) {
+            if let Some(k) = kernel_idx.and_then(|idx| child.module.kernels.get_mut(idx)) {
                 let applied = match arm {
                     MutatorArm::FuseFma => kir_fuse_mul_add(k, rng),
                     MutatorArm::SplitFma => kir_split_fma(k, rng),

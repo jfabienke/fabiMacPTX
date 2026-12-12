@@ -391,8 +391,12 @@ fn eval_one_candidate(
 fn mark_pareto_front(items: &mut [EvalSuccess], use_live: bool) {
     let n = items.len();
     for i in 0..n {
-        let mut dominated = false;
-        let (a_perf, a_gprs, a_bytes) = if use_live && let Some(ref l) = items[i].live {
+        if use_live && items[i].live.as_ref().is_some_and(|l| !l.ok) {
+            items[i].pareto = false;
+            continue;
+        }
+        let a_is_live = use_live && items[i].live.is_some();
+        let (a_perf, a_gprs, a_bytes) = if a_is_live && let Some(ref l) = items[i].live {
             (l.p50_ns, items[i].metrics.gprs, items[i].metrics.si_bytes)
         } else {
             (
@@ -401,11 +405,17 @@ fn mark_pareto_front(items: &mut [EvalSuccess], use_live: bool) {
                 items[i].metrics.si_bytes,
             )
         };
+        let mut dominated = false;
         for (j, other) in items.iter().enumerate() {
             if i == j {
                 continue;
             }
-            let (b_perf, b_gprs, b_bytes) = if use_live && let Some(ref l) = other.live {
+            let b_is_live = use_live && other.live.is_some();
+            // Keep measured (ns) and static (est_cycles) Pareto fronts dimensionally separate.
+            if a_is_live != b_is_live {
+                continue;
+            }
+            let (b_perf, b_gprs, b_bytes) = if b_is_live && let Some(ref l) = other.live {
                 if !l.ok {
                     continue;
                 }
@@ -647,13 +657,8 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
         let rc_delta = report
             .post_recovery_count
             .saturating_sub(report.pre_recovery_count);
-        let _ = write!(
-            live_meta,
-            ",\"live\":{{\"dev\":{},\"tested\":{},\"iters\":{},\"rc_delta\":{rc_delta}}}",
-            escape(&report.device_name),
-            report.results.len(),
-            report.timed_iters
-        );
+        let mut live_passed: usize = 0;
+        let mut live_failed: usize = 0;
         for (slot, res) in report.results.iter().enumerate() {
             let chk = match verify_output_against_case(
                 c,
@@ -666,28 +671,73 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            survivors[slot].live = Some(LiveSummary {
-                ok: res.guards_ok && chk.ok,
-                guards: res.guards_ok,
-                live_ulp: chk.max_ulp,
-                mismatches: chk.mismatches,
-                min_ns: res.gpu_min_ns,
-                p50_ns: res.gpu_p50_ns,
-                p90_ns: res.gpu_p90_ns,
-                wall_us: res.wall_med_us,
-            });
+            let ok = res.guards_ok && chk.ok;
+            if ok {
+                live_passed += 1;
+                survivors[slot].live = Some(LiveSummary {
+                    ok: true,
+                    guards: res.guards_ok,
+                    live_ulp: chk.max_ulp,
+                    mismatches: chk.mismatches,
+                    min_ns: res.gpu_min_ns,
+                    p50_ns: res.gpu_p50_ns,
+                    p90_ns: res.gpu_p90_ns,
+                    wall_us: res.wall_med_us,
+                });
+            } else {
+                live_failed += 1;
+                *fail_hist.entry("live_verify").or_insert(0) += 1;
+                if fail_samples.len() < 8 {
+                    fail_samples.push((
+                        survivors[slot].id.clone(),
+                        "live_verify",
+                        format!(
+                            "live verification failed (guards={}, mismatches={}, max_ulp={})",
+                            res.guards_ok, chk.mismatches, chk.max_ulp
+                        ),
+                    ));
+                }
+                survivors[slot].live = Some(LiveSummary {
+                    ok: false,
+                    guards: res.guards_ok,
+                    live_ulp: chk.max_ulp,
+                    mismatches: chk.mismatches,
+                    min_ns: res.gpu_min_ns,
+                    p50_ns: res.gpu_p50_ns,
+                    p90_ns: res.gpu_p90_ns,
+                    wall_us: res.wall_med_us,
+                });
+            }
         }
+        // Exclude all live-failed candidates from survivors and Pareto selection.
+        survivors.retain(|s| s.live.as_ref().is_none_or(|l| l.ok));
+        let _ = write!(
+            live_meta,
+            ",\"live\":{{\"dev\":{},\"tested\":{},\"passed\":{live_passed},\"failed\":{live_failed},\"iters\":{},\"rc_delta\":{rc_delta}}}",
+            escape(&report.device_name),
+            report.results.len(),
+            report.timed_iters
+        );
         survivors.sort_by(|a, b| match (&a.live, &b.live) {
-            (Some(la), Some(lb)) => lb
-                .ok
-                .cmp(&la.ok)
-                .then_with(|| la.p50_ns.cmp(&lb.p50_ns))
+            (Some(la), Some(lb)) => la
+                .p50_ns
+                .cmp(&lb.p50_ns)
                 .then_with(|| la.min_ns.cmp(&lb.min_ns)),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => a.metrics.est_cycles.cmp(&b.metrics.est_cycles),
         });
         mark_pareto_front(&mut survivors, true);
+        if live_passed == 0 {
+            println!(
+                "{}",
+                err_json(
+                    "live_verify",
+                    "all live-tested batch candidates failed verification"
+                )
+            );
+            return ExitCode::FAILURE;
+        }
     } else {
         mark_pareto_front(&mut survivors, false);
     }
