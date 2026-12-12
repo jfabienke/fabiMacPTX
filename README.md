@@ -38,6 +38,10 @@
 
 ---
 
+## Native Metal comparison
+
+The [M1 Ultra workload comparison](benchmarks/metal/README.md) covers residual addition, HD luminance, momentum SGD and 3D distance. All four passed Metal and offline KIR checks. **The direct G13 run stopped after a GPU write fault on HD luminance.** Only residual addition completed on both GPU paths. Keep these results separate from the M1 Pro measurements below.
+
 ## Measured Silicon Results (Apple M1 Pro, macOS `26B131`)
 
 Measured back-to-back on an Apple M1 Pro (`AGXG13X`, 16 GiB) with bit-exact (`0 ULP`) output verification, zero GPU faults (`recoveryCount` delta `0`), and peaceful GPU sharing with macOS WindowServer:
@@ -58,11 +62,19 @@ Measured back-to-back on an Apple M1 Pro (`AGXG13X`, 16 GiB) with bit-exact (`0 
 | Crate | Purpose | Platforms |
 |---|---|---|
 | [`crates/kir`](crates/kir) | NVIDIA PTX parser/lowerer, typed SSA IR ([KIR v1 Preliminary Spec](docs/kir-spec.md)), verifier, deterministic softfloat CPU interpreter | Any (macOS, Linux, Windows) |
+| [`crates/kir-runtime`](crates/kir-runtime) | [Native KIR](docs/native-kir.md) execution, typed buffers, compilation cache, optional Clang object emission | Offline CPU and G13 simulation, gated live G13 on macOS |
+| [`crates/kir-eval`](crates/kir-eval) | Case loading, CPU reference execution, G13 compiler metrics and differential checks | Offline |
+| [`crates/kir-search`](crates/kir-search) | Batch ranking, MAP-Elites evolution, mutation and persistent archives | Offline, accepts caller-supplied measurements |
+| [`crates/kir-ffi`](crates/kir-ffi) | Experimental C and Python bindings for pointwise float kernels | Offline |
 | [`crates/agx-codegen`](crates/agx-codegen) | Apple G13 ISA encoder/decoder, `-O2` optimizer, 23-byte USC descriptor builder, static hazard verifier, functional G13 simulator | Any |
 | [`crates/agx-iogpu`](crates/agx-iogpu) | `IOGPUFamily`/`AGXG13X` compute wire structs, CDM stream builder/verifier, pre-submit address/shader verifier, opt-in live IOKit probe | Offline on any OS; live IOKit on macOS Apple Silicon |
 | [`crates/fabimacptx-cli`](crates/fabimacptx-cli) | Machine-ergonomic, token-frugal 1-line JSON CLI (`fabimacptx`) + portable [LLM Agent Skill](skills/fabimacptx-kir/SKILL.md) for KIR/PTX kernel synthesis & optimization | Any (live `live-bench` gated on macOS) |
 
 ---
+
+## Evaluate and optimize from Rust
+
+Run `cargo run -p kir-search --example optimize` to build a vector-add kernel, search for compiler settings and replay the best candidate against the seed. The [example](crates/kir-search/examples/optimize.rs) calls the same [evaluation and search APIs](docs/native-kir.md#evaluation-and-search-from-rust) as the CLI. It requires no GPU access.
 
 ## LLM Kernel Development Loop (`fabimacptx` CLI + Skill)
 
@@ -90,6 +102,12 @@ cargo run --release -p fabimacptx-cli -- archive init /tmp/arch --seed examples/
 cargo run --release -p fabimacptx-cli -- archive sample /tmp/arch --inspirations 2
 ```
 
+### Case validation
+
+A named `check.buf` declares the only writable buffer. Its expected array must cover the entire buffer. The CLI checks all other buffers and alignment padding byte for byte against their initial contents. For multiple writable buffers, omit `check` and use a reference kernel with `diff` or a seed with `evolve` or `archive`. An interpreter-only run without a check supplies no independent correctness verdict.
+
+Use `u32` for exact bits. The `max_ulp` tolerance applies only to finite `f32` comparisons. In float mode, signed zeros compare equal, any two NaNs compare equal and infinities must match signs. When the CLI has both an expectation and a reference, it checks both. The serial G13 simulator rejects threadgroup and memory barriers before execution.
+
 ---
 
 ## Quickstart
@@ -113,7 +131,11 @@ Live execution requires **four** explicit opt-ins:
 1. Compile with `--features live-iogpu` (default builds refuse with `DisarmedBuild` and link zero IOKit symbols).
 2. Set `FABIMACPTX_LIVE_GO=1`.
 3. Set `FABIMACPTX_HOST_ALLOW=<exact sysctl -n hw.model>` to confirm the target machine.
-4. Host macOS build and loaded `IOGPUFamily` / `AGXG13X` kext UUIDs must match `agx_iogpu::gate::ALLOWLIST` (currently verified on macOS `26B131`, M1 Pro `AGXG13X`).
+4. The macOS build and loaded `IOGPUFamily` / `AGXG13X` kext UUIDs must match [the driver profile](crates/agx-iogpu/src/gate.rs). Compute submission also requires a qualified hardware model. Only `MacBookPro18,3` on build `26B131` currently qualifies.
+
+**Direct compute on Mac13,2 is suspended** following the [HD luminance incident](benchmarks/metal/README.md#direct-execution-incident). The CLI, native sessions, benchmark and compute probes share this restriction. Non-submitting probes remain subject to the driver and environment checks.
+
+Batch timing starts after the caller validates the first dispatch. Each replay restores the original inputs, including in-place buffers, and must reproduce the verified arena and trailing guard words exactly. Host timing excludes reset and readback. A numerical rejection yields zero timed samples. Guard damage or a replay mismatch stops the batch.
 
 ```sh
 # Build release probe (links ONLY IOKit + libSystem; verify with `otool -L`)
@@ -135,6 +157,8 @@ Available probe stages: `s1` (read-only capabilities), `s2` (queue/ring/shmem li
 - End-to-end `PTX → KIR → -O2 → G13 ISA` straight-line and early-exit predicated 32-bit compute kernels (`if_icmp` / `jmp_exec_none` / `pop_exec`), with explicit capability validation and offline Tier-1 differential simulation against the KIR CPU interpreter
 - Hand-assembled threadgroup shared memory (`threadgroup_store` / `threadgroup_load` / `threadgroup_barrier`) across SIMD-groups (`256 B` reverse, `1024/1024` bit-exact)
 - Multi-buffer compute dispatches, `invalidateICache` (`sel 0x110`), 4-slot `seg_shmem` ring, and `IOSharedDataQueue` ring wraparound
+
+Build, verify and run SAXPY directly in Rust with `cargo run -p kir-runtime --example saxpy`. The [Native KIR API guide](docs/native-kir.md) covers typed construction, reusable execution, C and Python bindings, and experimental AMD and SPIR-V object emission.
 
 See the [project roadmap](docs/roadmap.md) for Apple GPU milestones, planned AMD and SPIR-V backends, and the criteria for stabilizing KIR.
 

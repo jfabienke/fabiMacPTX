@@ -23,6 +23,7 @@ jobs:
       - name: Native KIR and language bindings
         run: |
           cargo test -p kir-runtime --example compare_metal
+          python3 -B -m unittest discover -s benchmarks/metal
           cargo run -p kir-runtime --example saxpy
           cargo run -p kir-search --example optimize
           cargo build -p kir-ffi

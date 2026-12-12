@@ -1,0 +1,40 @@
+{"round":1,"path":"kir","workload":"residual","n":32768,"first_ns":111750,"compile_ns":28708,"bytes":62,"gprs":4,"verified":true}
+{"round":1,"device":"Apple M1 Ultra","first_ns":2177708,"compile_ns":31125,"reps":65,"gpu_ns":9375,"verified":true,"workload":"residual","path":"metal","n":32768,"gpu_p90_ns":50292,"wall_ns":286875}
+{"round":1,"path":"kir","workload":"luma","n":2073600,"first_ns":152125,"compile_ns":41417,"bytes":112,"gprs":8,"verified":true}
+{"round":1,"device":"Apple M1 Ultra","first_ns":2094125,"compile_ns":33500,"reps":65,"gpu_ns":41750,"verified":true,"workload":"luma","path":"metal","n":2073600,"gpu_p90_ns":196625,"wall_ns":392875}
+{"round":1,"path":"kir","workload":"momentum","n":1048576,"first_ns":140541,"compile_ns":43250,"bytes":108,"gprs":6,"verified":true}
+{"round":1,"device":"Apple M1 Ultra","first_ns":2146833,"compile_ns":38500,"reps":65,"gpu_ns":33625,"verified":true,"workload":"momentum","path":"metal","n":1048576,"gpu_p90_ns":149708,"wall_ns":314625}
+{"round":1,"path":"kir","workload":"distance","n":1048576,"first_ns":161958,"compile_ns":45708,"bytes":130,"gprs":8,"verified":true}
+{"round":1,"device":"Apple M1 Ultra","first_ns":2879917,"compile_ns":40750,"reps":65,"gpu_ns":33167,"verified":true,"workload":"distance","path":"metal","n":1048576,"gpu_p90_ns":254333,"wall_ns":351625}
+{"round":2,"path":"kir","workload":"luma","n":2073600,"first_ns":168875,"compile_ns":45500,"bytes":112,"gprs":8,"verified":true}
+{"round":2,"device":"Apple M1 Ultra","first_ns":1427416,"compile_ns":35708,"reps":65,"gpu_ns":41375,"verified":true,"workload":"luma","path":"metal","n":2073600,"gpu_p90_ns":170333,"wall_ns":326833}
+{"round":2,"path":"kir","workload":"momentum","n":1048576,"first_ns":143250,"compile_ns":42292,"bytes":108,"gprs":6,"verified":true}
+{"round":2,"device":"Apple M1 Ultra","first_ns":1293459,"compile_ns":33625,"reps":65,"gpu_ns":39875,"verified":true,"workload":"momentum","path":"metal","n":1048576,"gpu_p90_ns":117625,"wall_ns":350917}
+{"round":2,"path":"kir","workload":"distance","n":1048576,"first_ns":165542,"compile_ns":45625,"bytes":130,"gprs":8,"verified":true}
+{"round":2,"device":"Apple M1 Ultra","first_ns":1508750,"compile_ns":38209,"reps":65,"gpu_ns":33250,"verified":true,"workload":"distance","path":"metal","n":1048576,"gpu_p90_ns":53875,"wall_ns":349208}
+{"round":2,"path":"kir","workload":"residual","n":32768,"first_ns":112167,"compile_ns":28250,"bytes":62,"gprs":4,"verified":true}
+{"round":2,"device":"Apple M1 Ultra","first_ns":1661291,"compile_ns":33291,"reps":65,"gpu_ns":9375,"verified":true,"workload":"residual","path":"metal","n":32768,"gpu_p90_ns":83500,"wall_ns":301083}
+{"round":3,"path":"kir","workload":"momentum","n":1048576,"first_ns":168042,"compile_ns":42625,"bytes":108,"gprs":6,"verified":true}
+{"round":3,"device":"Apple M1 Ultra","first_ns":1278583,"compile_ns":37500,"reps":65,"gpu_ns":32292,"verified":true,"workload":"momentum","path":"metal","n":1048576,"gpu_p90_ns":85250,"wall_ns":336250}
+{"round":3,"path":"kir","workload":"distance","n":1048576,"first_ns":145125,"compile_ns":44084,"bytes":130,"gprs":8,"verified":true}
+{"round":3,"device":"Apple M1 Ultra","first_ns":1889375,"compile_ns":33875,"reps":65,"gpu_ns":33292,"verified":true,"workload":"distance","path":"metal","n":1048576,"gpu_p90_ns":126125,"wall_ns":351708}
+{"round":3,"path":"kir","workload":"residual","n":32768,"first_ns":110125,"compile_ns":27875,"bytes":62,"gprs":4,"verified":true}
+{"round":3,"device":"Apple M1 Ultra","first_ns":1901417,"compile_ns":32458,"reps":65,"gpu_ns":6625,"verified":true,"workload":"residual","path":"metal","n":32768,"gpu_p90_ns":32125,"wall_ns":272542}
+{"round":3,"path":"kir","workload":"luma","n":2073600,"first_ns":138625,"compile_ns":41083,"bytes":112,"gprs":8,"verified":true}
+{"round":3,"device":"Apple M1 Ultra","first_ns":1874541,"compile_ns":36709,"reps":65,"gpu_ns":41375,"verified":true,"workload":"luma","path":"metal","n":2073600,"gpu_p90_ns":177250,"wall_ns":386083}
+{"round":4,"path":"kir","workload":"distance","n":1048576,"first_ns":159625,"compile_ns":46583,"bytes":130,"gprs":8,"verified":true}
+{"round":4,"device":"Apple M1 Ultra","first_ns":2128666,"compile_ns":35750,"reps":65,"gpu_ns":33042,"verified":true,"workload":"distance","path":"metal","n":1048576,"gpu_p90_ns":72333,"wall_ns":313125}
+{"round":4,"path":"kir","workload":"residual","n":32768,"first_ns":108375,"compile_ns":27125,"bytes":62,"gprs":4,"verified":true}
+{"round":4,"device":"Apple M1 Ultra","first_ns":1870125,"compile_ns":32583,"reps":65,"gpu_ns":9583,"verified":true,"workload":"residual","path":"metal","n":32768,"gpu_p90_ns":51417,"wall_ns":253833}
+{"round":4,"path":"kir","workload":"luma","n":2073600,"first_ns":145916,"compile_ns":40541,"bytes":112,"gprs":8,"verified":true}
+{"round":4,"device":"Apple M1 Ultra","first_ns":1788292,"compile_ns":34750,"reps":65,"gpu_ns":41417,"verified":true,"workload":"luma","path":"metal","n":2073600,"gpu_p90_ns":113125,"wall_ns":370375}
+{"round":4,"path":"kir","workload":"momentum","n":1048576,"first_ns":151042,"compile_ns":42125,"bytes":108,"gprs":6,"verified":true}
+{"round":4,"device":"Apple M1 Ultra","first_ns":1764666,"compile_ns":35291,"reps":65,"gpu_ns":38333,"verified":true,"workload":"momentum","path":"metal","n":1048576,"gpu_p90_ns":232500,"wall_ns":372208}
+{"round":5,"path":"kir","workload":"residual","n":32768,"first_ns":115084,"compile_ns":28833,"bytes":62,"gprs":4,"verified":true}
+{"round":5,"device":"Apple M1 Ultra","first_ns":1651042,"compile_ns":34208,"reps":65,"gpu_ns":9500,"verified":true,"workload":"residual","path":"metal","n":32768,"gpu_p90_ns":94250,"wall_ns":301833}
+{"round":5,"path":"kir","workload":"luma","n":2073600,"first_ns":149875,"compile_ns":44791,"bytes":112,"gprs":8,"verified":true}
+{"round":5,"device":"Apple M1 Ultra","first_ns":1564042,"compile_ns":36125,"reps":65,"gpu_ns":41500,"verified":true,"workload":"luma","path":"metal","n":2073600,"gpu_p90_ns":223917,"wall_ns":356875}
+{"round":5,"path":"kir","workload":"momentum","n":1048576,"first_ns":145708,"compile_ns":41208,"bytes":108,"gprs":6,"verified":true}
+{"round":5,"device":"Apple M1 Ultra","first_ns":1536541,"compile_ns":36250,"reps":65,"gpu_ns":40500,"verified":true,"workload":"momentum","path":"metal","n":1048576,"gpu_p90_ns":153750,"wall_ns":340416}
+{"round":5,"path":"kir","workload":"distance","n":1048576,"first_ns":155250,"compile_ns":62167,"bytes":130,"gprs":8,"verified":true}
+{"round":5,"device":"Apple M1 Ultra","first_ns":1596709,"compile_ns":35292,"reps":65,"gpu_ns":33250,"verified":true,"workload":"distance","path":"metal","n":1048576,"gpu_p90_ns":118000,"wall_ns":346459}
