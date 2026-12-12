@@ -250,14 +250,16 @@ fn case_contract_hash(case: &CaseSpec, mode_label: &str) -> String {
 
 struct ValidationContract {
     case_hash: String,
+    baseline_out_hash: String,
     mode: String,
 }
 
 impl ValidationContract {
     fn save(&self, dir: &Path) -> Result<(), String> {
         let s = format!(
-            "{{\"case_hash\":{},\"mode\":{}}}",
+            "{{\"case_hash\":{},\"baseline_out_hash\":{},\"mode\":{}}}",
             escape(&self.case_hash),
+            escape(&self.baseline_out_hash),
             escape(&self.mode)
         );
         fs::write(dir.join("validation.json"), s).map_err(|e| format!("write validation.json: {e}"))
@@ -273,12 +275,21 @@ impl ValidationContract {
             .ok_or_else(|| "missing `case_hash` in validation.json".to_owned())?
             .as_str()?
             .to_owned();
+        let baseline_out_hash = obj
+            .get("baseline_out_hash")
+            .ok_or_else(|| "missing `baseline_out_hash` in validation.json".to_owned())?
+            .as_str()?
+            .to_owned();
         let mode = obj
             .get("mode")
             .ok_or_else(|| "missing `mode` in validation.json".to_owned())?
             .as_str()?
             .to_owned();
-        Ok(Self { case_hash, mode })
+        Ok(Self {
+            case_hash,
+            baseline_out_hash,
+            mode,
+        })
     }
 }
 
@@ -522,6 +533,7 @@ fn cmd_archive_init(args: &[String]) -> ExitCode {
     }
     let contract = ValidationContract {
         case_hash: case_contract_hash(&case, mode_label),
+        baseline_out_hash: format!("{:016x}", fnv1a64(&seed_baseline_global)),
         mode: mode_label.to_owned(),
     };
     if let Err(e) = contract.save(archive_dir) {
@@ -741,23 +753,10 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // Load explicit `--case` if provided (and verify it matches the immutable archive contract),
-    // otherwise automatically load `<archive>/baseline.case.json` so validation can never be skipped.
-    let case: CaseSpec = match load_case_opt(case_path, case_inline) {
-        Ok(Some(c)) => {
-            let h = case_contract_hash(&c, mode_label);
-            if h != contract.case_hash {
-                println!(
-                    "{}",
-                    err_json(
-                        "case",
-                        "supplied --case differs from archive baseline.case.json; omit --case to reuse archive contract or init a new archive"
-                    )
-                );
-                return ExitCode::FAILURE;
-            }
-            c
-        }
+    // Resolve either explicit `--case` or auto-loaded `<archive>/baseline.case.json`, then ALWAYS
+    // verify the resolved case against the immutable `validation.json` contract.
+    let (case, case_source): (CaseSpec, &str) = match load_case_opt(case_path, case_inline) {
+        Ok(Some(c)) => (c, "supplied --case"),
         Ok(None) => {
             let raw = match fs::read_to_string(archive_dir.join("baseline.case.json")) {
                 Ok(s) => s,
@@ -770,7 +769,7 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
                 }
             };
             match load_case(&raw) {
-                Ok(c) => c,
+                Ok(c) => (c, "archive baseline.case.json"),
                 Err(e) => {
                     println!("{}", err_json("case", &e));
                     return ExitCode::FAILURE;
@@ -782,6 +781,18 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if case_contract_hash(&case, mode_label) != contract.case_hash {
+        println!(
+            "{}",
+            err_json(
+                "case",
+                &format!(
+                    "{case_source} does not match immutable archive validation contract; restore baseline.case.json or init a new archive"
+                )
+            )
+        );
+        return ExitCode::FAILURE;
+    }
 
     let baseline_ref: Vec<u8> = match fs::read(archive_dir.join("baseline_out.bin")) {
         Ok(b) => b,
@@ -793,6 +804,16 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if format!("{:016x}", fnv1a64(&baseline_ref)) != contract.baseline_out_hash {
+        println!(
+            "{}",
+            err_json(
+                "archive",
+                "archive baseline_out.bin does not match immutable archive validation contract"
+            )
+        );
+        return ExitCode::FAILURE;
+    }
     let case = Some(case);
     let baseline_ref = Some(baseline_ref);
 

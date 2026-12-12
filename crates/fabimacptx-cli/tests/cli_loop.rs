@@ -832,6 +832,42 @@ fn second_review_regressions_address_scaling_archive_contract_mem_barriers_and_f
     );
     assert!(!ok, "changed case must be rejected: {ing_changed}");
     assert!(ing_changed.contains("\"stage\":\"case\""), "{ing_changed}");
+
+    // Gap 4 (third-pass): tampering with auto-loaded baseline.case.json MUST be rejected.
+    let orig_case_bytes = std::fs::read(arch_dir.join("baseline.case.json")).expect("read case");
+    std::fs::write(arch_dir.join("baseline.case.json"), changed_case).expect("tamper case");
+    let (ok, ing_tamper_case, _) = run_cli(
+        &["archive", "ingest", arch_str, "-", "--g13"],
+        Some(&copy_ndjson),
+    );
+    assert!(
+        !ok,
+        "tampered auto-loaded case must be rejected: {ing_tamper_case}"
+    );
+    assert!(
+        ing_tamper_case.contains("\"stage\":\"case\""),
+        "{ing_tamper_case}"
+    );
+    std::fs::write(arch_dir.join("baseline.case.json"), orig_case_bytes).expect("restore case");
+
+    // Gap 5 (third-pass): tampering with baseline_out.bin MUST be rejected.
+    let mut out_bytes = std::fs::read(arch_dir.join("baseline_out.bin")).expect("read out");
+    if let Some(first) = out_bytes.first_mut() {
+        *first ^= 0xff;
+    }
+    std::fs::write(arch_dir.join("baseline_out.bin"), &out_bytes).expect("tamper out");
+    let (ok, ing_tamper_out, _) = run_cli(
+        &["archive", "ingest", arch_str, "-", "--g13"],
+        Some(&copy_ndjson),
+    );
+    assert!(
+        !ok,
+        "tampered baseline_out.bin must be rejected: {ing_tamper_out}"
+    );
+    assert!(
+        ing_tamper_out.contains("\"stage\":\"archive\""),
+        "{ing_tamper_out}"
+    );
     let _ = std::fs::remove_dir_all(&arch_dir);
 
     // P0.6: System-scope release/acquire, volatile loads, and `barrier arrive` MUST be rejected.

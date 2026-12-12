@@ -834,7 +834,17 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
         let mut live_failed: usize = 0;
         for (slot, res) in report.results.iter().enumerate() {
             if Some(slot) == extra_base_slot {
-                if res.guards_ok {
+                let b_cpu_ref = baseline_for_live
+                    .as_ref()
+                    .and_then(|(_, _, _, _, _, cpu)| cpu.as_deref());
+                let chk = match verify_output_against_case(&case, &res.output_global, b_cpu_ref) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        println!("{}", err_json("live_check", &e));
+                        return ExitCode::FAILURE;
+                    }
+                };
+                if res.guards_ok && chk.ok {
                     base_p50_ns = Some(res.gpu_p50_ns);
                 }
                 continue;
@@ -878,8 +888,10 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
         }
 
         // Explicitly exclude all rejected live candidates from ranking, speedup, and export.
+        // If every live-tested elite failed verification, fail immediately rather than letting
+        // untested elites mask the failure.
         elites.retain(|e| e.status != ValidationStatus::Rejected);
-        if elites.is_empty() {
+        if live_passed == 0 || elites.is_empty() {
             println!(
                 "{}",
                 err_json("live_verify", "all live-tested elites failed verification")
