@@ -10,7 +10,7 @@ pub mod regalloc;
 pub mod schedule;
 pub mod unroll;
 
-pub use peephole::{PeepholeStats, run_peepholes};
+pub use peephole::{FpPolicy, PeepholeStats, run_peepholes, run_peepholes_with_policy};
 pub use regalloc::{
     RegAllocError, RegAllocStats, ScoreboardPolicy, allocate_and_emit,
     allocate_and_emit_with_options, color_vregs, color_vregs_with_options,
@@ -28,6 +28,7 @@ use crate::{AgxBinary, CodegenError};
 pub struct OptTune {
     pub unroll_factor: usize,
     pub peephole: bool,
+    pub fp_policy: FpPolicy,
     pub schedule: SchedulePolicy,
     pub scoreboard: ScoreboardPolicy,
     pub coalesce_moves: bool,
@@ -38,6 +39,7 @@ impl Default for OptTune {
         Self {
             unroll_factor: 4,
             peephole: true,
+            fp_policy: FpPolicy::Contract,
             schedule: SchedulePolicy::CriticalPath,
             scoreboard: ScoreboardPolicy::RoundRobin,
             coalesce_moves: true,
@@ -95,7 +97,7 @@ pub fn compile_vprogram(
                 report.unroll = unroll_loops(&mut work, tune.unroll_factor);
             }
             if tune.peephole {
-                report.peephole = run_peepholes(&mut work);
+                report.peephole = run_peepholes_with_policy(&mut work, tune.fp_policy);
             }
             report.schedule = schedule_program_with_policy(&mut work, tune.schedule);
             allocate_and_emit_with_options(&work, tune.coalesce_moves, tune.scoreboard)

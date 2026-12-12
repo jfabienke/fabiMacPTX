@@ -22,7 +22,7 @@ use crate::json::{self, Val, escape};
 use crate::mutate::Rng;
 use crate::{
     CompileMetrics, case_tg_threads, compile_for_g13, err_json, load_case_opt, parse_module_auto,
-    read_input, run_cpu_case, select_kernel, verify_output_against_case,
+    read_input, run_agx_sim_differential, run_cpu_case, select_kernel, verify_output_against_case,
 };
 
 const MAX_INSIGHTS: usize = 16;
@@ -390,6 +390,7 @@ fn cmd_archive_init(args: &[String]) -> ExitCode {
     } else {
         FloatMode::Ptx
     };
+    let mut seed_baseline_global: Option<Vec<u8>> = None;
     if let Some(ref c) = case {
         let (global, _) = match run_cpu_case(&module, kernel, c, mode) {
             Ok(v) => v,
@@ -417,6 +418,7 @@ fn cmd_archive_init(args: &[String]) -> ExitCode {
                 }
             }
         }
+        seed_baseline_global = Some(global);
     }
 
     let metrics = match compile_for_g13(kernel, opt_level, case_tg_threads(case.as_ref())) {
@@ -430,6 +432,15 @@ fn cmd_archive_init(args: &[String]) -> ExitCode {
     let archive_dir = Path::new(dir_str);
     if let Err(e) = fs::create_dir_all(archive_dir.join("elites")) {
         println!("{}", err_json("write", &format!("create archive dir: {e}")));
+        return ExitCode::FAILURE;
+    }
+    if let Some(ref base_out) = seed_baseline_global
+        && let Err(e) = fs::write(archive_dir.join("baseline_out.bin"), base_out)
+    {
+        println!(
+            "{}",
+            err_json("write", &format!("write baseline_out.bin: {e}"))
+        );
         return ExitCode::FAILURE;
     }
 
@@ -483,6 +494,7 @@ fn eval_ingest_cand(
     cand: &CandidateInput,
     kernel_name: Option<&str>,
     case: Option<&CaseSpec>,
+    baseline_ref: Option<&[u8]>,
     mode: FloatMode,
     opt_level: OptLevel,
     need_live: bool,
@@ -496,24 +508,33 @@ fn eval_ingest_cand(
     let mut cpu_global = None;
     if let Some(c) = case {
         let (global, _) = run_cpu_case(&module, kernel, c, mode).map_err(|e| ("interp", e))?;
-        if c.check.is_some() {
-            let rep = verify_output_against_case(c, &global, None).map_err(|e| ("check", e))?;
-            if !rep.ok {
-                return Err((
-                    "interp",
-                    format!(
-                        "mismatch (max_ulp={}, count={})",
-                        rep.max_ulp, rep.mismatches
-                    ),
-                ));
-            }
+        let rep = verify_output_against_case(c, &global, baseline_ref).map_err(|e| ("check", e))?;
+        if !rep.ok {
+            return Err((
+                "interp",
+                format!(
+                    "mismatch (max_ulp={}, count={})",
+                    rep.max_ulp, rep.mismatches
+                ),
+            ));
         }
-        if need_live {
-            cpu_global = Some(global);
-        }
+        cpu_global = Some(global);
     }
     let metrics =
         compile_for_g13(kernel, opt_level, case_tg_threads(case)).map_err(|e| ("codegen", e))?;
+    if let (Some(c), Some(ref_global)) = (case, cpu_global.as_deref()) {
+        let sim_rep = run_agx_sim_differential(kernel, &metrics, c, ref_global)
+            .map_err(|e| ("sim_diff", e))?;
+        if !sim_rep.ok {
+            return Err((
+                "sim_diff",
+                format!(
+                    "tier1 sim diverged from KIR interp (sim_ulp={}, count={})",
+                    sim_rep.max_ulp, sim_rep.mismatches
+                ),
+            ));
+        }
+    }
     let uniform_template = if need_live && let Some(c) = case {
         Some(
             pack_uniform_template_for_live(
@@ -628,6 +649,37 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    // Load persisted seed baseline output for mandatory equivalence checking whenever `--case`
+    // omits an explicit `check` block.
+    let baseline_path = archive_dir.join("baseline_out.bin");
+    let baseline_ref: Option<Vec<u8>> = if baseline_path.exists() {
+        match fs::read(&baseline_path) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                println!(
+                    "{}",
+                    err_json("archive", &format!("read baseline_out.bin: {e}"))
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(ref c) = case
+        && c.check.is_none()
+        && baseline_ref.is_none()
+    {
+        println!(
+            "{}",
+            err_json(
+                "case",
+                "archive ingest requires either case.check or baseline_out.bin from `archive init --case`"
+            )
+        );
+        return ExitCode::FAILURE;
+    }
+
     let elites_snapshot = state.elites.clone();
     let candidates = match load_candidates_with_resolver(source_arg, |parent_ref| {
         // Resolve `parent` by archive hash or id first, then fall back to a filesystem path.
@@ -671,12 +723,23 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
     let mut outcomes = Vec::with_capacity(total);
     thread::scope(|s| {
         let mut handles = Vec::with_capacity(n_threads);
+        let base_ref = baseline_ref.as_deref();
         for chunk in candidates.chunks(chunk_sz) {
             let case_ref = case.as_ref();
             handles.push(s.spawn(move || {
                 chunk
                     .iter()
-                    .map(|c| eval_ingest_cand(c, kernel_name, case_ref, mode, opt_level, live_run))
+                    .map(|c| {
+                        eval_ingest_cand(
+                            c,
+                            kernel_name,
+                            case_ref,
+                            base_ref,
+                            mode,
+                            opt_level,
+                            live_run,
+                        )
+                    })
                     .collect::<Vec<_>>()
             }));
         }
@@ -711,7 +774,10 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
     }
 
     // Optional live Apple Silicon timing on newly accepted novel candidates.
+    // Explicitly distinguish untested (`None`), passed (`Some(true)`), and failed (`Some(false)`);
+    // candidates that fail live validation are NEVER inserted into the archive.
     let mut live_p50: Vec<Option<u64>> = vec![None; novel_valid.len()];
+    let mut live_status: Vec<Option<bool>> = vec![None; novel_valid.len()];
     let mut live_meta = String::new();
     if live_run
         && !novel_valid.is_empty()
@@ -739,6 +805,7 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
             }
         };
         let mut live_pass = 0usize;
+        let mut live_fail = 0usize;
         for (slot, res) in report.results.iter().enumerate() {
             let chk = match verify_output_against_case(
                 c,
@@ -753,7 +820,12 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
             };
             if res.guards_ok && chk.ok {
                 live_p50[slot] = Some(res.gpu_p50_ns);
+                live_status[slot] = Some(true);
                 live_pass += 1;
+            } else {
+                live_status[slot] = Some(false);
+                live_fail += 1;
+                *fail_hist.entry("live_verify").or_insert(0) += 1;
             }
         }
         let rc_delta = report
@@ -761,7 +833,7 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
             .saturating_sub(report.pre_recovery_count);
         let _ = write!(
             live_meta,
-            ",\"live\":{{\"dev\":{},\"tested\":{},\"passed\":{live_pass},\"rc_delta\":{rc_delta}}}",
+            ",\"live\":{{\"dev\":{},\"tested\":{},\"passed\":{live_pass},\"failed\":{live_fail},\"rc_delta\":{rc_delta}}}",
             escape(&report.device_name),
             report.results.len()
         );
@@ -769,6 +841,9 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
 
     let mut accepted = 0usize;
     for (idx, ev) in novel_valid.into_iter().enumerate() {
+        if live_status[idx] == Some(false) {
+            continue;
+        }
         let entry = entry_from_eval(ev.id, ev.thought, target_island, &ev.metrics, live_p50[idx]);
         let kir_path = archive_dir
             .join("elites")

@@ -22,7 +22,8 @@ use crate::case::{CaseSpec, pack_uniform_template_for_live};
 use crate::json::{self, escape};
 use crate::{
     CompileMetrics, case_tg_threads, compile_for_g13, err_json, format_mix_json, load_case_opt,
-    parse_module_auto, read_input, run_cpu_case, select_kernel, verify_output_against_case,
+    parse_module_auto, read_input, run_agx_sim_differential, run_cpu_case, select_kernel,
+    verify_output_against_case,
 };
 
 pub(crate) struct CandidateInput {
@@ -315,9 +316,7 @@ fn eval_one_candidate(
                 }
             }
         }
-        if need_live_prep {
-            cpu_global = Some(global);
-        }
+        cpu_global = Some(global);
     }
 
     let metrics = match compile_for_g13(kernel, opt_level, case_tg_threads(case)) {
@@ -330,6 +329,29 @@ fn eval_one_candidate(
             };
         }
     };
+
+    if let (Some(c), Some(ref_global)) = (case, cpu_global.as_deref()) {
+        match run_agx_sim_differential(kernel, &metrics, c, ref_global) {
+            Ok(rep) if rep.ok => {}
+            Ok(rep) => {
+                return EvalOutcome::Fail {
+                    id: cand.id.clone(),
+                    stage: "sim_diff",
+                    err: format!(
+                        "tier1 sim diverged from KIR interp (sim_ulp={}, count={})",
+                        rep.max_ulp, rep.mismatches
+                    ),
+                };
+            }
+            Err(msg) => {
+                return EvalOutcome::Fail {
+                    id: cand.id.clone(),
+                    stage: "sim_diff",
+                    err: msg,
+                };
+            }
+        }
+    }
 
     let uniform_template = if need_live_prep && let Some(c) = case {
         match pack_uniform_template_for_live(

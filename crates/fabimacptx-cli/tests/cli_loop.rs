@@ -559,3 +559,183 @@ fn batch_patch_diffs_and_archive_island_loop_work_end_to_end() {
 
     let _ = std::fs::remove_dir_all(&arch_dir);
 }
+
+#[test]
+fn p0_and_p1_regressions_reject_unsound_lowering_and_enforce_equivalence() {
+    let ex = examples_dir();
+    let vec_add_src = std::fs::read_to_string(ex.join("vec_add.kir")).expect("read vec_add.kir");
+    let saxpy_src = std::fs::read_to_string(ex.join("saxpy.kir")).expect("read saxpy.kir");
+    let saxpy_case = ex.join("saxpy.case.json");
+
+    // P0.1a: Saturation attribute on f32 alu must be rejected rather than silently discarded.
+    let sat_vec_add = vec_add_src.replace(
+        "alu add false false rne false false",
+        "alu add false false rne false true",
+    );
+    let (ok, sat_out, _) = run_cli(&["eval", "-"], Some(&sat_vec_add));
+    assert!(!ok, "saturating f32 add must be rejected: {sat_out}");
+    assert!(sat_out.contains("\"stage\":\"codegen\""), "{sat_out}");
+    assert!(sat_out.contains("sat=true"), "{sat_out}");
+
+    // P0.1b: `cmp lt` (`n < i`) must be rejected instead of miscompiling as `i >= n`.
+    let lt_saxpy = saxpy_src.replace(
+        "%16:pred = cmp ge true false %15 %2",
+        "%16:pred = cmp lt true false %2 %15",
+    );
+    let (ok, lt_out, _) = run_cli(&["eval", "-"], Some(&lt_saxpy));
+    assert!(!ok, "cmp lt must be rejected: {lt_out}");
+    assert!(lt_out.contains("\"stage\":\"codegen\""), "{lt_out}");
+    assert!(lt_out.contains("Lt"), "{lt_out}");
+
+    // P0.2: Non-early-exit forward conditional branch must be rejected rather than patched to Stop.
+    let non_exit_branch = r#"kir 1
+kernel bad_cf 0 0 12
+param n i32 0 4
+param out_ptr i64 4 8
+block ^0
+  %0:i64 = const 0x0
+  %1:ptr.param = address %0
+  %2:i32 = load gpu relaxed %1
+  %3:i64 = const 0x4
+  %4:ptr.param = address %3
+  %5:i64 = load gpu relaxed %4
+  %6:i32 = special tid.x
+  %7:pred = cmp ge true false %6 %2
+  cond %7 ^2 | ^1
+block ^1
+  %8:i64 = cvt true true false rne false false %6
+  %9:i64 = const 0x4
+  %10:i64 = alu mul true true rne false false %8 %9
+  %11:i64 = alu add true true rne false false %5 %10
+  %12:ptr.global = address %11
+  %13:i32 = const 0x1
+  = store gpu relaxed %12 %13
+  br ^2
+block ^2
+  %14:i64 = cvt true true false rne false false %6
+  %15:i64 = const 0x4
+  %16:i64 = alu mul true true rne false false %14 %15
+  %17:i64 = alu add true true rne false false %5 %16
+  %18:ptr.global = address %17
+  %19:i32 = const 0x2
+  = store gpu relaxed %18 %19
+  ret
+end
+"#;
+    let (ok, cf_out, _) = run_cli(&["eval", "-"], Some(non_exit_branch));
+    assert!(!ok, "non-early-exit branch must be rejected: {cf_out}");
+    assert!(cf_out.contains("\"stage\":\"codegen\""), "{cf_out}");
+    assert!(cf_out.contains("early-exit"), "{cf_out}");
+
+    // P0.3: Archive without `check` must still enforce baseline-seed equivalence and reject a
+    // degenerate kernel that drops computation (copy input A instead of A + B).
+    let no_check_case = r#"{"grid":[1,1,1],"block":[8,1,1],"bufs":{"a":{"f32_lin":[1.0,1.0,8]},"b":{"f32_fill":[10.0,8]},"c":{"zeros":32}},"params":[{"buf":"a"},{"buf":"b"},{"buf":"c"}]}"#;
+    let arch_dir = std::env::temp_dir().join("fabimacptx_p03_equiv_test");
+    let _ = std::fs::remove_dir_all(&arch_dir);
+    let arch_str = arch_dir.to_str().expect("arch_dir");
+
+    let (ok, init_out, _) = run_cli(
+        &[
+            "archive",
+            "init",
+            arch_str,
+            "--seed",
+            ex.join("vec_add.kir").to_str().expect("path"),
+            "--case-json",
+            no_check_case,
+            "--g13",
+        ],
+        None,
+    );
+    assert!(ok, "archive init failed: {init_out}");
+    assert!(arch_dir.join("baseline_out.bin").is_file());
+
+    // Degenerate kernel: stores A into C instead of A + B (fewer cycles, wrong output!).
+    let copy_a_src = vec_add_src
+        .replace(
+            "  %22:f32 = alu add false false rne false false %18 %21\n",
+            "",
+        )
+        .replace("= store gpu relaxed %24 %22", "= store gpu relaxed %24 %18");
+    assert_ne!(copy_a_src, vec_add_src);
+    let esc = |s: &str| {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for ch in s.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    };
+    let (ok, ing_out, _) = run_cli(
+        &[
+            "archive",
+            "ingest",
+            arch_str,
+            "-",
+            "--case-json",
+            no_check_case,
+            "--g13",
+        ],
+        Some(&format!(
+            "{{\"id\":\"cheat_copy_a\",\"src\":{}}}\n",
+            esc(&copy_a_src)
+        )),
+    );
+    assert!(ok, "archive ingest errored unexpectedly: {ing_out}");
+    assert!(
+        ing_out.contains("\"accepted\":0"),
+        "wrong kernel must NOT be accepted: {ing_out}"
+    );
+    assert!(ing_out.contains("\"interp\":1"), "{ing_out}");
+    let _ = std::fs::remove_dir_all(&arch_dir);
+
+    // P1.2 + P1.3: Offline Tier-1 differential simulation (`sim_ok:true, sim_ulp:0`) AND explicit
+    // FpPolicy (`--fp strict` disables FMA contraction vs `--fp contract` fuses it).
+    let unfused_saxpy = saxpy_src
+        .replace(
+            "%26:f32 = alu fma false false rne false false %5 %22 %25",
+            "%26:f32 = alu mul false false rne false false %5 %22\n  %27:f32 = alu add false false rne false false %26 %25",
+        )
+        .replace(
+            "= store gpu relaxed %24 %26",
+            "= store gpu relaxed %24 %27",
+        );
+    let (ok, strict_out, _) = run_cli(
+        &[
+            "eval",
+            "-",
+            "--case",
+            saxpy_case.to_str().expect("path"),
+            "--g13",
+            "--fp",
+            "strict",
+        ],
+        Some(&unfused_saxpy),
+    );
+    assert!(ok, "strict eval failed: {strict_out}");
+    assert!(strict_out.contains("\"sim_ok\":true"), "{strict_out}");
+    assert!(strict_out.contains("\"sim_ulp\":0"), "{strict_out}");
+    assert!(strict_out.contains("\"fma_fused\":0"), "{strict_out}");
+
+    let (ok, contract_out, _) = run_cli(
+        &[
+            "eval",
+            "-",
+            "--case",
+            saxpy_case.to_str().expect("path"),
+            "--g13",
+            "--fp",
+            "contract",
+        ],
+        Some(&unfused_saxpy),
+    );
+    assert!(ok, "contract eval failed: {contract_out}");
+    assert!(contract_out.contains("\"sim_ok\":true"), "{contract_out}");
+    assert!(contract_out.contains("\"fma_fused\":1"), "{contract_out}");
+}

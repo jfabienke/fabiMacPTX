@@ -1630,6 +1630,15 @@ pub fn encode_silicon_g13(insts: &[AgxInst]) -> Result<(Vec<u8>, u8), CodecError
         .any(|i| matches!(i, AgxInst::ICmpGeBranch { .. }));
     let rshift: u8 = u8::from(has_cf);
 
+    // Precompute Tier-1 byte PCs so we can verify every `ICmpGeBranch` truly targets a `Stop`
+    // epilogue rather than silently rewriting a mid-block forward branch into an early exit.
+    let mut tier1_pcs: Vec<usize> = Vec::with_capacity(insts.len());
+    let mut tpc = 0usize;
+    for inst in insts {
+        tier1_pcs.push(tpc);
+        tpc += inst.byte_len();
+    }
+
     let mut max_hw_reg: u8 = 0;
     let map_r = |r: Reg, offset: usize, max_reg: &mut u8| -> Result<u64, CodecError> {
         let hw = r
@@ -1891,6 +1900,17 @@ pub fn encode_silicon_g13(insts: &[AgxInst]) -> Result<(Vec<u8>, u8), CodecError
                     return Err(CodecError::InvalidField {
                         offset: idx,
                         detail: "silicon encoder supports forward early-exit ICmpGeBranch only",
+                    });
+                }
+                let target_pc = (tier1_pcs[idx] as i64) + i64::from(rel_bytes);
+                let lands_on_stop = usize::try_from(target_pc)
+                    .ok()
+                    .and_then(|tp| tier1_pcs.iter().position(|&p| p == tp))
+                    .is_some_and(|ti| matches!(insts.get(ti), Some(AgxInst::Stop)));
+                if !lands_on_stop {
+                    return Err(CodecError::InvalidField {
+                        offset: idx,
+                        detail: "silicon encoder requires ICmpGeBranch to target a Stop epilogue",
                     });
                 }
                 let a_half = map_r(a, idx, &mut max_hw_reg)?;

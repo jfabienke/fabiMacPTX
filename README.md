@@ -6,7 +6,7 @@
 
 **Compile NVIDIA PTX directly to native Apple Silicon (G13) machine code and execute it on macOS with zero `Metal.framework`.**
 
-`fabiMacPTX` is a clean-room, zero-dependency Rust stack (`MIT OR Apache-2.0`) that lowers NVIDIA PTX into a typed SSA kernel IR (`kir`), optimizes and encodes native Apple G13 GPU machine code (`agx-codegen`), validates every memory address and hazard statically, and dispatches compute streams directly through macOS `IOKit` (`agx-iogpu`) — without linking `Metal.framework` or invoking Apple's XPC shader compiler.
+`fabiMacPTX` is a clean-room, zero-dependency Rust stack (`MIT OR Apache-2.0`) that lowers NVIDIA PTX into a typed SSA kernel IR (`kir`), optimizes and encodes native Apple G13 GPU machine code (`agx-codegen`) with Tier-1 hazard verification and offline differential simulation, checks resource ownership, descriptors, CDM stream structure, and shader termination before submission (`agx-iogpu`), and dispatches compute streams directly through macOS `IOKit` — without linking `Metal.framework` or invoking Apple's XPC shader compiler.
 
 ---
 
@@ -132,14 +132,14 @@ Available probe stages: `s1` (read-only capabilities), `s2` (queue/ring/shmem li
 ## Current Scope & Roadmap
 
 **Working live on Apple M1 Pro (`G13`):**
-- End-to-end `PTX → KIR → -O2 → G13 ISA` straight-line and forward-predicated compute kernels (`if_icmp` / `jmp_exec_none` / `pop_exec`)
-- Threadgroup shared memory (`threadgroup_store` / `threadgroup_load` / `threadgroup_barrier`) across SIMD-groups
+- End-to-end `PTX → KIR → -O2 → G13 ISA` straight-line and early-exit predicated 32-bit compute kernels (`if_icmp` / `jmp_exec_none` / `pop_exec`), with explicit capability validation and offline Tier-1 differential simulation against the KIR CPU interpreter
+- Hand-assembled threadgroup shared memory (`threadgroup_store` / `threadgroup_load` / `threadgroup_barrier`) across SIMD-groups (`256 B` reverse, `1024/1024` bit-exact)
 - Multi-buffer compute dispatches, `invalidateICache` (`sel 0x110`), 4-slot `seg_shmem` ring, and `IOSharedDataQueue` ring wraparound
 
 **Planned next:**
-- Counted loops (`while_icmp` / backward branches) & 2D/3D grids (`ctaid.y`, `tid.y`) for PTX-compiled tiled SGEMM
+- Generic `ptr.shared` KIR lowering, SSA destruction / structured control flow, and counted loops (`while_icmp` / backward branches) & 2D/3D grids (`ctaid.y`, `tid.y`) for PTX-compiled tiled SGEMM
+- Independent silicon-level instruction verifier (beyond descriptor/ownership/termination checks)
 - Additional Apple Silicon generations (`G14`/`G15`/`G16`) and macOS build profiles
-- Reusable async compute runtime API for embedding in higher-level CUDA-compatible frontends
 
 ---
 

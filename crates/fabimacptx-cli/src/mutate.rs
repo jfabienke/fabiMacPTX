@@ -56,7 +56,6 @@ pub enum MutatorArm {
     Commute,
     SwapAdj,
     CseConst,
-    ToggleFtz,
     MarkUnif,
     BlockX,
 }
@@ -75,7 +74,6 @@ impl MutatorArm {
             Self::Commute => "commute",
             Self::SwapAdj => "swap",
             Self::CseConst => "cse_const",
-            Self::ToggleFtz => "ftz",
             Self::MarkUnif => "unif",
             Self::BlockX => "blk",
         }
@@ -105,7 +103,6 @@ impl Ucb1Bandit {
             MutatorArm::Commute,
             MutatorArm::SwapAdj,
             MutatorArm::CseConst,
-            MutatorArm::ToggleFtz,
             MutatorArm::MarkUnif,
         ];
         if tune_block {
@@ -250,6 +247,11 @@ pub fn crossover_genomes(a: &Genome, b: &Genome, rng: &mut Rng) -> Genome {
         } else {
             b.tune.peephole
         },
+        fp_policy: if rng.gen_bool() {
+            a.tune.fp_policy
+        } else {
+            b.tune.fp_policy
+        },
         schedule: if rng.gen_bool() {
             a.tune.schedule
         } else {
@@ -321,7 +323,6 @@ pub fn mutate_genome_with_arm(
         | MutatorArm::Commute
         | MutatorArm::SwapAdj
         | MutatorArm::CseConst
-        | MutatorArm::ToggleFtz
         | MutatorArm::MarkUnif => {
             if let Some(k) = child.module.kernels.get_mut(kernel_idx) {
                 let applied = match arm {
@@ -330,7 +331,6 @@ pub fn mutate_genome_with_arm(
                     MutatorArm::Commute => kir_commute_alu(k, rng),
                     MutatorArm::SwapAdj => kir_swap_adjacent(k, rng),
                     MutatorArm::CseConst => kir_cse_constants(k, rng),
-                    MutatorArm::ToggleFtz => kir_toggle_ftz(k, rng),
                     MutatorArm::MarkUnif => kir_mark_uniformity(k, rng),
                     _ => None,
                 };
@@ -672,31 +672,6 @@ fn kir_cse_constants(kernel: &mut Kernel, _rng: &mut Rng) -> Option<&'static str
         kernel.blocks[bi].insts.remove(ii);
         replace_value_uses(kernel, dup_id, canon_id);
         return Some("cse_const");
-    }
-    None
-}
-
-fn kir_toggle_ftz(kernel: &mut Kernel, rng: &mut Rng) -> Option<&'static str> {
-    let mut sites: Vec<(usize, usize)> = Vec::new();
-    for (bi, b) in kernel.blocks.iter().enumerate() {
-        for (ii, inst) in b.insts.iter().enumerate() {
-            if matches!(inst.op, Op::Alu { .. })
-                && inst
-                    .results
-                    .first()
-                    .is_some_and(|d| matches!(d.ty, Type::Scalar(kir::ir::Scalar::F32)))
-            {
-                sites.push((bi, ii));
-            }
-        }
-    }
-    if sites.is_empty() {
-        return None;
-    }
-    let (bi, ii) = sites[rng.gen_range(sites.len())];
-    if let Op::Alu { ref mut float, .. } = kernel.blocks[bi].insts[ii].op {
-        float.ftz = !float.ftz;
-        return Some("ftz");
     }
     None
 }

@@ -16,11 +16,11 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use agx_codegen::{
-    G13Occupancy, InstMix, LowerConfig, LoweredKernel, OptLevel, OptTune, SchedulePolicy,
-    ScoreboardPolicy, UscDescriptor, classify_inst_mix, estimate_binary_cycles, fnv1a64,
-    g13_occupancy, lower_kir_kernel, lower_kir_to_silicon,
+    AgxBinary, FpPolicy, G13Occupancy, InstMix, LowerConfig, LoweredKernel, OptLevel, OptTune,
+    SchedulePolicy, ScoreboardPolicy, SimMemory, classify_inst_mix, estimate_binary_cycles,
+    fnv1a64, g13_occupancy, lower_kir_to_silicon_bundle, simulate_binary,
 };
-use agx_iogpu::transport::{LiveKernelInput, run_live_kir_batch};
+use agx_iogpu::transport::{LiveKernelInput, rebase_uniform_buffer, run_live_kir_batch};
 use kir::interp::{FloatMode, run_with_float_mode, static_memory};
 use kir::ir::{Kernel, Module};
 
@@ -111,6 +111,7 @@ fn format_mismatch_field(rep: &CompareReport) -> String {
 
 #[derive(Clone)]
 pub(crate) struct CompileMetrics {
+    pub tier1_binary: AgxBinary,
     pub silicon: LoweredKernel,
     pub si_bytes: usize,
     pub gprs: u8,
@@ -145,35 +146,99 @@ pub(crate) fn compile_for_g13(
         ..LowerConfig::default()
     };
     let t0 = Instant::now();
-    let tier1 = lower_kir_kernel(kernel, cfg).map_err(|e| e.to_string())?;
-    let cyc = estimate_binary_cycles(&tier1.binary).map_err(|e| e.to_string())?;
-    let mix = classify_inst_mix(&tier1.binary).map_err(|e| e.to_string())?;
-    let silicon = lower_kir_to_silicon(kernel, cfg).map_err(|e| e.to_string())?;
+    let bundle = lower_kir_to_silicon_bundle(kernel, cfg).map_err(|e| e.to_string())?;
     let compile_us = t0.elapsed().as_micros() as u64;
 
-    let usc = UscDescriptor::decode(&silicon.binary.usc_descriptor).map_err(|e| e.to_string())?;
+    let cyc = estimate_binary_cycles(&bundle.tier1.binary).map_err(|e| e.to_string())?;
+    let mix = classify_inst_mix(&bundle.tier1.binary).map_err(|e| e.to_string())?;
+
     let shared_bytes = kernel.layout.shared as u32;
-    let occ = g13_occupancy(usc.register_count, shared_bytes, tg_threads);
-    let code_hash = fnv1a64(&silicon.binary.code);
-    let si_hex = hex_encode(&silicon.binary.code);
+    let occ = g13_occupancy(bundle.silicon.reg_groups, shared_bytes, tg_threads);
+    let code_hash = fnv1a64(&bundle.silicon.code);
+    let si_hex = hex_encode(&bundle.silicon.code);
+    let si_bytes = bundle.silicon.code.len();
+    let gprs = bundle.silicon.gpr_count;
+    let uniform_regs = bundle.tier1.uniform_regs;
+    let fma_fused = bundle.tier1.opt_report.peephole.fmas_fused;
+    let dce = bundle.tier1.opt_report.peephole.dead_insts_removed;
+    let silicon = bundle.to_live_lowered_kernel();
 
     Ok(CompileMetrics {
-        si_bytes: silicon.binary.code.len(),
-        gprs: silicon.binary.report.gpr_count,
+        tier1_binary: bundle.tier1.binary,
+        si_bytes,
+        gprs,
         occ,
-        uniform_regs: silicon.uniform_regs,
+        uniform_regs,
         shared_bytes,
         insts: cyc.instructions,
         est_cycles: cyc.total_cycles,
         stall_cycles: cyc.stall_cycles,
         mix,
-        fma_fused: tier1.opt_report.peephole.fmas_fused,
-        dce: tier1.opt_report.peephole.dead_insts_removed,
+        fma_fused,
+        dce,
         compile_us,
         code_hash,
         si_hex,
         silicon,
     })
+}
+
+/// Runs the offline Tier-1 Apple G13 simulator on `cm.tier1_binary` and compares its device memory
+/// against `cpu_ref` (the KIR CPU interpreter output) to establish offline differential equivalence
+/// between KIR semantics and compiled G13 code.
+pub(crate) fn run_agx_sim_differential(
+    kernel: &Kernel,
+    cm: &CompileMetrics,
+    case: &CaseSpec,
+    cpu_ref: &[u8],
+) -> Result<CompareReport, String> {
+    const SIM_BASE_VA: u64 = 0x15_0000_0000;
+    let (tmpl, rebase) = pack_uniform_template_for_live(
+        kernel,
+        cm.silicon.uniform_regs,
+        cm.silicon.ntid_uniform_base,
+        case,
+    )?;
+    let rebased = rebase_uniform_buffer(&tmpl, &rebase, SIM_BASE_VA).map_err(|e| e.to_string())?;
+    let mut uniforms = Vec::with_capacity(rebased.len() / 4);
+    for chunk in rebased.as_chunks::<4>().0 {
+        uniforms.push(u32::from_le_bytes(*chunk));
+    }
+    let mut sim_mem = SimMemory {
+        base_va: SIM_BASE_VA,
+        device: case.global_init.clone(),
+        uniforms,
+        shared_bytes: cm.shared_bytes as usize,
+    };
+    let _ = simulate_binary(
+        &cm.tier1_binary,
+        case.launch.grid,
+        case.launch.block,
+        &mut sim_mem,
+        10_000,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let allowed_ulp = if let Some(ref chk) = case.check {
+        chk.max_ulp
+    } else if cm.fma_fused > 0 {
+        1
+    } else {
+        0
+    };
+    if let Some((ref name, ref fmt)) = case.compare_buf
+        && let Some(&(off, len)) = case.buffers.get(name)
+    {
+        let exp = cpu_ref
+            .get(off as usize..off as usize + len)
+            .ok_or_else(|| "sim compare buffer out of bounds".to_owned())?;
+        let got = sim_mem
+            .device
+            .get(off as usize..off as usize + len)
+            .ok_or_else(|| "sim device buffer out of bounds".to_owned())?;
+        return compare_bytes(exp, got, fmt, allowed_ulp);
+    }
+    compare_bytes(cpu_ref, &sim_mem.device, &CheckFormat::U32, allowed_ulp)
 }
 
 pub(crate) fn case_tg_threads(case: Option<&CaseSpec>) -> u32 {
@@ -423,6 +488,23 @@ fn cmd_eval(args: &[String]) -> ExitCode {
                 opt_level = OptLevel::Custom(t);
                 opt_label = "custom";
             }
+            "--fp" => {
+                i += 1;
+                let fp = match args.get(i).map(String::as_str) {
+                    Some("strict") => FpPolicy::Strict,
+                    Some("contract") => FpPolicy::Contract,
+                    Some("fast") => FpPolicy::Fast,
+                    _ => {
+                        println!("{}", err_json("args", "--fp expects strict|contract|fast"));
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let mut t = custom_tune.unwrap_or_default();
+                t.fp_policy = fp;
+                custom_tune = Some(t);
+                opt_level = OptLevel::Custom(t);
+                opt_label = "custom";
+            }
             "--interp-only" => interp_only = true,
             "--hex" => show_hex = true,
             "--live" => live_run = true,
@@ -551,6 +633,34 @@ fn cmd_eval(args: &[String]) -> ExitCode {
         }
     };
 
+    // Offline differential equivalence: execute compiled Tier-1 G13 binary on the offline
+    // simulator and verify its output matches the KIR CPU interpreter before claiming success.
+    let mut sim_field = String::new();
+    if let (Some(c), Some(ref_global)) = (case.as_ref(), cpu_global.as_deref()) {
+        let sim_rep = match run_agx_sim_differential(kernel, &cm, c, ref_global) {
+            Ok(r) => r,
+            Err(e) => {
+                println!("{}", err_json("sim_diff", &e));
+                return ExitCode::FAILURE;
+            }
+        };
+        if !sim_rep.ok {
+            println!(
+                "{{\"ok\":false,\"stage\":\"sim_diff\",\"kernel\":{},\"sim_ulp\":{},\"mismatches\":{}{}}}",
+                escape(&kernel.name),
+                sim_rep.max_ulp,
+                sim_rep.mismatches,
+                format_mismatch_field(&sim_rep)
+            );
+            return ExitCode::FAILURE;
+        }
+        let _ = write!(
+            sim_field,
+            ",\"sim_ok\":true,\"sim_ulp\":{}",
+            sim_rep.max_ulp
+        );
+    }
+
     let mut live_field = String::new();
     let mut overall_ok = true;
     if live_run {
@@ -635,7 +745,7 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     };
 
     println!(
-        "{{\"ok\":{overall_ok},\"kernel\":{},\"opt\":\"{opt_label}\"{interp_fields},\"hash\":\"{:016x}\",\"si_b\":{},\"gprs\":{},\"reg_grp\":{},\"occ_pct\":{},\"simds\":{},\"occ_lim\":{},\"u_regs\":{},\"sh_b\":{},\"insts\":{},\"est_cyc\":{},\"stall_cyc\":{},\"mix\":{},\"fma_fused\":{},\"dce\":{},\"cmp_us\":{}{live_field}{hex_field}}}",
+        "{{\"ok\":{overall_ok},\"kernel\":{},\"opt\":\"{opt_label}\"{interp_fields}{sim_field},\"hash\":\"{:016x}\",\"si_b\":{},\"gprs\":{},\"reg_grp\":{},\"occ_pct\":{},\"simds\":{},\"occ_lim\":{},\"u_regs\":{},\"sh_b\":{},\"insts\":{},\"est_cyc\":{},\"stall_cyc\":{},\"mix\":{},\"fma_fused\":{},\"dce\":{},\"cmp_us\":{}{live_field}{hex_field}}}",
         escape(&kernel.name),
         cm.code_hash,
         cm.si_bytes,

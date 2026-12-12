@@ -790,7 +790,7 @@ fn prepare_live_kernel_slot_and_rebase_uniform_work_offline() {
             mov.u32 %r2, %ntid.x;
             mov.u32 %r3, %tid.x;
             mad.lo.u32 %r1, %r1, %r2, %r3;
-            setp.ge.u32 %p0, %r1, %r0;
+            setp.ge.s32 %p0, %r1, %r0;
             @%p0 bra DONE;
             ld.param.u64 %rd0, [p_a];
             ld.param.u64 %rd1, [p_b];

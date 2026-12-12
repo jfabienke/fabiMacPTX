@@ -9,7 +9,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use kir::ir::{Alu, Cmp, Kernel, Op, Scalar, Space, Special, Type as KirType, ValueId};
+use kir::ir::{
+    Alu, Cmp, Float, Kernel, Op, Rounding, Scalar, Space, Special, Terminator, Type as KirType,
+    ValueId,
+};
 
 use crate::isa::{MemFormat, SysReg, UniformReg};
 use crate::mir::{VBase, VBlock, VInst, VProgram, VReg, VSrc, VTerm};
@@ -96,6 +99,260 @@ enum TrackedVal {
         index: VReg,
         shift: u8,
     },
+}
+
+/// Explicit G13 Tier-1 capability and CFG-shape validator run before MIR construction.
+///
+/// Rejects every unsupported operation, type width, floating-point attribute (`sat`, `ftz`,
+/// non-`rne` rounding), comparison signedness/kind, SSA block argument join, or non-early-exit
+/// branch shape instead of silently discarding semantics.
+///
+/// # Errors
+/// Returns [`LowerError::UnsupportedOp`] if any instruction or control-flow edge falls outside
+/// the exact semantics preserved by the Apple G13 lowerer and silicon encoder.
+pub fn validate_g13_capabilities(kernel: &Kernel) -> Result<(), LowerError> {
+    let is_pure_exit = |target: usize| -> bool {
+        kernel
+            .blocks
+            .get(target)
+            .is_some_and(|b| b.insts.is_empty() && matches!(b.term, Terminator::Return))
+    };
+
+    let mut pred_count = vec![0usize; kernel.blocks.len()];
+    for block in &kernel.blocks {
+        match &block.term {
+            Terminator::Branch(e) => {
+                if let Some(c) = pred_count.get_mut(e.target.0) {
+                    *c += 1;
+                }
+            }
+            Terminator::Cond { yes, no, .. } => {
+                if let Some(c) = pred_count.get_mut(yes.target.0) {
+                    *c += 1;
+                }
+                if let Some(c) = pred_count.get_mut(no.target.0) {
+                    *c += 1;
+                }
+            }
+            Terminator::Return | Terminator::Unreachable => {}
+        }
+    }
+
+    let mut val_types: BTreeMap<ValueId, KirType> = BTreeMap::new();
+    for (bi, block) in kernel.blocks.iter().enumerate() {
+        // Single-predecessor block arguments (emitted by PTX lowering on fallthrough blocks) are
+        // unambiguous 1-to-1 aliases; pure `Return` exit blocks never read arguments. Any
+        // multi-predecessor non-exit block with SSA arguments is a true phi join and must be
+        // rejected until SSA destruction is implemented.
+        if !block.args.is_empty() && pred_count[bi] > 1 && !is_pure_exit(bi) {
+            return Err(LowerError::UnsupportedOp(
+                "multi-predecessor SSA block arguments / phi joins are not yet supported by G13 lowerer"
+                    .into(),
+            ));
+        }
+        for def in &block.args {
+            val_types.insert(def.id, def.ty);
+        }
+        for inst in &block.insts {
+            for def in &inst.results {
+                val_types.insert(def.id, def.ty);
+            }
+        }
+    }
+
+    for (bi, block) in kernel.blocks.iter().enumerate() {
+        match &block.term {
+            Terminator::Return => {}
+            Terminator::Unreachable => {
+                return Err(LowerError::UnsupportedOp(
+                    "unreachable terminator is not supported by G13 lowerer".into(),
+                ));
+            }
+            Terminator::Branch(edge) => {
+                if !edge.args.is_empty()
+                    && pred_count.get(edge.target.0).copied().unwrap_or(0) > 1
+                    && !is_pure_exit(edge.target.0)
+                {
+                    return Err(LowerError::UnsupportedOp(
+                        "multi-predecessor branch edge arguments are not supported by G13 lowerer"
+                            .into(),
+                    ));
+                }
+                if edge.target.0 != bi + 1 && !is_pure_exit(edge.target.0) {
+                    return Err(LowerError::UnsupportedOp(format!(
+                        "non-fallthrough branch from ^{bi} to ^{} is not supported by G13 lowerer",
+                        edge.target.0
+                    )));
+                }
+            }
+            Terminator::Cond { yes, no, .. } => {
+                if (!yes.args.is_empty()
+                    && pred_count.get(yes.target.0).copied().unwrap_or(0) > 1
+                    && !is_pure_exit(yes.target.0))
+                    || (!no.args.is_empty()
+                        && pred_count.get(no.target.0).copied().unwrap_or(0) > 1
+                        && !is_pure_exit(no.target.0))
+                {
+                    return Err(LowerError::UnsupportedOp(
+                        "multi-predecessor conditional branch edge arguments are not supported by G13 lowerer"
+                            .into(),
+                    ));
+                }
+                if !is_pure_exit(yes.target.0) || no.target.0 != bi + 1 {
+                    return Err(LowerError::UnsupportedOp(format!(
+                        "conditional branch at ^{bi} (yes=^{}, no=^{}) must be an early-exit guard to a pure return block",
+                        yes.target.0, no.target.0
+                    )));
+                }
+            }
+        }
+
+        for inst in &block.insts {
+            let res_ty = inst.results.first().map(|d| d.ty);
+            match &inst.op {
+                Op::Const(_) | Op::Special(_) | Op::Address | Op::SpaceCast | Op::AddrBits => {}
+                Op::Convert {
+                    from_signed,
+                    to_signed,
+                    integral,
+                    float,
+                } => {
+                    let src_ty = inst.args.first().and_then(|id| val_types.get(id).copied());
+                    let supported = matches!(
+                        (src_ty, res_ty),
+                        (
+                            Some(KirType::Scalar(Scalar::I32)),
+                            Some(KirType::Scalar(Scalar::I64))
+                        )
+                    ) && !*integral
+                        && *from_signed == *to_signed
+                        && *float == Float::default();
+                    if !supported {
+                        return Err(LowerError::UnsupportedOp(format!(
+                            "unsupported convert {src_ty:?} -> {res_ty:?} (from_s={from_signed}, to_s={to_signed}, integral={integral}, float={float:?})"
+                        )));
+                    }
+                }
+                Op::Bitcast => {
+                    let src_ty = inst.args.first().and_then(|id| val_types.get(id).copied());
+                    let supported = matches!(
+                        (src_ty, res_ty),
+                        (
+                            Some(KirType::Scalar(Scalar::I32 | Scalar::F32)),
+                            Some(KirType::Scalar(Scalar::I32 | Scalar::F32))
+                        )
+                    );
+                    if !supported {
+                        return Err(LowerError::UnsupportedOp(format!(
+                            "unsupported bitcast {src_ty:?} -> {res_ty:?}"
+                        )));
+                    }
+                }
+                Op::Load(_) => {
+                    let ptr_ty = inst.args.first().and_then(|id| val_types.get(id).copied());
+                    match ptr_ty {
+                        Some(KirType::Ptr(Space::Param)) => {
+                            if !matches!(
+                                res_ty,
+                                Some(
+                                    KirType::Scalar(Scalar::I32 | Scalar::F32 | Scalar::I64)
+                                        | KirType::Ptr(_)
+                                )
+                            ) {
+                                return Err(LowerError::UnsupportedOp(format!(
+                                    "unsupported param load type {res_ty:?}"
+                                )));
+                            }
+                        }
+                        Some(KirType::Ptr(Space::Global | Space::Generic)) => {
+                            if !matches!(res_ty, Some(KirType::Scalar(Scalar::I32 | Scalar::F32))) {
+                                return Err(LowerError::UnsupportedOp(format!(
+                                    "global load only supports 32-bit scalars (i32/f32), got {res_ty:?}"
+                                )));
+                            }
+                        }
+                        other => {
+                            return Err(LowerError::UnsupportedOp(format!(
+                                "unsupported load address space {other:?}"
+                            )));
+                        }
+                    }
+                }
+                Op::Store(_) => {
+                    let ptr_ty = inst.args.first().and_then(|id| val_types.get(id).copied());
+                    let val_ty = inst.args.get(1).and_then(|id| val_types.get(id).copied());
+                    if !matches!(ptr_ty, Some(KirType::Ptr(Space::Global | Space::Generic))) {
+                        return Err(LowerError::UnsupportedOp(format!(
+                            "unsupported store address space {ptr_ty:?}"
+                        )));
+                    }
+                    if !matches!(val_ty, Some(KirType::Scalar(Scalar::I32 | Scalar::F32))) {
+                        return Err(LowerError::UnsupportedOp(format!(
+                            "global store only supports 32-bit scalars (i32/f32), got {val_ty:?}"
+                        )));
+                    }
+                }
+                Op::Alu { kind, float, .. } => match res_ty {
+                    Some(KirType::Scalar(Scalar::F32)) => {
+                        if !matches!(kind, Alu::Add | Alu::Mul | Alu::Fma) {
+                            return Err(LowerError::UnsupportedOp(format!(
+                                "unsupported f32 alu {kind:?}"
+                            )));
+                        }
+                        if float.round != Rounding::Rne || float.sat || float.ftz {
+                            return Err(LowerError::UnsupportedOp(format!(
+                                "unsupported f32 alu attributes (round={:?}, ftz={}, sat={})",
+                                float.round, float.ftz, float.sat
+                            )));
+                        }
+                    }
+                    Some(KirType::Scalar(Scalar::I32)) => {
+                        if !matches!(kind, Alu::Add | Alu::Mul | Alu::Mad | Alu::Shl) {
+                            return Err(LowerError::UnsupportedOp(format!(
+                                "unsupported i32 alu {kind:?}"
+                            )));
+                        }
+                        if float.sat {
+                            return Err(LowerError::UnsupportedOp(
+                                "saturating i32 alu is not supported by G13 lowerer".into(),
+                            ));
+                        }
+                    }
+                    Some(KirType::Scalar(Scalar::I64)) => {
+                        if !matches!(kind, Alu::Add | Alu::Mul | Alu::Shl) {
+                            return Err(LowerError::UnsupportedOp(format!(
+                                "unsupported i64 alu {kind:?}"
+                            )));
+                        }
+                    }
+                    other => {
+                        return Err(LowerError::UnsupportedOp(format!(
+                            "unsupported alu type {other:?}"
+                        )));
+                    }
+                },
+                Op::Cmp { kind, signed, ftz } => {
+                    let a_ty = inst.args.first().and_then(|id| val_types.get(id).copied());
+                    let b_ty = inst.args.get(1).and_then(|id| val_types.get(id).copied());
+                    if *kind != Cmp::Ge
+                        || !*signed
+                        || *ftz
+                        || a_ty != Some(KirType::Scalar(Scalar::I32))
+                        || b_ty != Some(KirType::Scalar(Scalar::I32))
+                    {
+                        return Err(LowerError::UnsupportedOp(format!(
+                            "cmp only supports signed i32 `ge` without ftz (got kind={kind:?}, signed={signed}, ftz={ftz}, types={a_ty:?}/{b_ty:?})"
+                        )));
+                    }
+                }
+                Op::Barrier { .. } => {}
+                other => {
+                    return Err(LowerError::UnsupportedOp(format!("{other:?}")));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 struct KirToMir<'a> {
@@ -374,22 +631,17 @@ impl<'a> KirToMir<'a> {
                 let ty = res_ty.ok_or_else(|| LowerError::UnsupportedOp("alu type".into()))?;
                 self.lower_alu(id, ty, *kind, &inst.args)?;
             }
-            Op::Cmp { kind, .. } => {
+            Op::Cmp { kind, signed, ftz } => {
+                if *kind != Cmp::Ge || !*signed || *ftz {
+                    return Err(LowerError::UnsupportedOp(format!(
+                        "cmp only supports signed i32 ge without ftz (got {kind:?}, signed={signed}, ftz={ftz})"
+                    )));
+                }
                 let id =
                     res_id.ok_or_else(|| LowerError::UnsupportedOp("cmp without result".into()))?;
                 let a = self.materialize_vreg(inst.args[0])?;
                 let b = self.materialize_vreg(inst.args[1])?;
-                match kind {
-                    Cmp::Ge => {
-                        self.vals.insert(id, TrackedVal::CmpGe { a, b });
-                    }
-                    Cmp::Lt => {
-                        self.vals.insert(id, TrackedVal::CmpGe { a: b, b: a });
-                    }
-                    other => {
-                        return Err(LowerError::UnsupportedOp(format!("cmp {other:?}")));
-                    }
-                }
+                self.vals.insert(id, TrackedVal::CmpGe { a, b });
             }
             Op::Barrier { .. } => {
                 self.emit(VInst::ThreadgroupBarrier);
@@ -547,6 +799,7 @@ impl<'a> KirToMir<'a> {
 /// # Errors
 /// Returns [`LowerError`] if the kernel contains unsupported ops or fails verification.
 pub fn lower_kir_kernel(kernel: &Kernel, config: LowerConfig) -> Result<LoweredKernel, LowerError> {
+    validate_g13_capabilities(kernel)?;
     let param_u32s = kernel.layout.param.div_ceil(4);
     let ntid_uniform_base = u8::try_from(param_u32s)
         .map_err(|_| LowerError::UnsupportedOp("kernel parameter uniform count > 255".into()))?;
@@ -571,9 +824,62 @@ pub fn lower_kir_kernel(kernel: &Kernel, config: LowerConfig) -> Result<LoweredK
     })
 }
 
-/// Lowers a verified [`kir::ir::Kernel`] through the full `-O2` optimizer pipeline AND encodes the
-/// resulting verified [`crate::AgxInst`] program into silicon-verified Apple G13 hardware machine
-/// code (`encode_silicon_g13`) with a matching 23-byte [`crate::UscDescriptor`].
+/// Single-pass compilation output retaining BOTH the verified Tier-1 intermediate [`LoweredKernel`]
+/// (for offline simulation and static cycle/mix analysis) and the distinct [`crate::SiliconBinary`]
+/// (encoded Apple G13 hardware machine code + 23-byte USC descriptor).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LoweredSiliconKernel {
+    pub tier1: LoweredKernel,
+    pub silicon: crate::SiliconBinary,
+}
+
+impl LoweredSiliconKernel {
+    /// Produces a legacy [`LoweredKernel`] carrying the silicon bytes for `agx-iogpu` submission.
+    #[must_use]
+    pub fn to_live_lowered_kernel(&self) -> LoweredKernel {
+        LoweredKernel {
+            binary: self.silicon.to_wire_binary(self.tier1.binary.report),
+            opt_report: self.tier1.opt_report,
+            param_offsets: self.tier1.param_offsets.clone(),
+            uniform_regs: self.tier1.uniform_regs,
+            ntid_uniform_base: self.tier1.ntid_uniform_base,
+        }
+    }
+}
+
+/// Compiles a verified [`kir::ir::Kernel`] in a **single pass** into both its verified Tier-1
+/// [`LoweredKernel`] and its distinct [`crate::SiliconBinary`].
+///
+/// # Errors
+/// Returns [`LowerError`] if capability validation, KIR lowering, optimization, verification,
+/// silicon G13 encoding, or USC descriptor packing fails.
+pub fn lower_kir_to_silicon_bundle(
+    kernel: &Kernel,
+    config: LowerConfig,
+) -> Result<LoweredSiliconKernel, LowerError> {
+    let tier1 = lower_kir_kernel(kernel, config)?;
+    let insts = crate::decode::decode_program(&tier1.binary.code).map_err(CodegenError::Codec)?;
+    let (silicon_code, reg_groups) =
+        crate::hw_g13::encode_silicon_g13(&insts).map_err(CodegenError::Codec)?;
+
+    let mut usc = crate::usc::UscDescriptor::decode(&tier1.binary.usc_descriptor)
+        .map_err(CodegenError::Usc)?;
+    usc.register_count = reg_groups;
+    let usc_descriptor = usc.encode().map_err(CodegenError::Usc)?;
+
+    let silicon = crate::SiliconBinary {
+        name: tier1.binary.name.clone(),
+        code: silicon_code,
+        usc_descriptor,
+        reg_groups,
+        gpr_count: tier1.binary.report.gpr_count,
+    };
+    Ok(LoweredSiliconKernel { tier1, silicon })
+}
+
+/// Lowers a verified [`kir::ir::Kernel`] through the optimizer pipeline AND encodes the resulting
+/// verified [`crate::AgxInst`] program into silicon-verified Apple G13 hardware machine code
+/// (`encode_silicon_g13`) with a matching 23-byte [`crate::UscDescriptor`].
 ///
 /// # Errors
 /// Returns [`LowerError`] if KIR lowering, optimization, verification, silicon G13 encoding, or
@@ -582,17 +888,7 @@ pub fn lower_kir_to_silicon(
     kernel: &Kernel,
     config: LowerConfig,
 ) -> Result<LoweredKernel, LowerError> {
-    let mut lowered = lower_kir_kernel(kernel, config)?;
-    let insts = crate::decode::decode_program(&lowered.binary.code).map_err(CodegenError::Codec)?;
-    let (silicon_code, reg_groups) =
-        crate::hw_g13::encode_silicon_g13(&insts).map_err(CodegenError::Codec)?;
-
-    let mut usc = crate::usc::UscDescriptor::decode(&lowered.binary.usc_descriptor)
-        .map_err(CodegenError::Usc)?;
-    usc.register_count = reg_groups;
-    lowered.binary.code = silicon_code;
-    lowered.binary.usc_descriptor = usc.encode().map_err(CodegenError::Usc)?;
-    Ok(lowered)
+    Ok(lower_kir_to_silicon_bundle(kernel, config)?.to_live_lowered_kernel())
 }
 
 /// Compiles the first `.entry` kernel in a PTX source string end-to-end (`PTX -> KIR -> O2 ->

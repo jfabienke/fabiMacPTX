@@ -6,6 +6,35 @@ use std::collections::BTreeMap;
 
 use crate::mir::{VInst, VProgram, VReg, VSrc};
 
+/// Floating-point optimization policy controlling whether rounding-altering transforms such as
+/// FMA contraction are permitted.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FpPolicy {
+    /// Preserve exact declared KIR floating-point operations (disables FMA contraction).
+    Strict,
+    /// Permit IEEE-754 FMA contraction (`mul + add -> fma`, default for `-O2`).
+    #[default]
+    Contract,
+    /// Permit FMA contraction and explicitly documented fast-math approximations.
+    Fast,
+}
+
+impl FpPolicy {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Contract => "contract",
+            Self::Fast => "fast",
+        }
+    }
+
+    #[must_use]
+    pub const fn allows_fma_contraction(self) -> bool {
+        !matches!(self, Self::Strict)
+    }
+}
+
 /// Statistics reported by [`run_peepholes`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PeepholeStats {
@@ -39,9 +68,11 @@ fn count_defs_and_uses(prog: &VProgram) -> (BTreeMap<VReg, usize>, BTreeMap<VReg
     (defs, uses)
 }
 
-/// Runs algebraic simplification, FMA fusion, copy propagation, and DCE to a fixed point.
-pub fn run_peepholes(prog: &mut VProgram) -> PeepholeStats {
+/// Runs algebraic simplification, policy-gated FMA fusion, copy propagation, and DCE to a fixed
+/// point.
+pub fn run_peepholes_with_policy(prog: &mut VProgram, fp_policy: FpPolicy) -> PeepholeStats {
     let mut stats = PeepholeStats::default();
+    let allow_fma = fp_policy.allows_fma_contraction();
 
     for _round in 0..8 {
         let mut changed = false;
@@ -82,34 +113,37 @@ pub fn run_peepholes(prog: &mut VProgram) -> PeepholeStats {
             }
         }
 
-        // 2. FMA fusion: `FMul { dst: p, a, b }` + `FAdd { dst, a: p, b: c }` (single-use `p`).
-        let (defs, uses) = count_defs_and_uses(prog);
-        for block in &mut prog.blocks {
-            let mut i = 0usize;
-            while i + 1 < block.insts.len() {
-                if let VInst::FMul { dst: p, a, b } = block.insts[i]
-                    && defs.get(&p).copied().unwrap_or(0) == 1
-                    && uses.get(&p).copied().unwrap_or(0) == 1
-                {
-                    let fused = match block.insts[i + 1] {
-                        VInst::FAdd { dst, a: fa, b: fb } if fa == p => {
-                            Some(VInst::FFma { dst, a, b, c: fb })
+        // 2. FMA fusion: `FMul { dst: p, a, b }` + `FAdd { dst, a: p, b: c }` (single-use `p`),
+        //    only when permitted by `fp_policy` (`Contract` or `Fast`).
+        if allow_fma {
+            let (defs, uses) = count_defs_and_uses(prog);
+            for block in &mut prog.blocks {
+                let mut i = 0usize;
+                while i + 1 < block.insts.len() {
+                    if let VInst::FMul { dst: p, a, b } = block.insts[i]
+                        && defs.get(&p).copied().unwrap_or(0) == 1
+                        && uses.get(&p).copied().unwrap_or(0) == 1
+                    {
+                        let fused = match block.insts[i + 1] {
+                            VInst::FAdd { dst, a: fa, b: fb } if fa == p => {
+                                Some(VInst::FFma { dst, a, b, c: fb })
+                            }
+                            VInst::FAdd { dst, a: fa, b: fb } if fb == p => {
+                                Some(VInst::FFma { dst, a, b, c: fa })
+                            }
+                            _ => None,
+                        };
+                        if let Some(fma) = fused {
+                            block.insts[i] = VInst::Nop;
+                            block.insts[i + 1] = fma;
+                            stats.fmas_fused += 1;
+                            changed = true;
+                            i += 2;
+                            continue;
                         }
-                        VInst::FAdd { dst, a: fa, b: fb } if fb == p => {
-                            Some(VInst::FFma { dst, a, b, c: fa })
-                        }
-                        _ => None,
-                    };
-                    if let Some(fma) = fused {
-                        block.insts[i] = VInst::Nop;
-                        block.insts[i + 1] = fma;
-                        stats.fmas_fused += 1;
-                        changed = true;
-                        i += 2;
-                        continue;
                     }
+                    i += 1;
                 }
-                i += 1;
             }
         }
 
@@ -182,4 +216,10 @@ pub fn run_peepholes(prog: &mut VProgram) -> PeepholeStats {
     }
 
     stats
+}
+
+/// Runs algebraic simplification, FMA contraction ([`FpPolicy::Contract`]), copy propagation, and
+/// DCE to a fixed point.
+pub fn run_peepholes(prog: &mut VProgram) -> PeepholeStats {
+    run_peepholes_with_policy(prog, FpPolicy::Contract)
 }

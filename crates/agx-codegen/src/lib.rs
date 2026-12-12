@@ -31,13 +31,13 @@ pub use isa::{
     Reg, RegSize, Src, SysReg, UniformReg,
 };
 pub use lower_kir::{
-    LowerConfig, LowerError, LoweredKernel, compile_ptx_to_silicon, lower_kir_kernel,
-    lower_kir_to_silicon,
+    LowerConfig, LowerError, LoweredKernel, LoweredSiliconKernel, compile_ptx_to_silicon,
+    lower_kir_kernel, lower_kir_to_silicon, lower_kir_to_silicon_bundle, validate_g13_capabilities,
 };
 pub use mir::{VBase, VBlock, VInst, VProgram, VReg, VSrc, VTerm};
 pub use opt::{
-    OptLevel, OptReport, OptTune, PeepholeStats, RegAllocError, RegAllocStats, SchedulePolicy,
-    ScheduleStats, ScoreboardPolicy, UnrollStats, compile_vprogram,
+    FpPolicy, OptLevel, OptReport, OptTune, PeepholeStats, RegAllocError, RegAllocStats,
+    SchedulePolicy, ScheduleStats, ScoreboardPolicy, UnrollStats, compile_vprogram,
 };
 pub use sim::{
     CycleEstimate, G13Occupancy, InstMix, SimError, SimMemory, classify_inst_mix,
@@ -84,7 +84,40 @@ impl From<UscError> for CodegenError {
     }
 }
 
-/// Verified, encoded Apple G13 compute shader binary plus its 23-byte USC descriptor.
+/// Silicon-encoded Apple G13 hardware compute binary plus its 23-byte USC descriptor.
+///
+/// Kept distinct from Tier-1 [`AgxBinary`] so offline Tier-1 instruction bytes (simulated by
+/// [`simulate_binary`] and analyzed by [`estimate_binary_cycles`]) can never be confused with
+/// silicon-encoded G13 hardware machine code submitted to `agx-iogpu`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SiliconBinary {
+    pub name: String,
+    /// Encoded Apple G13 hardware machine code bytes.
+    pub code: Vec<u8>,
+    /// 23-byte G13 USC descriptor (where `register_count` is hardware 8-half-reg groups).
+    pub usc_descriptor: [u8; USC_DESCRIPTOR_LEN],
+    /// Hardware USC register allocation groups (`8` half-registers = `4` 32-bit GPRs per group).
+    pub reg_groups: u8,
+    /// Logical 32-bit GPR count from Tier-1 static verification.
+    pub gpr_count: u8,
+}
+
+impl SiliconBinary {
+    /// Converts this silicon binary into the legacy [`AgxBinary`] wire carrier for callers that
+    /// submit through [`agx_iogpu`] pre-submit verifiers.
+    #[must_use]
+    pub fn to_wire_binary(&self, report: VerifyReport) -> AgxBinary {
+        AgxBinary {
+            name: self.name.clone(),
+            code: self.code.clone(),
+            usc_descriptor: self.usc_descriptor,
+            report,
+        }
+    }
+}
+
+/// Verified, encoded Apple G13 Tier-1 intermediate compute shader binary plus its 23-byte USC
+/// descriptor.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgxBinary {
     pub name: String,

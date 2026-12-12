@@ -19,7 +19,8 @@ use crate::json::escape;
 use crate::mutate::{Genome, Rng, Ucb1Bandit, crossover_genomes, mutate_genome_with_arm};
 use crate::{
     CompileMetrics, case_tg_threads, compile_for_g13, err_json, format_mix_json, load_case_opt,
-    parse_module_auto, read_input, run_cpu_case, verify_output_against_case,
+    parse_module_auto, read_input, run_agx_sim_differential, run_cpu_case,
+    verify_output_against_case,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -168,6 +169,7 @@ fn evaluate_genome(
     kernel_idx: usize,
     base_case: &CaseSpec,
     mode: FloatMode,
+    baseline_ref: Option<&[u8]>,
     tune_block: bool,
     need_live_prep: bool,
 ) -> Result<EvaluatedElite, &'static str> {
@@ -180,8 +182,9 @@ fn evaluate_genome(
     let eff_case = effective_case_for_block(base_case, genome.block_x);
     let (global, _) =
         run_cpu_case(&genome.module, kernel, &eff_case, mode).map_err(|_| "interp")?;
-    if eff_case.check.is_some() {
-        let rep = verify_output_against_case(&eff_case, &global, None).map_err(|_| "check")?;
+    if eff_case.check.is_some() || baseline_ref.is_some() {
+        let rep =
+            verify_output_against_case(&eff_case, &global, baseline_ref).map_err(|_| "check")?;
         if !rep.ok {
             return Err("interp");
         }
@@ -193,6 +196,12 @@ fn evaluate_genome(
         case_tg_threads(Some(&eff_case)),
     )
     .map_err(|_| "codegen")?;
+
+    let sim_rep =
+        run_agx_sim_differential(kernel, &metrics, &eff_case, &global).map_err(|_| "sim_diff")?;
+    if !sim_rep.ok {
+        return Err("sim_diff");
+    }
 
     let uniform_template = if need_live_prep {
         Some(
@@ -216,7 +225,7 @@ fn evaluate_genome(
         grid: eff_case.launch.grid,
         block: eff_case.launch.block,
         uniform_template,
-        cpu_global: if need_live_prep { Some(global) } else { None },
+        cpu_global: Some(global),
         live: None,
     })
 }
@@ -490,7 +499,8 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
     let t_start = Instant::now();
     let mut rng = Rng::new(seed);
 
-    // 1. Evaluate baseline (first seed with default `-O2` OptTune).
+    // 1. Evaluate baseline (first seed with default `-O2` OptTune) and capture reference output
+    //    so every evolved candidate is verified against baseline even when `--case` omits `check`.
     let (base_id, base_mod, base_kidx) = &seeds[0];
     let baseline = match evaluate_genome(
         Genome {
@@ -502,6 +512,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
         *base_kidx,
         &case,
         mode,
+        None,
         tune_block,
         live_run,
     ) {
@@ -514,6 +525,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let baseline_ref_global = baseline.cpu_global.clone();
 
     let mut islands: Vec<IslandArchive> = (0..n_islands).map(|_| IslandArchive::new()).collect();
     let mut bandit = Ucb1Bandit::new(tune_block);
@@ -609,6 +621,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
         let mut results = Vec::with_capacity(n);
         thread::scope(|s| {
             let mut handles = Vec::with_capacity(threads);
+            let base_ref = baseline_ref_global.as_deref();
             for chunk in batch.chunks(chunk_sz) {
                 let case_ref = &case;
                 handles.push(s.spawn(move || {
@@ -623,6 +636,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
                                     *kidx,
                                     case_ref,
                                     mode,
+                                    base_ref,
                                     tune_block,
                                     live_run,
                                 ),
