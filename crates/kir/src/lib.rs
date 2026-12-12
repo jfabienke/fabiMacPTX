@@ -1,7 +1,9 @@
 //! Typed kernel IR, PTX lowering, and a deterministic CPU execution model.
 
+pub mod builder;
 pub mod interp;
 pub mod ir;
+mod opt;
 pub mod ptx;
 mod softfloat;
 mod text;

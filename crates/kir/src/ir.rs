@@ -103,7 +103,7 @@ impl Type {
 tokens!(Rounding { Rne => "rne", Rz => "rz", Rm => "rm", Rp => "rp", Rna => "rna" });
 
 /// Floating-point controls carried explicitly by arithmetic and conversion operations.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Float {
     pub round: Rounding,
     pub ftz: bool,
@@ -206,7 +206,7 @@ tokens!(CopySource { Full => "full", Size => "size", Ignore => "ignore" });
 tokens!(Uniformity { Unknown => "unknown", Uniform => "uniform", Varying => "varying" });
 
 /// Scope and ordering attached to a memory instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Memory {
     pub scope: Scope,
     pub order: Ordering,
@@ -222,7 +222,7 @@ impl Default for Memory {
 }
 
 /// Operation-specific attributes. Operand and result signatures are checked by the verifier.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Op {
     Const(u64),
     Undef,

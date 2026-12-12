@@ -33,7 +33,7 @@ pub use isa::{
 pub use lower_kir::{
     LowerConfig, LowerError, LoweredKernel, LoweredSiliconKernel, compile_ptx_to_silicon,
     compile_ptx_to_silicon_bundle, lower_kir_kernel, lower_kir_to_silicon,
-    lower_kir_to_silicon_bundle, validate_g13_capabilities,
+    lower_kir_to_silicon_bundle, lower_verified_to_silicon_bundle, validate_g13_capabilities,
 };
 pub use mir::{VBase, VBlock, VInst, VProgram, VReg, VSrc, VTerm};
 pub use opt::{
@@ -105,7 +105,7 @@ pub struct SiliconBinary {
 
 impl SiliconBinary {
     /// Converts this silicon binary into the legacy [`AgxBinary`] wire carrier for callers that
-    /// submit through [`agx_iogpu`] pre-submit verifiers.
+    /// submit through `agx_iogpu` pre-submit verifiers.
     #[must_use]
     pub fn to_wire_binary(&self, report: VerifyReport) -> AgxBinary {
         AgxBinary {

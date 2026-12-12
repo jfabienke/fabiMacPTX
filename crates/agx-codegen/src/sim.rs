@@ -79,6 +79,7 @@ pub enum SimError {
         slot: u8,
     },
     InvalidJumpTarget(i64),
+    UnsupportedSynchronization,
     StepLimitExceeded {
         thread_id: [u32; 3],
         max_steps: usize,
@@ -97,6 +98,10 @@ impl fmt::Display for SimError {
             Self::UnwaitedHazard { reg, slot } => {
                 write!(f, "dynamic hazard: read r{reg} before wait({slot})")
             }
+            Self::UnsupportedSynchronization => write!(
+                f,
+                "Tier-1 serial simulation cannot verify memory or threadgroup barriers"
+            ),
             Self::InvalidJumpTarget(t) => write!(f, "invalid jump target {t:#x}"),
             Self::StepLimitExceeded {
                 thread_id,
@@ -264,7 +269,7 @@ fn store_mem(
 ///
 /// # Errors
 /// Returns [`SimError`] on decode failure, out-of-bounds memory access, dynamic scoreboard
-/// hazard, invalid jump target, or step budget exhaustion.
+/// hazard, unsupported synchronization, invalid jump target, or step budget exhaustion.
 pub fn simulate_binary(
     binary: &AgxBinary,
     grid: [u32; 3],
@@ -277,6 +282,13 @@ pub fn simulate_binary(
     let mut idx_to_pc = Vec::with_capacity(insts.len());
     let mut pc = 0usize;
     for (idx, &inst) in insts.iter().enumerate() {
+        // Reject the whole program before any thread can change device memory.
+        if matches!(
+            inst,
+            AgxInst::ThreadgroupBarrier | AgxInst::MemoryBarrier { .. }
+        ) {
+            return Err(SimError::UnsupportedSynchronization);
+        }
         pc_to_idx.insert(pc, idx);
         idx_to_pc.push(pc);
         pc += inst.byte_len();
@@ -313,10 +325,9 @@ pub fn simulate_binary(
                                 let cur_pc = idx_to_pc[ip];
 
                                 match insts[ip] {
-                                    AgxInst::Nop
-                                    | AgxInst::ThreadgroupBarrier
-                                    | AgxInst::MemoryBarrier { .. } => {
-                                        ip += 1;
+                                    AgxInst::Nop => ip += 1,
+                                    AgxInst::ThreadgroupBarrier | AgxInst::MemoryBarrier { .. } => {
+                                        return Err(SimError::UnsupportedSynchronization);
                                     }
                                     AgxInst::Stop => break,
                                     AgxInst::Wait { slot } => {

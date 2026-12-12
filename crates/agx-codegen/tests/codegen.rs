@@ -433,3 +433,58 @@ EXIT:
         assert_eq!(got, expected, "mismatch at element {i}");
     }
 }
+
+#[test]
+fn serial_simulation_rejects_barriers_before_any_thread_writes() {
+    use agx_codegen::{SimError, SimMemory, simulate_binary};
+    let mut binary = build_write_magic(42, 0x15_0000_0000, 0).expect("assemble");
+    let mut insts = decode_program(&binary.code).expect("decode");
+    let pos = insts.len() - 1;
+    insts.insert(pos, AgxInst::ThreadgroupBarrier);
+    for barrier in [
+        AgxInst::ThreadgroupBarrier,
+        AgxInst::MemoryBarrier {
+            scope: BarrierScope::Device,
+        },
+    ] {
+        insts[pos] = barrier;
+        binary.code = encode_program(&insts).expect("encode");
+        let mut mem = SimMemory::new(0, 4, vec![0, 0], 0);
+        assert_eq!(
+            simulate_binary(&binary, [1; 3], [64, 1, 1], &mut mem, 100),
+            Err(SimError::UnsupportedSynchronization)
+        );
+        assert_eq!(mem.read_u32(0), Some(0));
+    }
+}
+
+#[test]
+fn raw_lowering_rejects_malformed_kir_and_full_parameter_overlaps() {
+    use agx_codegen::{
+        LowerConfig, LowerError, lower_kir_kernel, lower_kir_to_silicon_bundle,
+        validate_g13_capabilities,
+    };
+    let module: kir::ir::Module =
+        "kir 1\nkernel sample 0 0 12\nparam a i32 0 8\nparam b i32 8 4\nblock ^0\n  ret\nend\n"
+            .parse()
+            .expect("valid array layout");
+    let mut kernel = module.kernels[0].clone();
+    assert!(kernel.verify().is_ok());
+    kernel.params[1].offset = 4;
+    assert!(matches!(
+        validate_g13_capabilities(&kernel),
+        Err(LowerError::InvalidKir(_))
+    ));
+    kernel.params.pop();
+    kernel.layout.param = 4;
+    assert!(matches!(
+        lower_kir_kernel(&kernel, LowerConfig::default()),
+        Err(LowerError::InvalidKir(_))
+    ));
+    kernel.layout.param = 8;
+    kernel.blocks.clear();
+    assert!(matches!(
+        lower_kir_to_silicon_bundle(&kernel, LowerConfig::default()),
+        Err(LowerError::InvalidKir(_))
+    ));
+}

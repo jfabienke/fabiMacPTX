@@ -56,6 +56,7 @@ pub struct LoweredKernel {
 /// Errors returned when a KIR kernel uses constructs outside the Tier-1 G13 lowerer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LowerError {
+    InvalidKir(kir::Error),
     UnsupportedOp(String),
     Codegen(CodegenError),
 }
@@ -63,6 +64,7 @@ pub enum LowerError {
 impl fmt::Display for LowerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidKir(e) => write!(f, "invalid KIR: {e}"),
             Self::UnsupportedOp(msg) => write!(f, "unsupported KIR op for G13 lowerer: {msg}"),
             Self::Codegen(e) => write!(f, "{e}"),
         }
@@ -108,9 +110,15 @@ enum TrackedVal {
 /// branch shape instead of silently discarding semantics.
 ///
 /// # Errors
-/// Returns [`LowerError::UnsupportedOp`] if any instruction or control-flow edge falls outside
+/// Returns [`LowerError::InvalidKir`] on malformed IR or [`LowerError::UnsupportedOp`]
+/// if any instruction or control-flow edge falls outside
 /// the exact semantics preserved by the Apple G13 lowerer and silicon encoder.
 pub fn validate_g13_capabilities(kernel: &Kernel) -> Result<(), LowerError> {
+    kernel.verify().map_err(LowerError::InvalidKir)?;
+    check_target_support(kernel)
+}
+
+fn check_target_support(kernel: &Kernel) -> Result<(), LowerError> {
     let is_pure_exit = |target: usize| -> bool {
         kernel
             .blocks
@@ -835,7 +843,15 @@ impl<'a> KirToMir<'a> {
 /// # Errors
 /// Returns [`LowerError`] if the kernel contains unsupported ops or fails verification.
 pub fn lower_kir_kernel(kernel: &Kernel, config: LowerConfig) -> Result<LoweredKernel, LowerError> {
-    validate_g13_capabilities(kernel)?;
+    kernel.verify().map_err(LowerError::InvalidKir)?;
+    lower_verified_kernel(kernel, config)
+}
+
+fn lower_verified_kernel(
+    kernel: &Kernel,
+    config: LowerConfig,
+) -> Result<LoweredKernel, LowerError> {
+    check_target_support(kernel)?;
     let param_u32s = kernel.layout.param.div_ceil(4);
     let total_uniforms_usize = param_u32s.saturating_add(3);
     if total_uniforms_usize > 31 {
@@ -900,7 +916,22 @@ pub fn lower_kir_to_silicon_bundle(
     kernel: &Kernel,
     config: LowerConfig,
 ) -> Result<LoweredSiliconKernel, LowerError> {
-    let tier1 = lower_kir_kernel(kernel, config)?;
+    encode_bundle(lower_kir_kernel(kernel, config)?)
+}
+
+/// Compile immutable KIR without repeating structural verification. Target
+/// capability checks and both encoding passes still apply.
+///
+/// # Errors
+/// Returns [`LowerError`] for unsupported operations or compilation failures.
+pub fn lower_verified_to_silicon_bundle(
+    program: &kir::builder::VerifiedKernel,
+    config: LowerConfig,
+) -> Result<LoweredSiliconKernel, LowerError> {
+    encode_bundle(lower_verified_kernel(program.kernel(), config)?)
+}
+
+fn encode_bundle(tier1: LoweredKernel) -> Result<LoweredSiliconKernel, LowerError> {
     let insts = crate::decode::decode_program(&tier1.binary.code).map_err(CodegenError::Codec)?;
     let (silicon_code, reg_groups) =
         crate::hw_g13::encode_silicon_g13(&insts).map_err(CodegenError::Codec)?;

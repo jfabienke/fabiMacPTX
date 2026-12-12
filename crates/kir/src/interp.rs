@@ -62,6 +62,10 @@ pub struct StaticMemory {
 /// Returns an error for invalid KIR, an unrepresentable size, or an allocation failure.
 pub fn static_memory(module: &Module) -> Result<StaticMemory, Error> {
     module.verify()?;
+    static_memory_inner(module)
+}
+
+fn static_memory_inner(module: &Module) -> Result<StaticMemory, Error> {
     let objects = || module.kernels.iter().flat_map(|kernel| &kernel.data);
     let extent = |space| -> Result<_, Error> {
         let size = objects()
@@ -94,6 +98,10 @@ pub fn static_memory(module: &Module) -> Result<StaticMemory, Error> {
 /// Returns an error for an invalid kernel or incompatible arguments.
 pub fn pack_params(kernel: &Kernel, args: &[u64]) -> Result<Vec<u8>, Error> {
     kernel.verify()?;
+    pack_inner(kernel, args)
+}
+
+fn pack_inner(kernel: &Kernel, args: &[u64]) -> Result<Vec<u8>, Error> {
     if args.len() != kernel.params.len() {
         return Err(error("argument count does not match kernel parameters"));
     }
@@ -145,6 +153,36 @@ pub fn run_with_float_mode(
     float_mode: FloatMode,
 ) -> Result<(), Error> {
     kernel.verify()?;
+    execute(kernel, launch, params, global, constant, float_mode)
+}
+
+impl crate::builder::VerifiedKernel {
+    pub fn static_memory(&self) -> Result<StaticMemory, Error> {
+        static_memory_inner(self.module())
+    }
+    pub fn pack_params(&self, args: &[u64]) -> Result<Vec<u8>, Error> {
+        pack_inner(self.kernel(), args)
+    }
+    pub fn run(
+        &self,
+        launch: Launch,
+        params: &[u8],
+        global: &mut [u8],
+        constant: &[u8],
+        mode: FloatMode,
+    ) -> Result<(), Error> {
+        execute(self.kernel(), launch, params, global, constant, mode)
+    }
+}
+
+fn execute(
+    kernel: &Kernel,
+    launch: Launch,
+    params: &[u8],
+    global: &mut [u8],
+    constant: &[u8],
+    float_mode: FloatMode,
+) -> Result<(), Error> {
     if params.len() != kernel.layout.param || launch.grid.contains(&0) || launch.block.contains(&0)
     {
         return Err(error("invalid launch allocation or dimensions"));

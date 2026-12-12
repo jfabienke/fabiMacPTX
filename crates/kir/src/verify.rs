@@ -94,9 +94,8 @@ fn verify_kernel(kernel: &Kernel) -> Result<(), Error> {
     let mut names = HashSet::new();
     let mut ranges = Vec::new();
     for param in &kernel.params {
-        let end = param
-            .offset
-            .checked_add(u64::from(param.ty.bits().div_ceil(8)));
+        // An array occupies its full declared extent, including every element.
+        let end = param.offset.checked_add(param.size as u64);
         if !valid_name(&param.name)
             || !names.insert(&param.name)
             || param.size == 0
