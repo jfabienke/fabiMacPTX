@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use kir::ir::{
-    Alu, Cmp, Float, Kernel, Op, Rounding, Scalar, Space, Special, Terminator, Type as KirType,
-    ValueId,
+    Alu, Barrier, Cmp, Float, Kernel, Op, Ordering as MemOrdering, Rounding, Scalar, Scope,
+    Special, Terminator, Type as KirType, ValueId,
 };
 
 use crate::isa::{MemFormat, SysReg, UniformReg};
@@ -248,10 +248,18 @@ pub fn validate_g13_capabilities(kernel: &Kernel) -> Result<(), LowerError> {
                         )));
                     }
                 }
-                Op::Load(_) => {
+                Op::Load(mem) => {
+                    if mem.order != MemOrdering::Relaxed
+                        || !matches!(mem.scope, Scope::Gpu | Scope::Cta)
+                    {
+                        return Err(LowerError::UnsupportedOp(format!(
+                            "load only supports cta/gpu relaxed ordering (got scope={:?}, order={:?})",
+                            mem.scope, mem.order
+                        )));
+                    }
                     let ptr_ty = inst.args.first().and_then(|id| val_types.get(id).copied());
                     match ptr_ty {
-                        Some(KirType::Ptr(Space::Param)) => {
+                        Some(KirType::Ptr(kir::ir::Space::Param)) => {
                             if !matches!(
                                 res_ty,
                                 Some(
@@ -264,7 +272,7 @@ pub fn validate_g13_capabilities(kernel: &Kernel) -> Result<(), LowerError> {
                                 )));
                             }
                         }
-                        Some(KirType::Ptr(Space::Global | Space::Generic)) => {
+                        Some(KirType::Ptr(kir::ir::Space::Global | kir::ir::Space::Generic)) => {
                             if !matches!(res_ty, Some(KirType::Scalar(Scalar::I32 | Scalar::F32))) {
                                 return Err(LowerError::UnsupportedOp(format!(
                                     "global load only supports 32-bit scalars (i32/f32), got {res_ty:?}"
@@ -278,10 +286,23 @@ pub fn validate_g13_capabilities(kernel: &Kernel) -> Result<(), LowerError> {
                         }
                     }
                 }
-                Op::Store(_) => {
+                Op::Store(mem) => {
+                    if mem.order != MemOrdering::Relaxed
+                        || !matches!(mem.scope, Scope::Gpu | Scope::Cta)
+                    {
+                        return Err(LowerError::UnsupportedOp(format!(
+                            "store only supports cta/gpu relaxed ordering (got scope={:?}, order={:?})",
+                            mem.scope, mem.order
+                        )));
+                    }
                     let ptr_ty = inst.args.first().and_then(|id| val_types.get(id).copied());
                     let val_ty = inst.args.get(1).and_then(|id| val_types.get(id).copied());
-                    if !matches!(ptr_ty, Some(KirType::Ptr(Space::Global | Space::Generic))) {
+                    if !matches!(
+                        ptr_ty,
+                        Some(KirType::Ptr(
+                            kir::ir::Space::Global | kir::ir::Space::Generic
+                        ))
+                    ) {
                         return Err(LowerError::UnsupportedOp(format!(
                             "unsupported store address space {ptr_ty:?}"
                         )));
@@ -345,7 +366,17 @@ pub fn validate_g13_capabilities(kernel: &Kernel) -> Result<(), LowerError> {
                         )));
                     }
                 }
-                Op::Barrier { .. } => {}
+                Op::Barrier {
+                    kind,
+                    counted,
+                    aligned,
+                } => {
+                    if *kind != Barrier::Sync || *counted || !*aligned {
+                        return Err(LowerError::UnsupportedOp(format!(
+                            "barrier only supports uncounted aligned sync (got kind={kind:?}, counted={counted}, aligned={aligned})"
+                        )));
+                    }
+                }
                 other => {
                     return Err(LowerError::UnsupportedOp(format!("{other:?}")));
                 }
@@ -400,12 +431,17 @@ impl<'a> KirToMir<'a> {
     fn resolve_ptr(&mut self, id: ValueId) -> Result<(VBase, VReg, u8), LowerError> {
         match self.vals.get(&id).copied() {
             Some(TrackedVal::IndexedPtr { base, index, shift }) => {
+                if !(2..=4).contains(&shift) {
+                    return Err(LowerError::UnsupportedOp(format!(
+                        "32-bit global address requires element-scaled shift in 2..=4 (scale 4/8/16 B), got shift {shift}"
+                    )));
+                }
                 Ok((VBase::UniformPair(base), index, shift))
             }
             Some(TrackedVal::UniformPtr { base }) => {
                 let zero = self.fresh();
                 self.emit(VInst::MovImm32 { dst: zero, imm: 0 });
-                Ok((VBase::UniformPair(base), zero, 0))
+                Ok((VBase::UniformPair(base), zero, 2))
             }
             other => Err(LowerError::UnsupportedOp(format!(
                 "unsupported pointer operand {id:?}: {other:?}"
@@ -529,7 +565,7 @@ impl<'a> KirToMir<'a> {
                     .ok_or_else(|| LowerError::UnsupportedOp("address without result".into()))?;
                 let ty = res_ty.ok_or_else(|| LowerError::UnsupportedOp("address type".into()))?;
                 match ty {
-                    KirType::Ptr(Space::Param) => {
+                    KirType::Ptr(kir::ir::Space::Param) => {
                         let offset = match self.vals.get(&inst.args[0]).copied() {
                             Some(TrackedVal::Const(off)) => off as u32,
                             other => {
@@ -540,7 +576,7 @@ impl<'a> KirToMir<'a> {
                         };
                         self.vals.insert(id, TrackedVal::ParamAddr(offset));
                     }
-                    KirType::Ptr(Space::Global | Space::Generic) => {
+                    KirType::Ptr(kir::ir::Space::Global | kir::ir::Space::Generic) => {
                         if let Some(v) = self.vals.get(&inst.args[0]).copied() {
                             self.vals.insert(id, v);
                         } else {
@@ -891,6 +927,25 @@ pub fn lower_kir_to_silicon(
     Ok(lower_kir_to_silicon_bundle(kernel, config)?.to_live_lowered_kernel())
 }
 
+/// Compiles the first `.entry` kernel in a PTX source string end-to-end into BOTH its verified
+/// Tier-1 [`LoweredKernel`] and its distinct [`crate::SiliconBinary`].
+///
+/// # Errors
+/// Returns [`LowerError`] if PTX parsing, KIR lowering, optimization, verification, or silicon G13
+/// encoding fails.
+pub fn compile_ptx_to_silicon_bundle(
+    ptx: &str,
+    config: LowerConfig,
+) -> Result<LoweredSiliconKernel, LowerError> {
+    let module =
+        kir::ptx::lower(ptx).map_err(|e| LowerError::UnsupportedOp(format!("PTX lower: {e}")))?;
+    let kernel = module
+        .kernels
+        .first()
+        .ok_or_else(|| LowerError::UnsupportedOp("PTX module contains no kernels".to_owned()))?;
+    lower_kir_to_silicon_bundle(kernel, config)
+}
+
 /// Compiles the first `.entry` kernel in a PTX source string end-to-end (`PTX -> KIR -> O2 ->
 /// silicon G13 hardware machine code + 23-byte USC descriptor`).
 ///
@@ -898,11 +953,5 @@ pub fn lower_kir_to_silicon(
 /// Returns [`LowerError`] if PTX parsing, KIR lowering, optimization, verification, or silicon G13
 /// encoding fails.
 pub fn compile_ptx_to_silicon(ptx: &str, config: LowerConfig) -> Result<LoweredKernel, LowerError> {
-    let module =
-        kir::ptx::lower(ptx).map_err(|e| LowerError::UnsupportedOp(format!("PTX lower: {e}")))?;
-    let kernel = module
-        .kernels
-        .first()
-        .ok_or_else(|| LowerError::UnsupportedOp("PTX module contains no kernels".to_owned()))?;
-    lower_kir_to_silicon(kernel, config)
+    Ok(compile_ptx_to_silicon_bundle(ptx, config)?.to_live_lowered_kernel())
 }

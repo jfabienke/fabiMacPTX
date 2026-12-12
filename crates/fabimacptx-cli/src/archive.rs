@@ -12,12 +12,12 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
 
-use agx_codegen::OptLevel;
+use agx_codegen::{OptLevel, fnv1a64};
 use agx_iogpu::transport::{LiveKernelInput, MAX_LIVE_BATCH_KERNELS, run_live_kir_batch};
 use kir::interp::FloatMode;
 
 use crate::batch::{CandidateInput, load_candidates_with_resolver};
-use crate::case::{CaseSpec, pack_uniform_template_for_live};
+use crate::case::{CaseSpec, load_case, pack_uniform_template_for_live};
 use crate::json::{self, Val, escape};
 use crate::mutate::Rng;
 use crate::{
@@ -231,6 +231,57 @@ impl ArchiveState {
     }
 }
 
+fn case_contract_hash(case: &CaseSpec, mode_label: &str) -> String {
+    let mut buf = Vec::with_capacity(case.global_init.len() + case.raw_json.len() + 64);
+    buf.extend_from_slice(mode_label.as_bytes());
+    buf.push(0);
+    for d in case.launch.grid {
+        buf.extend_from_slice(&d.to_le_bytes());
+    }
+    for d in case.launch.block {
+        buf.extend_from_slice(&d.to_le_bytes());
+    }
+    buf.extend_from_slice(&(case.launch.dynamic_shared as u64).to_le_bytes());
+    buf.extend_from_slice(&case.global_init);
+    buf.push(0xff);
+    buf.extend_from_slice(case.raw_json.as_bytes());
+    format!("{:016x}", fnv1a64(&buf))
+}
+
+struct ValidationContract {
+    case_hash: String,
+    mode: String,
+}
+
+impl ValidationContract {
+    fn save(&self, dir: &Path) -> Result<(), String> {
+        let s = format!(
+            "{{\"case_hash\":{},\"mode\":{}}}",
+            escape(&self.case_hash),
+            escape(&self.mode)
+        );
+        fs::write(dir.join("validation.json"), s).map_err(|e| format!("write validation.json: {e}"))
+    }
+
+    fn load(dir: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(dir.join("validation.json"))
+            .map_err(|e| format!("read validation.json: {e}"))?;
+        let val = json::parse(&text)?;
+        let obj = val.as_obj()?;
+        let case_hash = obj
+            .get("case_hash")
+            .ok_or_else(|| "missing `case_hash` in validation.json".to_owned())?
+            .as_str()?
+            .to_owned();
+        let mode = obj
+            .get("mode")
+            .ok_or_else(|| "missing `mode` in validation.json".to_owned())?
+            .as_str()?
+            .to_owned();
+        Ok(Self { case_hash, mode })
+    }
+}
+
 fn load_insights(dir: &Path) -> Result<Vec<String>, String> {
     let p = dir.join("insights.json");
     if !p.exists() {
@@ -379,7 +430,17 @@ fn cmd_archive_init(args: &[String]) -> ExitCode {
         }
     };
     let case = match load_case_opt(case_path, case_inline) {
-        Ok(c) => c,
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            println!(
+                "{}",
+                err_json(
+                    "args",
+                    "archive init requires --case or --case-json to establish an immutable validation contract"
+                )
+            );
+            return ExitCode::FAILURE;
+        }
         Err(e) => {
             println!("{}", err_json("case", &e));
             return ExitCode::FAILURE;
@@ -390,57 +451,81 @@ fn cmd_archive_init(args: &[String]) -> ExitCode {
     } else {
         FloatMode::Ptx
     };
-    let mut seed_baseline_global: Option<Vec<u8>> = None;
-    if let Some(ref c) = case {
-        let (global, _) = match run_cpu_case(&module, kernel, c, mode) {
-            Ok(v) => v,
-            Err(e) => {
-                println!("{}", err_json("interp", &e));
+    let mode_label = if g13_mode { "g13" } else { "ptx" };
+    let (seed_baseline_global, _) = match run_cpu_case(&module, kernel, &case, mode) {
+        Ok(v) => v,
+        Err(e) => {
+            println!("{}", err_json("interp", &e));
+            return ExitCode::FAILURE;
+        }
+    };
+    if case.check.is_some() {
+        match verify_output_against_case(&case, &seed_baseline_global, None) {
+            Ok(rep) if rep.ok => {}
+            Ok(rep) => {
+                println!(
+                    "{}",
+                    err_json(
+                        "interp",
+                        &format!("seed mismatch (max_ulp={})", rep.max_ulp)
+                    )
+                );
                 return ExitCode::FAILURE;
             }
-        };
-        if c.check.is_some() {
-            match verify_output_against_case(c, &global, None) {
-                Ok(rep) if rep.ok => {}
-                Ok(rep) => {
-                    println!(
-                        "{}",
-                        err_json(
-                            "interp",
-                            &format!("seed mismatch (max_ulp={})", rep.max_ulp)
-                        )
-                    );
-                    return ExitCode::FAILURE;
-                }
-                Err(e) => {
-                    println!("{}", err_json("check", &e));
-                    return ExitCode::FAILURE;
-                }
+            Err(e) => {
+                println!("{}", err_json("check", &e));
+                return ExitCode::FAILURE;
             }
         }
-        seed_baseline_global = Some(global);
     }
 
-    let metrics = match compile_for_g13(kernel, opt_level, case_tg_threads(case.as_ref())) {
+    let metrics = match compile_for_g13(kernel, opt_level, case_tg_threads(Some(&case))) {
         Ok(m) => m,
         Err(e) => {
             println!("{}", err_json("codegen", &e));
             return ExitCode::FAILURE;
         }
     };
+    match run_agx_sim_differential(kernel, &metrics, &case, &seed_baseline_global) {
+        Ok(rep) if rep.ok => {}
+        Ok(rep) => {
+            println!(
+                "{}",
+                err_json(
+                    "sim_diff",
+                    &format!("seed tier1 sim diverged (sim_ulp={})", rep.max_ulp)
+                )
+            );
+            return ExitCode::FAILURE;
+        }
+        Err(e) => {
+            println!("{}", err_json("sim_diff", &e));
+            return ExitCode::FAILURE;
+        }
+    }
 
     let archive_dir = Path::new(dir_str);
     if let Err(e) = fs::create_dir_all(archive_dir.join("elites")) {
         println!("{}", err_json("write", &format!("create archive dir: {e}")));
         return ExitCode::FAILURE;
     }
-    if let Some(ref base_out) = seed_baseline_global
-        && let Err(e) = fs::write(archive_dir.join("baseline_out.bin"), base_out)
-    {
-        println!(
-            "{}",
-            err_json("write", &format!("write baseline_out.bin: {e}"))
-        );
+    let kir_text = module.to_string();
+    for (fname, bytes) in [
+        ("baseline.kir", kir_text.as_bytes()),
+        ("baseline.case.json", case.raw_json.as_bytes()),
+        ("baseline_out.bin", seed_baseline_global.as_slice()),
+    ] {
+        if let Err(e) = fs::write(archive_dir.join(fname), bytes) {
+            println!("{}", err_json("write", &format!("write {fname}: {e}")));
+            return ExitCode::FAILURE;
+        }
+    }
+    let contract = ValidationContract {
+        case_hash: case_contract_hash(&case, mode_label),
+        mode: mode_label.to_owned(),
+    };
+    if let Err(e) = contract.save(archive_dir) {
+        println!("{}", err_json("write", &e));
         return ExitCode::FAILURE;
     }
 
@@ -539,8 +624,8 @@ fn eval_ingest_cand(
         Some(
             pack_uniform_template_for_live(
                 kernel,
-                metrics.silicon.uniform_regs,
-                metrics.silicon.ntid_uniform_base,
+                metrics.uniform_regs,
+                metrics.ntid_uniform_base,
                 c,
             )
             .map_err(|e| ("case", e))?,
@@ -634,51 +719,82 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let case = match load_case_opt(case_path, case_inline) {
-        Ok(c) => c,
+    let contract = match ValidationContract::load(archive_dir) {
+        Ok(v) => v,
+        Err(e) => {
+            println!("{}", err_json("archive", &e));
+            return ExitCode::FAILURE;
+        }
+    };
+    let mode_label = if g13_mode { "g13" } else { "ptx" };
+    if mode_label != contract.mode {
+        println!(
+            "{}",
+            err_json(
+                "case",
+                &format!(
+                    "float mode `{mode_label}` does not match archive contract mode `{}`",
+                    contract.mode
+                )
+            )
+        );
+        return ExitCode::FAILURE;
+    }
+
+    // Load explicit `--case` if provided (and verify it matches the immutable archive contract),
+    // otherwise automatically load `<archive>/baseline.case.json` so validation can never be skipped.
+    let case: CaseSpec = match load_case_opt(case_path, case_inline) {
+        Ok(Some(c)) => {
+            let h = case_contract_hash(&c, mode_label);
+            if h != contract.case_hash {
+                println!(
+                    "{}",
+                    err_json(
+                        "case",
+                        "supplied --case differs from archive baseline.case.json; omit --case to reuse archive contract or init a new archive"
+                    )
+                );
+                return ExitCode::FAILURE;
+            }
+            c
+        }
+        Ok(None) => {
+            let raw = match fs::read_to_string(archive_dir.join("baseline.case.json")) {
+                Ok(s) => s,
+                Err(e) => {
+                    println!(
+                        "{}",
+                        err_json("archive", &format!("read baseline.case.json: {e}"))
+                    );
+                    return ExitCode::FAILURE;
+                }
+            };
+            match load_case(&raw) {
+                Ok(c) => c,
+                Err(e) => {
+                    println!("{}", err_json("case", &e));
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
         Err(e) => {
             println!("{}", err_json("case", &e));
             return ExitCode::FAILURE;
         }
     };
-    if live_run && case.is_none() {
-        println!(
-            "{}",
-            err_json("args", "--live requires --case or --case-json")
-        );
-        return ExitCode::FAILURE;
-    }
 
-    // Load persisted seed baseline output for mandatory equivalence checking whenever `--case`
-    // omits an explicit `check` block.
-    let baseline_path = archive_dir.join("baseline_out.bin");
-    let baseline_ref: Option<Vec<u8>> = if baseline_path.exists() {
-        match fs::read(&baseline_path) {
-            Ok(b) => Some(b),
-            Err(e) => {
-                println!(
-                    "{}",
-                    err_json("archive", &format!("read baseline_out.bin: {e}"))
-                );
-                return ExitCode::FAILURE;
-            }
+    let baseline_ref: Vec<u8> = match fs::read(archive_dir.join("baseline_out.bin")) {
+        Ok(b) => b,
+        Err(e) => {
+            println!(
+                "{}",
+                err_json("archive", &format!("read baseline_out.bin: {e}"))
+            );
+            return ExitCode::FAILURE;
         }
-    } else {
-        None
     };
-    if let Some(ref c) = case
-        && c.check.is_none()
-        && baseline_ref.is_none()
-    {
-        println!(
-            "{}",
-            err_json(
-                "case",
-                "archive ingest requires either case.check or baseline_out.bin from `archive init --case`"
-            )
-        );
-        return ExitCode::FAILURE;
-    }
+    let case = Some(case);
+    let baseline_ref = Some(baseline_ref);
 
     let elites_snapshot = state.elites.clone();
     let candidates = match load_candidates_with_resolver(source_arg, |parent_ref| {
@@ -789,7 +905,7 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
             if let Some((ref tmpl, ref rebase)) = ev.uniform_template {
                 live_inputs.push(LiveKernelInput {
                     id: ev.id.clone(),
-                    kernel: ev.metrics.silicon.clone(),
+                    binary: ev.metrics.silicon.clone(),
                     grid: c.launch.grid,
                     block: c.launch.block,
                     uniform_template: tmpl.clone(),

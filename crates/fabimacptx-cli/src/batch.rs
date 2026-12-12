@@ -356,8 +356,8 @@ fn eval_one_candidate(
     let uniform_template = if need_live_prep && let Some(c) = case {
         match pack_uniform_template_for_live(
             kernel,
-            metrics.silicon.uniform_regs,
-            metrics.silicon.ntid_uniform_base,
+            metrics.uniform_regs,
+            metrics.ntid_uniform_base,
             c,
         ) {
             Ok(v) => Some(v),
@@ -629,7 +629,7 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
             if let Some((ref tmpl, ref rebase)) = s.uniform_template {
                 live_inputs.push(LiveKernelInput {
                     id: s.id.clone(),
-                    kernel: s.metrics.silicon.clone(),
+                    binary: s.metrics.silicon.clone(),
                     grid: c.launch.grid,
                     block: c.launch.block,
                     uniform_template: tmpl.clone(),

@@ -739,3 +739,157 @@ end
     assert!(contract_out.contains("\"sim_ok\":true"), "{contract_out}");
     assert!(contract_out.contains("\"fma_fused\":1"), "{contract_out}");
 }
+
+#[test]
+fn second_review_regressions_address_scaling_archive_contract_mem_barriers_and_flag_order() {
+    let ex = examples_dir();
+    let vec_add_src = std::fs::read_to_string(ex.join("vec_add.kir")).expect("read vec_add.kir");
+    let saxpy_src = std::fs::read_to_string(ex.join("saxpy.kir")).expect("read saxpy.kir");
+    let saxpy_case = ex.join("saxpy.case.json");
+
+    // P0.4: Unrepresentable silicon address scaling (`base + idx * 1` or `base + idx * 2` on
+    // 32-bit loads) MUST be rejected rather than silently collapsing to `base + idx * 4`.
+    let scale_1_kir = vec_add_src.replace("%14:i64 = const 0x4", "%14:i64 = const 0x1");
+    let scale_2_kir = vec_add_src.replace("%14:i64 = const 0x4", "%14:i64 = const 0x2");
+    for (label, src) in [("scale1", &scale_1_kir), ("scale2", &scale_2_kir)] {
+        let (ok, out, _) = run_cli(&["eval", "-"], Some(src));
+        assert!(!ok, "{label} must be rejected: {out}");
+        assert!(out.contains("\"stage\":\"codegen\""), "{out}");
+        assert!(out.contains("shift"), "{out}");
+    }
+
+    // P0.5: Archive validation contract closes all three gaps:
+    // (1) omitting `--case` on ingest automatically uses `baseline.case.json` and rejects copy-A,
+    // (2) renaming input B to `z_in` (sorts after output `c`) STILL rejects copy-A (full-memory compare),
+    // (3) changing input data after `archive init` is rejected as a contract mismatch.
+    let renamed_case = r#"{"grid":[1,1,1],"block":[8,1,1],"bufs":{"a":{"f32_lin":[1.0,1.0,8]},"c":{"zeros":32},"z_in":{"f32_fill":[10.0,8]}},"params":[{"buf":"a"},{"buf":"z_in"},{"buf":"c"}]}"#;
+    let changed_case = r#"{"grid":[1,1,1],"block":[8,1,1],"bufs":{"a":{"f32_lin":[9.0,1.0,8]},"c":{"zeros":32},"z_in":{"f32_fill":[10.0,8]}},"params":[{"buf":"a"},{"buf":"z_in"},{"buf":"c"}]}"#;
+    let copy_a_src = vec_add_src
+        .replace(
+            "  %22:f32 = alu add false false rne false false %18 %21\n",
+            "",
+        )
+        .replace("= store gpu relaxed %24 %22", "= store gpu relaxed %24 %18");
+    let esc = |s: &str| {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for ch in s.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    };
+    let copy_ndjson = format!("{{\"id\":\"cheat_copy_a\",\"src\":{}}}\n", esc(&copy_a_src));
+
+    let arch_dir = std::env::temp_dir().join("fabimacptx_p05_contract_test");
+    let _ = std::fs::remove_dir_all(&arch_dir);
+    let arch_str = arch_dir.to_str().expect("arch_dir");
+
+    let (ok, init_out, _) = run_cli(
+        &[
+            "archive",
+            "init",
+            arch_str,
+            "--seed",
+            ex.join("vec_add.kir").to_str().expect("path"),
+            "--case-json",
+            renamed_case,
+            "--g13",
+        ],
+        None,
+    );
+    assert!(ok, "archive init failed: {init_out}");
+    assert!(arch_dir.join("baseline.kir").is_file());
+    assert!(arch_dir.join("baseline.case.json").is_file());
+    assert!(arch_dir.join("validation.json").is_file());
+
+    // Gap 1 + Gap 2: omit `--case` AND input buffer `z_in` sorts after output `c` -> MUST reject!
+    let (ok, ing_omit, _) = run_cli(
+        &["archive", "ingest", arch_str, "-", "--g13"],
+        Some(&copy_ndjson),
+    );
+    assert!(ok, "ingest failed unexpectedly: {ing_omit}");
+    assert!(ing_omit.contains("\"accepted\":0"), "{ing_omit}");
+    assert!(ing_omit.contains("\"interp\":1"), "{ing_omit}");
+
+    // Gap 3: changed input data on ingest MUST be rejected at `case` stage.
+    let (ok, ing_changed, _) = run_cli(
+        &[
+            "archive",
+            "ingest",
+            arch_str,
+            "-",
+            "--case-json",
+            changed_case,
+            "--g13",
+        ],
+        Some(&copy_ndjson),
+    );
+    assert!(!ok, "changed case must be rejected: {ing_changed}");
+    assert!(ing_changed.contains("\"stage\":\"case\""), "{ing_changed}");
+    let _ = std::fs::remove_dir_all(&arch_dir);
+
+    // P0.6: System-scope release/acquire, volatile loads, and `barrier arrive` MUST be rejected.
+    let sys_rel = vec_add_src.replace("= store gpu relaxed", "= store sys release");
+    let sys_acq = vec_add_src.replace("%18:f32 = load gpu relaxed", "%18:f32 = load sys acquire");
+    let vol_ld = vec_add_src.replace("%18:f32 = load gpu relaxed", "%18:f32 = load gpu volatile");
+    let bar_arrive = vec_add_src.replace(
+        "  ret\n",
+        "  %25:i32 = const 0x0\n  %26:i32 = const 0x20\n  = barrier arrive true true %25 %26\n  ret\n",
+    );
+    for (label, src) in [
+        ("sys_release", &sys_rel),
+        ("sys_acquire", &sys_acq),
+        ("volatile", &vol_ld),
+        ("barrier_arrive", &bar_arrive),
+    ] {
+        let (ok, out, _) = run_cli(&["eval", "-"], Some(src));
+        assert!(!ok, "{label} must be rejected: {out}");
+        assert!(out.contains("\"stage\":\"codegen\""), "{out}");
+    }
+
+    // P1.5: `--fp strict --O2` and `--O2 --fp strict` must both disable FMA contraction.
+    let unfused_saxpy = saxpy_src
+        .replace(
+            "%26:f32 = alu fma false false rne false false %5 %22 %25",
+            "%26:f32 = alu mul false false rne false false %5 %22\n  %27:f32 = alu add false false rne false false %26 %25",
+        )
+        .replace(
+            "= store gpu relaxed %24 %26",
+            "= store gpu relaxed %24 %27",
+        );
+    let (ok1, o1, _) = run_cli(
+        &[
+            "eval",
+            "-",
+            "--case",
+            saxpy_case.to_str().expect("path"),
+            "--g13",
+            "--O2",
+            "--fp",
+            "strict",
+        ],
+        Some(&unfused_saxpy),
+    );
+    let (ok2, o2, _) = run_cli(
+        &[
+            "eval",
+            "-",
+            "--case",
+            saxpy_case.to_str().expect("path"),
+            "--g13",
+            "--fp",
+            "strict",
+            "--O2",
+        ],
+        Some(&unfused_saxpy),
+    );
+    assert!(ok1 && ok2, "flag order eval failed: {o1} / {o2}");
+    assert!(o1.contains("\"fma_fused\":0"), "{o1}");
+    assert!(o2.contains("\"fma_fused\":0"), "{o2}");
+}

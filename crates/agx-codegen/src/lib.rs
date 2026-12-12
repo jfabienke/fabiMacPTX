@@ -32,7 +32,8 @@ pub use isa::{
 };
 pub use lower_kir::{
     LowerConfig, LowerError, LoweredKernel, LoweredSiliconKernel, compile_ptx_to_silicon,
-    lower_kir_kernel, lower_kir_to_silicon, lower_kir_to_silicon_bundle, validate_g13_capabilities,
+    compile_ptx_to_silicon_bundle, lower_kir_kernel, lower_kir_to_silicon,
+    lower_kir_to_silicon_bundle, validate_g13_capabilities,
 };
 pub use mir::{VBase, VBlock, VInst, VProgram, VReg, VSrc, VTerm};
 pub use opt::{

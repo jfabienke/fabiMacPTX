@@ -10,7 +10,10 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use agx_codegen::{AgxBinary, UscDescriptor, VerifyLimits, decode_program, verify_program};
+use agx_codegen::{
+    AgxBinary, SiliconBinary, USC_DESCRIPTOR_LEN, UscDescriptor, VerifyLimits, decode_program,
+    verify_program,
+};
 
 use crate::cdm::{
     CdmError, CdmVerifyReport, SILICON_CDM_ACTIVE_BYTES, SILICON_CDM_BARRIER_WORD,
@@ -448,22 +451,14 @@ pub fn verify_compute_submission_with_cdm(
         .map_err(SubmitVerifyError::CdmStreamInvalid)
 }
 
-/// Pre-submit verifier for a silicon-encoded Apple G13 `S3` single-dispatch compute submission.
-///
-/// Enforces every ownership, segment-list membership, 23-byte USC descriptor, Pool 1 code-heap,
-/// Pool 1 pipeline-heap, shader-termination (`wait 0; stop`), and silicon 40-byte CDM stream
-/// invariant prior to `IOConnectTrap4(idx = 0)`.
-///
-/// # Errors
-/// Returns [`SubmitVerifyError`] if any address, resource binding, descriptor, shader, or CDM
-/// check fails.
 #[allow(clippy::too_many_arguments)]
-pub fn verify_silicon_compute_submission(
+fn verify_silicon_raw_submission(
     hw_hdr: &HardwareKernelCommandHeader,
     compute_cmd: &ComputeHardwareKernelCommand,
     seg_list: &BuiltSegmentList,
     owned: &[MemoryRange],
-    shader: &AgxBinary,
+    shader_code: &[u8],
+    usc_descriptor: &[u8; USC_DESCRIPTOR_LEN],
     cdm_bytes: &[u8],
     pipeline_heap_base_va: u64,
     out_buf_va: u64,
@@ -517,7 +512,7 @@ pub fn verify_silicon_compute_submission(
     check_owned_and_listed("out_buf", out_buf_va, 16, owned, &listed)?;
 
     // Decode and verify 23-byte USC descriptor + Pool 1 shader code + Pool 5 uniform buffer.
-    let usc = UscDescriptor::decode(&shader.usc_descriptor)
+    let usc = UscDescriptor::decode(usc_descriptor)
         .map_err(|e| SubmitVerifyError::InvalidUscDescriptor(e.to_string()))?;
     let uniform_bytes = u64::from(usc.uniform_half_regs) * 2;
     check_owned_and_listed(
@@ -529,7 +524,7 @@ pub fn verify_silicon_compute_submission(
     )?;
 
     let shader_va = POOL1_USC_EXEC_BASE + u64::from(usc.shader_pc_offset);
-    let code_len = shader.code.len() as u64;
+    let code_len = shader_code.len() as u64;
     let code_owner =
         check_owned_and_listed("usc_shader_code", shader_va, code_len, owned, &listed)?;
     if !code_owner.is_code_heap {
@@ -540,16 +535,16 @@ pub fn verify_silicon_compute_submission(
     }
     // Silicon shader must be non-empty, 16-bit aligned, and terminate with either `wait 0/1; stop`
     // or `wait 0/1; pop_exec; stop` (for shaders with `if_icmp` predication).
-    let n = shader.code.len();
+    let n = shader_code.len();
     let ends_wait_stop = n >= 4
-        && shader.code[n - 4] == 0x38
-        && shader.code[n - 3] <= 1
-        && shader.code[n - 2..] == [0x88, 0x00];
+        && shader_code[n - 4] == 0x38
+        && shader_code[n - 3] <= 1
+        && shader_code[n - 2..] == [0x88, 0x00];
     let ends_wait_pop_stop = n >= 10
-        && shader.code[n - 10] == 0x38
-        && shader.code[n - 9] <= 1
-        && shader.code[n - 8] == 0x52
-        && shader.code[n - 2..] == [0x88, 0x00];
+        && shader_code[n - 10] == 0x38
+        && shader_code[n - 9] <= 1
+        && shader_code[n - 8] == 0x52
+        && shader_code[n - 2..] == [0x88, 0x00];
     if !n.is_multiple_of(2) || (!ends_wait_stop && !ends_wait_pop_stop) {
         return Err(SubmitVerifyError::ShaderVerifyFailed(
             "silicon G13 shader must end with wait 0/1; [pop_exec;] stop".to_owned(),
@@ -584,7 +579,7 @@ pub fn verify_silicon_compute_submission(
     check_owned_and_listed(
         "usc_pipeline_descriptor",
         pipeline_va,
-        shader.usc_descriptor.len() as u64,
+        usc_descriptor.len() as u64,
         owned,
         &listed,
     )?;
@@ -602,4 +597,63 @@ pub fn verify_silicon_compute_submission(
         ));
     }
     Ok(())
+}
+
+/// Pre-submit verifier for a typed [`SiliconBinary`] compute submission (preserves distinct
+/// silicon vs Tier-1 binary types all the way to IOGPU submission).
+///
+/// # Errors
+/// Returns [`SubmitVerifyError`] if any address, resource binding, descriptor, shader, or CDM
+/// check fails.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_silicon_binary_submission(
+    hw_hdr: &HardwareKernelCommandHeader,
+    compute_cmd: &ComputeHardwareKernelCommand,
+    seg_list: &BuiltSegmentList,
+    owned: &[MemoryRange],
+    shader: &SiliconBinary,
+    cdm_bytes: &[u8],
+    pipeline_heap_base_va: u64,
+    out_buf_va: u64,
+) -> Result<(), SubmitVerifyError> {
+    verify_silicon_raw_submission(
+        hw_hdr,
+        compute_cmd,
+        seg_list,
+        owned,
+        &shader.code,
+        &shader.usc_descriptor,
+        cdm_bytes,
+        pipeline_heap_base_va,
+        out_buf_va,
+    )
+}
+
+/// Pre-submit verifier for a silicon-encoded Apple G13 `S3` single-dispatch compute submission.
+///
+/// # Errors
+/// Returns [`SubmitVerifyError`] if any address, resource binding, descriptor, shader, or CDM
+/// check fails.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_silicon_compute_submission(
+    hw_hdr: &HardwareKernelCommandHeader,
+    compute_cmd: &ComputeHardwareKernelCommand,
+    seg_list: &BuiltSegmentList,
+    owned: &[MemoryRange],
+    shader: &AgxBinary,
+    cdm_bytes: &[u8],
+    pipeline_heap_base_va: u64,
+    out_buf_va: u64,
+) -> Result<(), SubmitVerifyError> {
+    verify_silicon_raw_submission(
+        hw_hdr,
+        compute_cmd,
+        seg_list,
+        owned,
+        &shader.code,
+        &shader.usc_descriptor,
+        cdm_bytes,
+        pipeline_heap_base_va,
+        out_buf_va,
+    )
 }

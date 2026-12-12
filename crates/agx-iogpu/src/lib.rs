@@ -12,7 +12,8 @@ pub mod wire;
 
 pub use builder::{
     BuiltSegmentList, MemoryRange, ResourceBinding, SubmitVerifyError, verify_compute_submission,
-    verify_compute_submission_with_cdm, verify_silicon_compute_submission,
+    verify_compute_submission_with_cdm, verify_silicon_binary_submission,
+    verify_silicon_compute_submission,
 };
 pub use cdm::{
     CdmBarrier, CdmBlockType, CdmDispatchMode, CdmError, CdmPacket, CdmStreamBuilder,

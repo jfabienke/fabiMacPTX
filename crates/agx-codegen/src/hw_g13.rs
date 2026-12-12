@@ -1561,7 +1561,10 @@ fn pack_si_dev_mem(
         MemFormat::U32 => 2,
         MemFormat::U64 => 2,
     };
-    let hw_shift = ir_shift.saturating_sub(fmt_log2);
+    if ir_shift < fmt_log2 {
+        return Err(CodecError::InvalidShift(ir_shift));
+    }
+    let hw_shift = ir_shift - fmt_log2;
     if hw_shift > 2 {
         return Err(CodecError::InvalidShift(ir_shift));
     }

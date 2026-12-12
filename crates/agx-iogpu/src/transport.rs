@@ -156,11 +156,11 @@ pub struct D2Report {
 /// Maximum distinct compiled silicon kernels evaluated in one live IOGPU session.
 pub const MAX_LIVE_BATCH_KERNELS: usize = 16;
 
-/// One compiled silicon G13 kernel plus launch geometry and uniform buffer template.
+/// One compiled silicon G13 binary plus launch geometry and uniform buffer template.
 #[derive(Clone, Debug)]
 pub struct LiveKernelInput {
     pub id: String,
-    pub kernel: agx_codegen::LoweredKernel,
+    pub binary: agx_codegen::SiliconBinary,
     /// Workgroup counts (`[gx, gy, gz]`, CUDA-style).
     pub grid: [u32; 3],
     /// Threads per workgroup (`[bx, by, bz]`).
@@ -204,7 +204,7 @@ pub struct LiveBatchReport {
 /// Returns [`TransportError::PreSubmitRejected`] if descriptor decode/encode, grid multiplication,
 /// or CDM validation fails.
 pub fn prepare_live_kernel_slot(
-    binary: &agx_codegen::AgxBinary,
+    binary: &agx_codegen::SiliconBinary,
     uniform_gpu_va: u64,
     shader_pc_offset: u32,
     pipeline_offset: u32,
@@ -212,7 +212,7 @@ pub fn prepare_live_kernel_slot(
     block: [u32; 3],
 ) -> Result<
     (
-        agx_codegen::AgxBinary,
+        agx_codegen::SiliconBinary,
         [u8; crate::cdm::SILICON_CDM_PADDED_BYTES],
     ),
     TransportError,
@@ -3209,7 +3209,7 @@ EXIT:
         use std::time::{Duration, Instant};
 
         use crate::builder::{
-            BuiltSegmentList, MemoryRange, ResourceBinding, verify_silicon_compute_submission,
+            BuiltSegmentList, MemoryRange, ResourceBinding, verify_silicon_binary_submission,
         };
         use crate::cdm::SILICON_CDM_ACTIVE_BYTES;
         use crate::wire::{
@@ -3239,11 +3239,11 @@ EXIT:
         }
         let iters = timed_iters.clamp(1, 128);
         for k in kernels {
-            if k.kernel.binary.code.len() > CODE_STRIDE as usize {
+            if k.binary.code.len() > CODE_STRIDE as usize {
                 return Err(TransportError::PreSubmitRejected(format!(
                     "kernel `{}` code {} B exceeds slot stride {} B",
                     k.id,
-                    k.kernel.binary.code.len(),
+                    k.binary.code.len(),
                     CODE_STRIDE
                 )));
             }
@@ -3474,7 +3474,7 @@ EXIT:
             let code_slot_off = (slot as u32) * CODE_STRIDE;
             let pipe_slot_off = (slot as u32) * PIPE_STRIDE;
             let (patched_bin, cdm) = super::prepare_live_kernel_slot(
-                &k.kernel.binary,
+                &k.binary,
                 res_uniform.gpu_va,
                 base_code_off + code_slot_off,
                 base_pipe_off + pipe_slot_off,
@@ -3486,7 +3486,7 @@ EXIT:
                 &k.rebase_offsets,
                 res_global.gpu_va,
             )?;
-            verify_silicon_compute_submission(
+            verify_silicon_binary_submission(
                 &hw_hdr,
                 &compute_cmd,
                 &verify_seg,

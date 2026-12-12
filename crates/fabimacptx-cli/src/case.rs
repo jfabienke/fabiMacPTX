@@ -26,10 +26,11 @@ pub struct CheckSpec {
 pub struct CaseSpec {
     pub launch: Launch,
     pub buffers: BTreeMap<String, (u64, usize)>,
+    pub buffer_formats: BTreeMap<String, CheckFormat>,
     pub global_init: Vec<u8>,
     pub params_raw: Vec<Val>,
     pub check: Option<CheckSpec>,
-    pub compare_buf: Option<(String, CheckFormat)>,
+    pub raw_json: String,
 }
 
 #[derive(Clone, Debug)]
@@ -161,8 +162,8 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
     };
 
     let mut buffers = BTreeMap::new();
+    let mut buffer_formats = BTreeMap::new();
     let mut global_init = Vec::new();
-    let mut last_buf: Option<(String, CheckFormat)> = None;
     if let Some(bufs_val) = obj.get("bufs") {
         for (name, spec) in bufs_val.as_obj()? {
             // 256-byte align each buffer inside global memory.
@@ -173,7 +174,7 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
             let len = bytes.len();
             global_init.extend_from_slice(&bytes);
             buffers.insert(name.clone(), (off, len));
-            last_buf = Some((name.clone(), fmt));
+            buffer_formats.insert(name.clone(), fmt);
         }
     }
 
@@ -182,7 +183,6 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
         None => Vec::new(),
     };
 
-    let mut compare_buf = last_buf;
     let check = if let Some(chk_val) = obj.get("check") {
         let chk_obj = chk_val.as_obj()?;
         let buf_name = chk_obj
@@ -198,7 +198,6 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
             None => 0,
         };
         let (expected, format) = decode_buf_spec(chk_val)?;
-        compare_buf = Some((buf_name.clone(), format.clone()));
         Some(CheckSpec {
             buf_name,
             format,
@@ -217,10 +216,11 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
             step_limit,
         },
         buffers,
+        buffer_formats,
         global_init,
         params_raw,
         check,
-        compare_buf,
+        raw_json: json_text.to_owned(),
     })
 }
 
@@ -374,6 +374,51 @@ pub fn compare_bytes(
                     is_f32,
                 });
             }
+        }
+    }
+    Ok(CompareReport {
+        ok: mismatches == 0,
+        max_ulp,
+        mismatches,
+        first,
+    })
+}
+
+/// Compares **all** buffers declared in `case` (using each buffer's declared [`CheckFormat`]) so
+/// equivalence never depends on alphabetical buffer naming when `case.check` is omitted.
+pub fn compare_all_buffers(
+    case: &CaseSpec,
+    expected_global: &[u8],
+    got_global: &[u8],
+    max_ulp_allowed: u32,
+) -> Result<CompareReport, String> {
+    if case.buffers.is_empty() {
+        return compare_bytes(
+            expected_global,
+            got_global,
+            &CheckFormat::U32,
+            max_ulp_allowed,
+        );
+    }
+    let mut max_ulp: u32 = 0;
+    let mut mismatches: usize = 0;
+    let mut first: Option<Mismatch> = None;
+
+    for (name, &(off, len)) in &case.buffers {
+        let fmt = case.buffer_formats.get(name).unwrap_or(&CheckFormat::U32);
+        let exp = expected_global
+            .get(off as usize..off as usize + len)
+            .ok_or_else(|| format!("expected buffer `{name}` out of bounds"))?;
+        let got = got_global
+            .get(off as usize..off as usize + len)
+            .ok_or_else(|| format!("got buffer `{name}` out of bounds"))?;
+        let rep = compare_bytes(exp, got, fmt, max_ulp_allowed)?;
+        if rep.max_ulp > max_ulp {
+            max_ulp = rep.max_ulp;
+        }
+        mismatches += rep.mismatches;
+        if first.is_none() && rep.first.is_some() {
+            first = rep.first;
         }
     }
     Ok(CompareReport {

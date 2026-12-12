@@ -136,10 +136,7 @@ Available probe stages: `s1` (read-only capabilities), `s2` (queue/ring/shmem li
 - Hand-assembled threadgroup shared memory (`threadgroup_store` / `threadgroup_load` / `threadgroup_barrier`) across SIMD-groups (`256 B` reverse, `1024/1024` bit-exact)
 - Multi-buffer compute dispatches, `invalidateICache` (`sel 0x110`), 4-slot `seg_shmem` ring, and `IOSharedDataQueue` ring wraparound
 
-**Planned next:**
-- Generic `ptr.shared` KIR lowering, SSA destruction / structured control flow, and counted loops (`while_icmp` / backward branches) & 2D/3D grids (`ctaid.y`, `tid.y`) for PTX-compiled tiled SGEMM
-- Independent silicon-level instruction verifier (beyond descriptor/ownership/termination checks)
-- Additional Apple Silicon generations (`G14`/`G15`/`G16`) and macOS build profiles
+See the [project roadmap](docs/roadmap.md) for Apple GPU milestones, planned AMD and SPIR-V backends, and the criteria for stabilizing KIR.
 
 ---
 

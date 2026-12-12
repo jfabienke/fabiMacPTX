@@ -16,16 +16,16 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use agx_codegen::{
-    AgxBinary, FpPolicy, G13Occupancy, InstMix, LowerConfig, LoweredKernel, OptLevel, OptTune,
-    SchedulePolicy, ScoreboardPolicy, SimMemory, classify_inst_mix, estimate_binary_cycles,
-    fnv1a64, g13_occupancy, lower_kir_to_silicon_bundle, simulate_binary,
+    AgxBinary, FpPolicy, G13Occupancy, InstMix, LowerConfig, OptLevel, OptTune, SchedulePolicy,
+    ScoreboardPolicy, SiliconBinary, SimMemory, classify_inst_mix, estimate_binary_cycles, fnv1a64,
+    g13_occupancy, lower_kir_to_silicon_bundle, simulate_binary,
 };
 use agx_iogpu::transport::{LiveKernelInput, rebase_uniform_buffer, run_live_kir_batch};
 use kir::interp::{FloatMode, run_with_float_mode, static_memory};
 use kir::ir::{Kernel, Module};
 
 use crate::case::{
-    CaseSpec, CheckFormat, CompareReport, compare_bytes, load_case, pack_params_for_kernel,
+    CaseSpec, CompareReport, compare_all_buffers, compare_bytes, load_case, pack_params_for_kernel,
     pack_uniform_template_for_live,
 };
 use crate::json::{escape, hex_encode};
@@ -112,7 +112,8 @@ fn format_mismatch_field(rep: &CompareReport) -> String {
 #[derive(Clone)]
 pub(crate) struct CompileMetrics {
     pub tier1_binary: AgxBinary,
-    pub silicon: LoweredKernel,
+    pub silicon: SiliconBinary,
+    pub ntid_uniform_base: u8,
     pub si_bytes: usize,
     pub gprs: u8,
     pub occ: G13Occupancy,
@@ -159,12 +160,14 @@ pub(crate) fn compile_for_g13(
     let si_bytes = bundle.silicon.code.len();
     let gprs = bundle.silicon.gpr_count;
     let uniform_regs = bundle.tier1.uniform_regs;
+    let ntid_uniform_base = bundle.tier1.ntid_uniform_base;
     let fma_fused = bundle.tier1.opt_report.peephole.fmas_fused;
     let dce = bundle.tier1.opt_report.peephole.dead_insts_removed;
-    let silicon = bundle.to_live_lowered_kernel();
 
     Ok(CompileMetrics {
         tier1_binary: bundle.tier1.binary,
+        silicon: bundle.silicon,
+        ntid_uniform_base,
         si_bytes,
         gprs,
         occ,
@@ -179,7 +182,6 @@ pub(crate) fn compile_for_g13(
         compile_us,
         code_hash,
         si_hex,
-        silicon,
     })
 }
 
@@ -193,12 +195,8 @@ pub(crate) fn run_agx_sim_differential(
     cpu_ref: &[u8],
 ) -> Result<CompareReport, String> {
     const SIM_BASE_VA: u64 = 0x15_0000_0000;
-    let (tmpl, rebase) = pack_uniform_template_for_live(
-        kernel,
-        cm.silicon.uniform_regs,
-        cm.silicon.ntid_uniform_base,
-        case,
-    )?;
+    let (tmpl, rebase) =
+        pack_uniform_template_for_live(kernel, cm.uniform_regs, cm.ntid_uniform_base, case)?;
     let rebased = rebase_uniform_buffer(&tmpl, &rebase, SIM_BASE_VA).map_err(|e| e.to_string())?;
     let mut uniforms = Vec::with_capacity(rebased.len() / 4);
     for chunk in rebased.as_chunks::<4>().0 {
@@ -226,8 +224,8 @@ pub(crate) fn run_agx_sim_differential(
     } else {
         0
     };
-    if let Some((ref name, ref fmt)) = case.compare_buf
-        && let Some(&(off, len)) = case.buffers.get(name)
+    if let Some(ref chk) = case.check
+        && let Some(&(off, len)) = case.buffers.get(&chk.buf_name)
     {
         let exp = cpu_ref
             .get(off as usize..off as usize + len)
@@ -236,9 +234,9 @@ pub(crate) fn run_agx_sim_differential(
             .device
             .get(off as usize..off as usize + len)
             .ok_or_else(|| "sim device buffer out of bounds".to_owned())?;
-        return compare_bytes(exp, got, fmt, allowed_ulp);
+        return compare_bytes(exp, got, &chk.format, allowed_ulp);
     }
-    compare_bytes(cpu_ref, &sim_mem.device, &CheckFormat::U32, allowed_ulp)
+    compare_all_buffers(case, cpu_ref, &sim_mem.device, allowed_ulp)
 }
 
 pub(crate) fn case_tg_threads(case: Option<&CaseSpec>) -> u32 {
@@ -265,18 +263,7 @@ pub(crate) fn verify_output_against_case(
         return compare_bytes(&chk.expected, slice, &chk.format, chk.max_ulp);
     }
     if let Some(ref_global) = cpu_ref {
-        if let Some((ref name, ref fmt)) = case.compare_buf
-            && let Some(&(off, len)) = case.buffers.get(name)
-        {
-            let exp = ref_global
-                .get(off as usize..off as usize + len)
-                .ok_or_else(|| "compare buffer out of bounds".to_owned())?;
-            let got = got_global
-                .get(off as usize..off as usize + len)
-                .ok_or_else(|| "compare buffer out of bounds".to_owned())?;
-            return compare_bytes(exp, got, fmt, 0);
-        }
-        return compare_bytes(ref_global, got_global, &CheckFormat::U32, 0);
+        return compare_all_buffers(case, ref_global, got_global, 0);
     }
     Ok(CompareReport {
         ok: true,
@@ -415,9 +402,10 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     let mut case_path: Option<&str> = None;
     let mut case_inline: Option<&str> = None;
     let mut g13_mode = false;
-    let mut opt_level = OptLevel::O2 { unroll_factor: 4 };
-    let mut opt_label = "O2";
-    let mut custom_tune: Option<OptTune> = None;
+    let mut base_o0 = false;
+    let mut sched_opt: Option<SchedulePolicy> = None;
+    let mut sb_opt: Option<ScoreboardPolicy> = None;
+    let mut fp_opt: Option<FpPolicy> = None;
     let mut interp_only = false;
     let mut show_hex = false;
     let mut live_run = false;
@@ -440,16 +428,8 @@ fn cmd_eval(args: &[String]) -> ExitCode {
             }
             "--g13" => g13_mode = true,
             "--ptx" => g13_mode = false,
-            "--O0" => {
-                opt_level = OptLevel::O0;
-                opt_label = "O0";
-                custom_tune = None;
-            }
-            "--O2" => {
-                opt_level = OptLevel::O2 { unroll_factor: 4 };
-                opt_label = "O2";
-                custom_tune = None;
-            }
+            "--O0" => base_o0 = true,
+            "--O2" => base_o0 = false,
             "--sched" => {
                 i += 1;
                 let sched = match args.get(i).map(String::as_str) {
@@ -465,11 +445,7 @@ fn cmd_eval(args: &[String]) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 };
-                let mut t = custom_tune.unwrap_or_default();
-                t.schedule = sched;
-                custom_tune = Some(t);
-                opt_level = OptLevel::Custom(t);
-                opt_label = "custom";
+                sched_opt = Some(sched);
             }
             "--sb" => {
                 i += 1;
@@ -482,11 +458,7 @@ fn cmd_eval(args: &[String]) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 };
-                let mut t = custom_tune.unwrap_or_default();
-                t.scoreboard = sb;
-                custom_tune = Some(t);
-                opt_level = OptLevel::Custom(t);
-                opt_label = "custom";
+                sb_opt = Some(sb);
             }
             "--fp" => {
                 i += 1;
@@ -499,11 +471,7 @@ fn cmd_eval(args: &[String]) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 };
-                let mut t = custom_tune.unwrap_or_default();
-                t.fp_policy = fp;
-                custom_tune = Some(t);
-                opt_level = OptLevel::Custom(t);
-                opt_label = "custom";
+                fp_opt = Some(fp);
             }
             "--interp-only" => interp_only = true,
             "--hex" => show_hex = true,
@@ -526,6 +494,37 @@ fn cmd_eval(args: &[String]) -> ExitCode {
         }
         i += 1;
     }
+
+    // Resolve effective optimization configuration once after parsing so flag order never
+    // silently overrides `--fp`, `--sched`, or `--sb`.
+    let has_custom_tune = sched_opt.is_some() || sb_opt.is_some() || fp_opt.is_some();
+    if base_o0 && has_custom_tune {
+        println!(
+            "{}",
+            err_json(
+                "args",
+                "--O0 cannot be combined with --sched, --sb, or --fp"
+            )
+        );
+        return ExitCode::FAILURE;
+    }
+    let (opt_level, opt_label) = if base_o0 {
+        (OptLevel::O0, "O0")
+    } else if has_custom_tune {
+        let mut tune = OptTune::default();
+        if let Some(s) = sched_opt {
+            tune.schedule = s;
+        }
+        if let Some(sb) = sb_opt {
+            tune.scoreboard = sb;
+        }
+        if let Some(fp) = fp_opt {
+            tune.fp_policy = fp;
+        }
+        (OptLevel::Custom(tune), "custom")
+    } else {
+        (OptLevel::O2 { unroll_factor: 4 }, "O2")
+    };
 
     let Some(path) = input else {
         println!(
@@ -673,8 +672,8 @@ fn cmd_eval(args: &[String]) -> ExitCode {
         };
         let (uniform_template, rebase_offsets) = match pack_uniform_template_for_live(
             kernel,
-            cm.silicon.uniform_regs,
-            cm.silicon.ntid_uniform_base,
+            cm.uniform_regs,
+            cm.ntid_uniform_base,
             c,
         ) {
             Ok(v) => v,
@@ -685,7 +684,7 @@ fn cmd_eval(args: &[String]) -> ExitCode {
         };
         let input = LiveKernelInput {
             id: kernel.name.clone(),
-            kernel: cm.silicon.clone(),
+            binary: cm.silicon.clone(),
             grid: c.launch.grid,
             block: c.launch.block,
             uniform_template,
@@ -883,19 +882,18 @@ fn cmd_diff(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let (bname, fmt) = match &c.compare_buf {
-            Some((n, f)) => (n.as_str(), f.clone()),
-            None => ("", CheckFormat::U32),
-        };
-        let (slice_a, slice_b) = if let Some(&(off, len)) = c.buffers.get(bname) {
-            (
+        let rep = match if let Some(ref chk) = c.check
+            && let Some(&(off, len)) = c.buffers.get(&chk.buf_name)
+        {
+            compare_bytes(
                 &ga[off as usize..off as usize + len],
                 &gb[off as usize..off as usize + len],
+                &chk.format,
+                max_ulp,
             )
         } else {
-            (ga.as_slice(), gb.as_slice())
-        };
-        let rep = match compare_bytes(slice_a, slice_b, &fmt, max_ulp) {
+            compare_all_buffers(c, &ga, &gb, max_ulp)
+        } {
             Ok(r) => r,
             Err(e) => {
                 println!("{}", err_json("diff_check", &e));

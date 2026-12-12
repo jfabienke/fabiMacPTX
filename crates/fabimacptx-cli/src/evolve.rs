@@ -69,6 +69,13 @@ struct LiveResult {
     wall_us: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ValidationStatus {
+    SimulatorVerified,
+    HardwareVerified,
+    Rejected,
+}
+
 #[derive(Clone)]
 struct EvaluatedElite {
     genome: Genome,
@@ -78,6 +85,7 @@ struct EvaluatedElite {
     block: [u32; 3],
     uniform_template: Option<(Vec<u8>, Vec<usize>)>,
     cpu_global: Option<Vec<u8>>,
+    status: ValidationStatus,
     live: Option<LiveResult>,
 }
 
@@ -207,8 +215,8 @@ fn evaluate_genome(
         Some(
             pack_uniform_template_for_live(
                 kernel,
-                metrics.silicon.uniform_regs,
-                metrics.silicon.ntid_uniform_base,
+                metrics.uniform_regs,
+                metrics.ntid_uniform_base,
                 &eff_case,
             )
             .map_err(|_| "case")?,
@@ -226,6 +234,7 @@ fn evaluate_genome(
         block: eff_case.launch.block,
         uniform_template,
         cpu_global: Some(global),
+        status: ValidationStatus::SimulatorVerified,
         live: None,
     })
 }
@@ -784,7 +793,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
             if let Some((ref tmpl, ref rebase)) = e.uniform_template {
                 live_inputs.push(LiveKernelInput {
                     id: format!("e{}", idx + 1),
-                    kernel: e.metrics.silicon.clone(),
+                    binary: e.metrics.silicon.clone(),
                     grid: e.grid,
                     block: e.block,
                     uniform_template: tmpl.clone(),
@@ -804,7 +813,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
             extra_base_slot = Some(live_inputs.len());
             live_inputs.push(LiveKernelInput {
                 id: "baseline_o2".to_owned(),
-                kernel: b_si.clone(),
+                binary: b_si.clone(),
                 grid: b_grid,
                 block: b_blk,
                 uniform_template: b_tmpl.clone(),
@@ -821,9 +830,13 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
         };
 
         let mut base_p50_ns: Option<u64> = None;
+        let mut live_passed: usize = 0;
+        let mut live_failed: usize = 0;
         for (slot, res) in report.results.iter().enumerate() {
             if Some(slot) == extra_base_slot {
-                base_p50_ns = Some(res.gpu_p50_ns);
+                if res.guards_ok {
+                    base_p50_ns = Some(res.gpu_p50_ns);
+                }
                 continue;
             }
             let eidx = elite_indices[slot];
@@ -839,26 +852,45 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            if Some(slot) == base_in_elites {
-                base_p50_ns = Some(res.gpu_p50_ns);
+            let ok = res.guards_ok && chk.ok;
+            if ok {
+                live_passed += 1;
+                if Some(slot) == base_in_elites {
+                    base_p50_ns = Some(res.gpu_p50_ns);
+                }
+                elites[eidx].status = ValidationStatus::HardwareVerified;
+                elites[eidx].live = Some(LiveResult {
+                    ok: true,
+                    guards: res.guards_ok,
+                    live_ulp: chk.max_ulp,
+                    mismatches: chk.mismatches,
+                    min_ns: res.gpu_min_ns,
+                    p50_ns: res.gpu_p50_ns,
+                    p90_ns: res.gpu_p90_ns,
+                    wall_us: res.wall_med_us,
+                });
+            } else {
+                live_failed += 1;
+                *fail_hist.entry("live_verify").or_insert(0) += 1;
+                elites[eidx].status = ValidationStatus::Rejected;
+                elites[eidx].live = None;
             }
-            elites[eidx].live = Some(LiveResult {
-                ok: res.guards_ok && chk.ok,
-                guards: res.guards_ok,
-                live_ulp: chk.max_ulp,
-                mismatches: chk.mismatches,
-                min_ns: res.gpu_min_ns,
-                p50_ns: res.gpu_p50_ns,
-                p90_ns: res.gpu_p90_ns,
-                wall_us: res.wall_med_us,
-            });
+        }
+
+        // Explicitly exclude all rejected live candidates from ranking, speedup, and export.
+        elites.retain(|e| e.status != ValidationStatus::Rejected);
+        if elites.is_empty() {
+            println!(
+                "{}",
+                err_json("live_verify", "all live-tested elites failed verification")
+            );
+            return ExitCode::FAILURE;
         }
 
         elites.sort_by(|a, b| match (&a.live, &b.live) {
-            (Some(la), Some(lb)) => lb
-                .ok
-                .cmp(&la.ok)
-                .then_with(|| la.p50_ns.cmp(&lb.p50_ns))
+            (Some(la), Some(lb)) => la
+                .p50_ns
+                .cmp(&lb.p50_ns)
                 .then_with(|| la.min_ns.cmp(&lb.min_ns)),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -870,6 +902,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
             .saturating_sub(report.pre_recovery_count);
         let best_p50_ns = elites
             .first()
+            .filter(|e| e.status == ValidationStatus::HardwareVerified)
             .and_then(|e| e.live.as_ref().map(|l| l.p50_ns))
             .unwrap_or(0);
         let base_ns_field = match base_p50_ns {
@@ -884,7 +917,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
         };
         let _ = write!(
             live_meta,
-            ",\"live\":{{\"dev\":{},\"tested\":{},\"iters\":{},\"rc_delta\":{rc_delta}{base_ns_field}}}",
+            ",\"live\":{{\"dev\":{},\"tested\":{},\"passed\":{live_passed},\"failed\":{live_failed},\"iters\":{},\"rc_delta\":{rc_delta}{base_ns_field}}}",
             escape(&report.device_name),
             report.results.len(),
             report.timed_iters

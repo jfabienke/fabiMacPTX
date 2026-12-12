@@ -769,7 +769,7 @@ fn default_build_is_disarmed_and_refuses_without_go_env() {
 
 #[test]
 fn prepare_live_kernel_slot_and_rebase_uniform_work_offline() {
-    use agx_codegen::{LowerConfig, UscDescriptor, compile_ptx_to_silicon};
+    use agx_codegen::{LowerConfig, UscDescriptor};
     use agx_iogpu::transport::{prepare_live_kernel_slot, rebase_uniform_buffer};
 
     const VEC_ADD_PTX: &str = r"
@@ -807,10 +807,11 @@ fn prepare_live_kernel_slot_and_rebase_uniform_work_offline() {
         }
     ";
 
-    let lowered = compile_ptx_to_silicon(VEC_ADD_PTX, LowerConfig::default()).expect("compile");
+    let bundle = agx_codegen::compile_ptx_to_silicon_bundle(VEC_ADD_PTX, LowerConfig::default())
+        .expect("compile");
     let live_u = POOL5_DATA_BASE + 0x8000;
     let (patched, cdm) = prepare_live_kernel_slot(
-        &lowered.binary,
+        &bundle.silicon,
         live_u,
         0x400,
         0x100,
