@@ -1421,3 +1421,18 @@ fn linked_grid_sync_binds_a_nonzero_single_cta_buffer() {
         assert!(err.to_string().contains("grid_sync"), "{err}");
     }
 }
+
+#[test]
+fn inactive_shuffle_source_uses_the_callers_value_in_a_partial_warp() {
+    // The pinned subwarp reductions add this result unconditionally. When
+    // the PTX source is absent our deterministic fallback doubles the input.
+    check_lanes(
+        r#"
+        shfl.sync.down.b32 %r4|%p,%r3,16,31,31;
+        add.u32 %r4,%r4,%r3;
+        "#,
+        0,
+        &[0, 2, 0xffff_fffe, 0, 0xffff_fffe],
+        false,
+    );
+}

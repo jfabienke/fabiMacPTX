@@ -70,4 +70,7 @@ jobs:
         if: always()
         with:
           name: cuda-coverage
-          path: target/cuda-coverage.jsonl
+          path: |
+            target/cuda-coverage.jsonl
+            target/m-current.cases.jsonl
+            target/m-current.log

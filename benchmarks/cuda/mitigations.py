@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import statistics
 
+from fixture_runner import verified_ids
 from track_coverage import HERE, HISTORY, classify
 
 RESULTS = HERE / "results/mitigations.json"
@@ -43,6 +44,15 @@ def percentages(step):
         step[k+"_pct"] = round(100*step[k]/step["entries"],2)
 
 
+def track_cases(history, ids, check):
+    recorded = {key for step in history.values() for key in step.get("new_cases", [])}
+    if missing := recorded - ids:
+        raise ValueError(f"{len(missing)} previously passing fixtures missing, first {min(missing)}")
+    if check and (ids - recorded):
+        raise ValueError("unrecorded fixture IDs")
+    return sorted(ids - recorded)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("step")
@@ -50,10 +60,18 @@ def main():
     args = parser.parse_args()
     base = Path("target") / ("m-" + args.step)
     rows = list(map(json.loads, base.with_suffix(".jsonl").read_text().splitlines()))
-    step = summarize(rows, base.with_suffix(".log").read_text().splitlines())
+    lines = base.with_suffix(".log").read_text().splitlines()
+    step = summarize(rows, lines)
+    with base.with_suffix(".cases.jsonl").open() as records:
+        ids = verified_ids(map(json.loads, records), lines)
     history = json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
+    sources = {"cuda-samples_" + path[:-3].replace("/", "_") + ".ptx": path.split("/")[2]
+               for path in (HERE / "samples.txt").read_text().splitlines()}
+    step["families"] = len({sources[line.partition(":")[0]] for line in lines})
+    additions = track_cases(history, ids, args.check)
     if args.check:
-        if step != list(history.values())[-1]:
+        latest = list(history.values())[-1]
+        if step != {k: v for k, v in latest.items() if k != "new_cases"}:
             raise ValueError("eligibility or simulation results differ from the latest step")
     else:
         if args.step in history:
@@ -62,6 +80,7 @@ def main():
             previous = list(history.values())[-1]["flags"]
             if any(int(a) & ~int(b) for a, b in zip(previous, step["flags"], strict=True)):
                 raise ValueError("a previously verified entry regressed")
+        step["new_cases"] = additions
         history[args.step] = step
         RESULTS.write_text(json.dumps(history, indent=2) + "\n")
     for field in ("emitted", "eligible", "simulated"):

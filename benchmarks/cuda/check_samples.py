@@ -4,8 +4,10 @@ import json
 from pathlib import Path
 import re
 import struct
-import subprocess
 import tempfile
+
+import execution_cases
+from fixture_runner import FixtureFailure, FixtureRunner
 
 
 def cases():
@@ -69,16 +71,18 @@ def cases():
     yield "_Z12removeCyclesPjj", ["z",3], {"z":[1,0,2,3]}, [0,0,2,3]
 
 
-def reductions(directory, index, cli):
-    """Run whole NVCC modules including extern shared storage declarations."""
+def reductions(directory, index, evaluate, probe=False):
+    """Keep inactive-source shuffle diagnostics separate from passing cases."""
     for kind in ("i", "f", "d"):
-        variants = [(v, 64, "") for v in (0, 1, 2, 3)]
-        for block in (32, 64, 128, 256, 512):
-            variants.extend([(4, block, ""), (5, block, ""), (6, block, "Lb0E"), (6, block, "Lb1E")])
-        if kind == "i":
-            for block in (1, 2, 4, 8, 16, 32, 64, 128, 256, 512):
+        variants = [] if probe else [(v, 64, "") for v in (0, 1, 2, 3)]
+        for block in (1, 2, 4, 8, 16, 32, 64, 128, 256, 512):
+            if (block < 32) == probe:
+                variants.extend([(4, block, ""), (5, block, ""),
+                                 (6, block, "Lb0E"), (6, block, "Lb1E")])
+            if (kind != "i") == probe:
                 variants.extend([(7, block, "Lb0E"), (7, block, "Lb1E")])
-        variants.append((7, 1024, "Lb1E"))
+        if not probe:
+            variants.append((7, 1024, "Lb1E"))
         for variant, threads, pow2 in variants:
             template = f"Lj{threads}E" if variant >= 4 else ""
             suffix = "EvPKT_PS0_j" if variant == 7 else "EvPT_S1_j"
@@ -102,25 +106,103 @@ def reductions(directory, index, cli):
                 case["dynamic_shared"] *= 2
                 case["bufs"] = {"x": {"u32": words(range(1, n+1))}, "z": {"zeros": 16}}
                 case["check"] = dict(buf="z", u32=words(expected), max_ulp=0)
-            evaluate(cli, directory/index[name], name, case)
+            evaluate(directory/index[name], name, case)
 
 
-def evaluate(cli,path,name,case,file=None):
-    result = subprocess.run([cli, "eval", path, "--kernel", name, "--case-json",
-                             json.dumps(case), "--g13", "--O2"], stdout=subprocess.PIPE)
-    row = json.loads(result.stdout)
-    if result.returncode or not (row["ok"] and row["sim_ok"] and row["sim_ulp"] == row.get("max_ulp",0) == 0):
-        raise ValueError((name, row))
-    print(file + ":" + name if file else name, "PASS")
-    return row
+def check_cooperative_reductions(directory, index, evaluate):
+    # The 64-thread cases sum a nonuniform input with a one-element tail.
+    for kind in ("i","f","d"):
+        for name in (f"_Z9cg_reduceI{kind}EvPT_S1_j",f"_Z20multi_warp_cg_reduceI{kind}Lm64ELm32EEvPT_S1_j"):
+            n=127
+            fmt="u32" if kind=="i" else "f32"
+            x={fmt+"_lin":[1,1,n]}
+            expected=[n*(n+1)//2]
+            if kind=="d":
+                fmt="u32"
+                x={"u32":[w for k in range(1,n+1) for w in struct.unpack("<II",struct.pack("<d",k))]}
+                expected=list(struct.unpack("<II",struct.pack("<d",expected[0])))
+            case=dict(block=[64,1,1],dynamic_shared=512,
+                      bufs={"x":x,"z":{"zeros":len(expected)*4}},
+                      params=[{"buf":"x"},{"buf":"z"},{"u32":n}],
+                      check={"buf":"z",fmt:expected,"max_ulp":0})
+            evaluate(directory/index[name],name,case)
+    for threads in (128,256,512,1024):
+        for kind in ("i","f","d"):
+            name=f"_Z20multi_warp_cg_reduceI{kind}Lm{threads}ELm{threads//2}EEvPT_S1_j"
+            n=2*threads
+            fmt="u32" if kind=="i" else "f32"
+            x={fmt+"_fill":[1,n]}
+            expected=[n]
+            if kind=="d":
+                fmt="u32"
+                x={"u32":[0,0x3ff00000]*n}
+                expected=list(struct.unpack("<II",struct.pack("<d",n)))
+            case=dict(grid=[1,1,1],block=[threads,1,1],dynamic_shared=128,
+                      bufs={"x":x,"z":{"zeros":len(expected)*4}},
+                      params=[{"buf":"x"},{"buf":"z"},{"u32":n}],
+                      check={"buf":"z",fmt:expected,"max_ulp":0})
+            evaluate(directory/index[name],name,case)
 
 
-def check(directory, report, cli):
+def check_fence_reductions(directory, index, evaluate):
+    # Two CTAs publish partial sums. Single-pass also merges them into slot 0.
+    # Preserve the M22 inputs while adding a ramp that distinguishes the CTAs.
+    for threads in (32,64,128,256,512):
+        for power in (0,1):
+            name = f"_Z16reduceSinglePassILj{threads}ELb{power}EEvPKfPfj"
+            n = 4*threads - (1-power)
+            case = dict(grid=[2,1,1], block=[threads,1,1], dynamic_shared=threads*4,
+                        bufs={"x": {"f32_fill": [1,n]}, "z": {"zeros": 8}},
+                        params=[{"buf":"x"},{"buf":"z"},{"u32":n}],
+                        check={"buf":"z","f32":[n,n-2*threads],"max_ulp":0})
+            evaluate(directory/index[name],name,case)
+    for threads in (1,2,4,8,16,32,64,128,256,512):
+        for power in (0,1):
+            for single in (True,False):
+                op="16reduceSinglePass" if single else "15reduceMultiPass"
+                name=f"_Z{op}ILj{threads}ELb{power}EEvPKfPfj"
+                n=4*threads-(1-power)
+                expected=[sum(range(1,2*threads+1)),sum(range(2*threads+1,n+1))]
+                if single: expected[0]+=expected[1]
+                case=dict(grid=[2,1,1],block=[threads,1,1],dynamic_shared=max(threads,32)*4,
+                          bufs={"x":{"f32_lin":[1,1,n]},"z":{"zeros":8}},
+                          params=[{"buf":"x"},{"buf":"z"},{"u32":n}],
+                          check={"buf":"z","f32":expected,"max_ulp":0})
+                evaluate(directory/index[name],name,case)
+
+
+def check_aligned_types(directory, index, evaluate):
+    # NVCC copies aligned RGB32 as a full v4.u32, including its padding.
+    # A nonmultiple of the grid stride exercises the unrolled loop and tail.
+    sizes = {"h": 1, "t": 2, "j": 4, "16RGBA8_misaligned": 4,
+             "15LA32_misaligned": 8, "16RGB32_misaligned": 12,
+             "17RGBA32_misaligned": 16, "4LA32": 8, "5RGB32": 16,
+             "5RGBA8": 4, "6RGBA32": 16, "8RGBA32_2": 32}
+
+    def words(data):
+        return list(struct.unpack(f"<{len(data)//4}I", data))
+
+    for tag, size in sizes.items():
+        suffix = "S1" if tag in ("h", "t", "j") else "S2"
+        name = f"_Z10testKernelI{tag}EvPT_{suffix}_i"
+        n = 261
+        length = n * size
+        nbytes = (length + 3) // 4 * 4 + 16
+        data = bytes((17*i + 9) % 251 for i in range(nbytes))
+        result = data[:length] + bytes([0xa5]) * (nbytes - length)
+        case = dict(grid=[2, 1, 1], block=[32, 1, 1],
+                    bufs={"x": {"u32": words(data)}, "z": {"u32_fill": [0xa5a5a5a5, nbytes//4]}},
+                    params=[{"buf": "z"}, {"buf": "x"}, {"u32": n}],
+                    check={"buf": "z", "u32": words(result)})
+        evaluate(directory / index[name], name, case)
+
+
+def check(directory, report, evaluate):
     index = {r["entry"]: r["file"] for r in map(json.loads, report.read_text().splitlines())
              if r["stage"] == "g13"}
     from qualify import samples
     for file, entry, _, case in samples(directory):
-        evaluate(cli, directory/file, entry, json.loads(case), file)
+        evaluate(directory/file, entry, json.loads(case), file)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "sample.ptx"
         for name, params, bufs, expected in cases():
@@ -137,7 +219,7 @@ def check(directory, report, cli):
                         bufs={k: dict(u32=v) for k, v in bufs.items()},
                         params=[dict(buf=v) if isinstance(v, str) else dict(u32=v) for v in params],
                         check=dict(buf="z", u32=expected, max_ulp=0))
-            evaluate(cli,path,name,case)
+            evaluate(path,name,case,index[name])
         # The shared-state pipeline needs a producer warp in addition to the 16x16 consumers.
         for name in sorted(k for k in index if "MatrixMulAsyncCopy" in k):
             source=(directory/index[name]).read_text()
@@ -151,7 +233,7 @@ def check(directory, report, cli):
                       bufs={"x":{"f32":a},"y":{"f32":b},"z":{"zeros":4*n*n}},
                       params=[{"buf":"z"},{"buf":"x"},{"buf":"y"},{"u32":n},{"u32":n}],
                       check={"buf":"z","f32":expected,"max_ulp":0})
-            evaluate(cli,path,name,case)
+            evaluate(path,name,case,index[name])
     # Exercise byte parameters and an unaligned tail without overwriting the sentinel.
     name = "_Z12simpleKernelPcic"
     for row in map(json.loads, report.read_text().splitlines()):
@@ -160,25 +242,16 @@ def check(directory, report, cli):
                         bufs={"z": {"u32": [0xffffffff]*4}},
                         params=[{"buf": "z"}, {"u32": 13}, {"u8": 165}],
                         check={"buf": "z", "u32": [0xa5a5a5a5]*3 + [0xffffffa5]})
-            evaluate(cli, directory/row["file"], name, case, row["file"])
+            evaluate(directory/row["file"], name, case, row["file"])
     name = "_Z18histogram256KernelPjS_j"
     # Six warps accumulate independent partial histograms, then merge bins.
     case = dict(grid=[1, 1, 1], block=[192, 1, 1],
                 bufs={"x": {"u32": [0xff010100]*377}, "z": {"zeros": 1024}},
                 params=[{"buf": "z"}, {"buf": "x"}, {"u32": 377}],
                 check={"buf": "z", "u32": [377,754]+[0]*253+[377]})
-    evaluate(cli,directory/index[name],name,case)
-    for threads in (32,64,128,256,512):
-        for power in (0,1):
-            name = f"_Z16reduceSinglePassILj{threads}ELb{power}EEvPKfPfj"
-            n = 4*threads - (1-power)
-            # Two CTAs publish partial sums. The last CTA replaces slot 0
-            # with their sum while slot 1 retains the tail.
-            case = dict(grid=[2,1,1], block=[threads,1,1], dynamic_shared=threads*4,
-                        bufs={"x": {"f32_fill": [1,n]}, "z": {"zeros": 8}},
-                        params=[{"buf":"x"},{"buf":"z"},{"u32":n}],
-                        check={"buf":"z","f32":[n,n-2*threads],"max_ulp":0})
-            evaluate(cli,directory/index[name],name,case)
+    evaluate(directory/index[name],name,case)
+    check_fence_reductions(directory,index,evaluate)
+    check_aligned_types(directory,index,evaluate)
     for name in ("_Z10shiftArrayPfiiiiiy","_Z16shiftPitchLinearPfiiiiiy"):
         for sampler,wanted in (("point",[2,3,4,4,6,7,8,8]),
                                ("linear",[1.5,2.5,3.5,4,3.5,4.5,5.5,6])):
@@ -188,29 +261,12 @@ def check(directory, report, cli):
                         bufs={"x":{"texture":texture},"z":{"zeros":32}},
                         params=[{"buf":"z"},*[{"u32":n} for n in (4,4,2,1,0)],{"buf":"x"}],
                         check={"buf":"z","f32":wanted,"max_ulp":0})
-            evaluate(cli,directory/index[name],name,case)
-    for threads in (128,256,512,1024):
-        for kind in ("i","f","d"):
-            name=f"_Z20multi_warp_cg_reduceI{kind}Lm{threads}ELm{threads//2}EEvPT_S1_j"
-            n=2*threads
-            fmt="u32" if kind=="i" else "f32"
-            x={fmt+"_fill":[1,n]}
-            expected=[n]
-            if kind=="d":
-                fmt="u32"
-                x={"u32":[0,0x3ff00000]*n}
-                expected=list(struct.unpack("<II",struct.pack("<d",n)))
-            case=dict(grid=[1,1,1],block=[threads,1,1],dynamic_shared=128,
-                      bufs={"x":x,"z":{"zeros":len(expected)*4}},
-                      params=[{"buf":"x"},{"buf":"z"},{"u32":n}],
-                      check={"buf":"z",fmt:expected,"max_ulp":0})
-            evaluate(cli,directory/index[name],name,case)
+            evaluate(directory/index[name],name,case)
+    check_cooperative_reductions(directory,index,evaluate)
     name="_Z18simplePrintfKerneli"
-    row=evaluate(cli,directory/index[name],name,
-                 dict(params=[{"i32":-19}],grid=[2,1,1],block=[3,1,1]))
     expected=[f"[{i}, {j}]:\t\tValue is:-19\n" for i in range(2) for j in range(3)]
-    if row.get("printf")!=expected:
-        raise ValueError("device printf output mismatch")
+    evaluate(directory/index[name],name,
+             dict(params=[{"i32":-19}],grid=[2,1,1],block=[3,1,1]),expected_printf=expected)
     # The standalone condition handle is a writable u32 consumed by the host.
     for name,value,condition in [
         ("_Z14ifGraphKernelAPcy",3,1),
@@ -224,19 +280,19 @@ def check(directory, report, cli):
                     params=[{"buf":"x"},{"buf":"condition"}])
         if "While" not in name:
             case["check"]={"buf":"condition","u32":[condition],"max_ulp":0}
-        evaluate(cli,directory/index[name],name,case)
+        evaluate(directory/index[name],name,case)
     for name,words in [("_Z13kernelDefault7param_tPi",1024),("_Z16kernelLargeParam13param_large_tPi",8000)]:
         data=list(range(1,words+1))
-        evaluate(cli,directory/index[name],name,dict(
+        evaluate(directory/index[name],name,dict(
             bufs={"out":{"u32":[0]}}, params=[{"bytes":list(struct.pack(f"<{words}I",*data))},{"buf":"out"}],
             check={"buf":"out","u32":[sum(data)],"max_ulp":0}))
     name = "_Z12atomicKernelPi"
     # A single lane executes the 50 updates in program order. These
     # allocations have no concurrent CPU or peer-device observers.
-    evaluate(cli,directory/index[name],name,dict(block=[1,1,1],params=[{"buf":"z"}],
+    evaluate(directory/index[name],name,dict(block=[1,1,1],params=[{"buf":"z"}],
         bufs={"z":{"zeros":40}},check={"buf":"z","u32":[500,0,0,0,14,88,0,0,1,0]}))
     name = "_Z18simpleAssertKerneli"
-    evaluate(cli, directory/index[name], name, dict(
+    evaluate(directory/index[name], name, dict(
         block=[32,1,1], bufs={"sentinel":{"u32":[123]}}, params=[{"u32":32}],
         check={"buf":"sentinel","u32":[123]}))
     for name in ["_Z18surfaceWriteKernelPfiiy","_Z15flipSurfaceBitsyii"]:
@@ -252,27 +308,35 @@ def check(directory, report, cli):
         else:
             output=list(struct.unpack("<II",bytes(255-x for x in data)))
             params=[{"buf":"dst"},*dims]
-        evaluate(cli,directory/index[name],name,dict(block=[4,2,1],params=params,bufs=bufs,
+        evaluate(directory/index[name],name,dict(block=[4,2,1],params=params,bufs=bufs,
             check={"buf":"dst","u32":[width,2,1,0x4b530001,*output],"max_ulp":0}))
-    check_stereo(directory, index, cli)
-    check_asian_option(directory, index, cli)
-    reductions(directory,index,cli)
-    check_math(directory,index,cli)
-    check_matrix(directory,index,cli)
-    check_calls(directory,index,cli)
-    check_vectors(directory,index,cli)
+    check_stereo(directory, index, evaluate)
+    check_asian_option(directory, index, evaluate)
+    reductions(directory,index,evaluate)
+    check_math(directory,index,evaluate)
+    check_matrix(directory,index,evaluate)
+    check_calls(directory,index,evaluate)
+    check_vectors(directory,index,evaluate)
+    run_case = execution_cases.workload(directory, index, evaluate)
+    execution_cases.tiles(run_case)
+    execution_cases.scratch_and_warps(run_case)
+    execution_cases.vectors(run_case)
+    execution_cases.memory(run_case)
+    execution_cases.collectives(run_case)
+    execution_cases.block_sums(run_case)
+    execution_cases.images(run_case)
 
     # Pack both vectors and their FP64 norm in a single checked output. The
     # single CTA flips the high bit of the grid barrier twice, restoring zero.
     name = "_Z28normVecByDotProductAWBarrierPfS_Pdi"
-    evaluate(cli,directory/index[name],name,dict(
+    evaluate(directory/index[name],name,dict(
         block=[32,1,1],dynamic_shared=256,grid_sync="sync",
         bufs={"a":{"u32":[0x3f800000]*128+[0,0]},"sync":{"zeros":8}},
         params=[{"buf":"a"},{"u64":256},{"u64":512},{"u32":64}],
         check={"buf":"a","u32":[0x3e000000]*128+[0,0x40200000]}))
 
 
-def check_vectors(directory, index, cli):
+def check_vectors(directory, index, evaluate):
     # The pinned module declares 193 global bytes. After alignment, sixteen
     # CAS words precede the object and data slots. Check the entire heap image
     # after each independent dispatch, including both released occupancy words.
@@ -282,34 +346,34 @@ def check_vectors(directory, index, cli):
     empty = {0:1, 1:1, 16:64, 20:65808, 22:0xffffffff}
     ptr = {"u32":[272,0]}
     name = "_Z12vectorCreatePP9ContainerIiEi"
-    evaluate(cli,directory/index[name],name,dict(
+    evaluate(directory/index[name],name,dict(
         params=[{"buf":"p"},{"u32":16}],bufs={"p":{"zeros":8}},
         check={"buf":"p",**ptr},check_globals=heap(empty)))
     name = "_Z13containerFillPP9ContainerIiE"
-    evaluate(cli,directory/index[name],name,dict(
+    evaluate(directory/index[name],name,dict(
         params=[{"buf":"p"}],bufs={"p":ptr},globals=heap(empty | {16400:99}),
         check_globals=heap(empty | {22:0})))
     name = "_Z16containerConsumePP9ContainerIiEPi"
-    evaluate(cli,directory/index[name],name,dict(
+    evaluate(directory/index[name],name,dict(
         params=[{"buf":"p"},{"buf":"z"}],bufs={"p":ptr,"z":{"zeros":4}},
         globals=heap(empty | {22:0,16400:73}),check_globals=heap(empty | {16400:73}),
         check={"buf":"z","u32":[73]}))
     name = "_Z15containerDeletePP9ContainerIiE"
-    evaluate(cli,directory/index[name],name,dict(
+    evaluate(directory/index[name],name,dict(
         params=[{"buf":"p"}],bufs={"p":ptr},globals=heap(empty),
         check_globals=heap(empty | {0:0,1:0,16:16})))
     for name in ("_Z12placementNewPi","_Z13complexVectorPi"):
-        evaluate(cli,directory/index[name],name,dict(
+        evaluate(directory/index[name],name,dict(
             params=[{"buf":"z"}],bufs={"z":{"u32":[99]}},
             check={"buf":"z","u32":[0]}))
 
 
-def check_calls(directory, index, cli):
+def check_calls(directory, index, evaluate):
     name = "_Z20test_interval_newtonIdEvP12interval_gpuIT_EPiS2_i"
     # Algorithm 2 selects the recursive solver. Output slots are separated by
     # 65,536 intervals, even when launching one lane.
     for bounds in [(1.,1.), (0.,2.), (0.01,4.)]:
-        evaluate(cli,directory/index[name],name,dict(block=[1,1,1],
+        evaluate(directory/index[name],name,dict(block=[1,1,1],
             params=[{"buf":"a"},{"buf":"b"},{"bytes":list(struct.pack("<dd",*bounds))},{"u32":2}],
             bufs={"a":{"zeros":4194304},"b":{"zeros":4}}))
 
@@ -320,7 +384,7 @@ def check_calls(directory, index, cli):
         for choice,point,output in [(0,0,0),(1,0,180),(1,3,255)]:
             dims = ([{"u16":v} for v in (8,2,16,8,2)] if shared else
                     [{"u32":v} for v in (8,8,2)])
-            evaluate(cli,directory/index[name],name,dict(
+            evaluate(directory/index[name],name,dict(
                 grid=[1 if shared else 2,1,1],block=[4,2 if shared else 1,1],dynamic_shared=64,
                 globals={"blockFunction_table":{"u32":[1,0,2,0]}},
                 params=[{"buf":"z"},*dims,{"f32":1},{"u32":choice},{"u64":point},{"buf":"t"}],
@@ -329,7 +393,7 @@ def check_calls(directory, index, cli):
                 check={"buf":"z","u32_fill":[output*0x01010101,4]}))
 
 
-def check_matrix(directory, index, cli):
+def check_matrix(directory, index, evaluate):
     # Non-symmetric inputs in A row-major and B column-major order. Alpha,
     # beta and the C tile all contribute to the independently computed result.
     for name, fmt in [
@@ -353,20 +417,20 @@ def check_matrix(directory, index, cli):
         expected = packed(d,acc)
         scale = [{"u32":v} if fmt=="B" else {"u64":struct.unpack("<Q",struct.pack("<d",v))[0]}
                  if fmt=="d" else {"f32":v} for v in [2,3]]
-        evaluate(cli,directory/index[name],name,dict(block=[32,1,1],
+        evaluate(directory/index[name],name,dict(block=[32,1,1],
             params=[{"buf":x} for x in "abcz"]+[{"u32":n}]*3+scale,
             bufs={"a":{"u32":packed(a,fmt)},"b":{"u32":packed(b,fmt)},
                   "c":{"u32":packed(c,acc)},"z":{"zeros":len(expected)*4}},
             check={"buf":"z","u32":expected}))
 
 
-def check_math(directory, index, cli):
+def check_math(directory, index, evaluate):
     def run(name, block, params, bufs, check=None):
         case = dict(block=block, params=[{"buf": x} if isinstance(x, str) else
                     {"u32": x} if isinstance(x, int) else {"f32": x} for x in params], bufs=bufs)
         if check:
             case["check"] = dict(buf="z", f32=check, max_ulp=0)
-        evaluate(cli, directory/index[name], name, case)
+        evaluate(directory/index[name], name, case)
 
     # Each face has a distinct asymmetric pattern to detect swaps and flips.
     texels = [v for i in range(1,25) for v in (i,0,0,1)]
@@ -377,7 +441,7 @@ def check_math(directory, index, cli):
     # via a table of 64-bit handles, including negative and clamped LODs.
     name = "_Z8d_renderP6uchar4jjfy"
     for level,expected in [(-1,0xff0000ff),(0.75,0xffff0000),(5,0xffff0000)]:
-        evaluate(cli,directory/index[name],name,dict(block=[2,2,1],
+        evaluate(directory/index[name],name,dict(block=[2,2,1],
             params=[{"buf":"z"},{"u32":2},{"u32":2},{"f32":level},{"buf":"t"}],
             bufs={"a":{"mipmap":[{"shape":[2,2],"coordinates":"normalized","rgba_f32":[1,0,0,1]*4},
                                   {"shape":[1,1],"coordinates":"normalized","rgba_f32":[0,0,1,1]}]},
@@ -386,10 +450,10 @@ def check_math(directory, index, cli):
 
     # Exercise multiple trips around each timer loop. Ticks are virtual.
     for name in ("_Z10clockBlockl", "_Z5delayx"):
-        evaluate(cli, directory/index[name], name, dict(
+        evaluate(directory/index[name], name, dict(
             block=[32,1,1], params=[{"u64":80}], bufs={"unused":{"zeros":4}}))
     name = "_Z15waitWithTimeoutxPbPxPVi"
-    evaluate(cli,directory/index[name],name,dict(block=[1,1,1],
+    evaluate(directory/index[name],name,dict(block=[1,1,1],
         params=[{"u64":80},{"buf":"flag"},{"buf":"ticks"},{"buf":"poll"}],
         bufs={key:{"zeros":8} for key in ["dummy","flag","ticks","poll"]}))
 
@@ -398,7 +462,7 @@ def check_math(directory, index, cli):
         # 128 lanes, two full trips and a partial third. Per pair the
         # products are (1 * 2, 0.5 * -1), exactly representable in half.
         n = 267
-        evaluate(cli, directory/index[name], name, dict(
+        evaluate(directory/index[name], name, dict(
             block=[128,1,1], params=[{"buf":"x"},{"buf":"y"},{"buf":"z"},{"u64":n}],
             bufs={"x":{"u32_fill":[0x38003c00,n]}, "y":{"u32_fill":[0xbc004000,n]},
                   "z":{"zeros":4}},check={"buf":"z","f32":[1.5*n],"max_ulp":0}))
@@ -407,7 +471,7 @@ def check_math(directory, index, cli):
         # Two paths with three steps, zero volatility and zero drift.
         name = f"_Z13generatePathsI{ty}EvPT_P17curandStateXORWOWPK11AsianOptionIS0_Ejj"
         words = [0x3f800000] if ty == "f" else [0, 0x3ff00000]
-        evaluate(cli, directory/index[name], name, dict(
+        evaluate(directory/index[name], name, dict(
             block=[2,1,1], params=[{"buf":"z"},{"buf":"rng"},{"buf":"option"},{"u32":2},{"u32":3}],
             bufs={"rng":{"zeros":96},"option":{"zeros":80},"z":{"zeros":24*len(words)}},
             check={"buf":"z","u32":words*6}))
@@ -416,7 +480,7 @@ def check_math(directory, index, cli):
     # Both diagonal and off-diagonal paths sample a transfer function.
     texture = {"texture":{"shape":[2],"coordinates":"normalized",
                           "rgba_f32":[0.25,0.5,0.75,0.0,0.5,0.75,1.0,0.0]}}
-    evaluate(cli,directory/index[name],name,dict(
+    evaluate(directory/index[name],name,dict(
         block=[2,2,1], params=[{"u32":0},{"f32":1},{"bytes":list(struct.pack("<QQQ",2,2,1))},
                                {"buf":"t"},{"buf":"t"},{"buf":"z"}],
         bufs={"t":texture,"z":{"surface":{"shape":[32,2,1],"bytes":[0]*64}}}))
@@ -447,7 +511,7 @@ def check_math(directory, index, cli):
         {"state":{"zeros":256*48},"option":{"f32":[4,2,0,0]},"z":{"zeros":8}},[512,1024])
 
 
-def check_stereo(directory, index, cli):
+def check_stereo(directory, index, evaluate):
     """The right-hand image shifts the same ramp by exactly one pixel."""
     name = "_Z21stereoDisparityKernelPjS_S_iiiiyy"
     bufs = {"z": {"zeros": 32 * 8 * 4}}
@@ -464,10 +528,10 @@ def check_stereo(directory, index, cli):
                 {"i32": -1}, {"i32": 1}, *images],
         check={"buf": "z", "u32": [8 + 1] * 256, "max_ulp": 0},
     )
-    evaluate(cli, directory / index[name], name, case)
+    evaluate(directory / index[name], name, case)
 
 
-def check_asian_option(directory, index, cli):
+def check_asian_option(directory, index, evaluate):
     """Average five simulated price ratios per path, then reduce call payoffs."""
     name = "_Z12computeValueIdEvPT_PKS0_PK11AsianOptionIS0_Ejj"
     paths = [[(i + 2 * t + 4) / 16 for i in range(8)] for t in range(5)]
@@ -488,7 +552,7 @@ def check_asian_option(directory, index, cli):
                 {"u32": 8}, {"u32": len(paths)}],
         check={"buf": "result", "u32": double_words([sum(payoffs)]), "max_ulp": 0},
     )
-    evaluate(cli, directory / index[name], name, case)
+    evaluate(directory / index[name], name, case)
 
 
 if __name__ == "__main__":
@@ -496,5 +560,30 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--report", type=Path, default=Path("target/cuda-coverage.jsonl"))
     parser.add_argument("--cli", type=Path, default=Path("target/release/fabimacptx"))
+    parser.add_argument("--results", type=Path, help="write per-case JSONL evidence")
+    parser.add_argument("--probe-shuffles", action="store_true",
+                        help="diagnose partial-warp reductions outside the passing set")
+    parser.add_argument("--only", help="replay one fixture by its full SHA-256 ID")
     args = parser.parse_args()
-    check(args.directory, args.report, args.cli)
+    label = "replay" if args.only else "shuffles" if args.probe_shuffles else "current"
+    results = args.results or Path(f"target/m-{label}.cases.jsonl")
+    with results.open("w") as output:
+        runner = FixtureRunner(args.directory, args.report, args.cli, output, args.only)
+        if args.probe_shuffles:
+            runner.command.append("--probe-shuffles")
+            index = {r["entry"]: r["file"] for r in map(json.loads, args.report.read_text().splitlines())}
+            failures = []
+
+            def probe(*values):
+                try:
+                    runner(*values)
+                except FixtureFailure as exc:
+                    failures.append(str(exc))
+
+            reductions(args.directory, index, probe, probe=True)
+            if failures:
+                raise SystemExit(f"{len(failures)}/{len(runner.ids)} failed, see {results}\n{failures[0]}")
+        else:
+            check(args.directory, args.report, runner)
+        if args.only and not runner.ids:
+            parser.error("unknown fixture ID for this corpus and fixture set")

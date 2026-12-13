@@ -60,13 +60,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let result = preflight(&kernel, &bundle);
                     let error = result.as_ref().err().map_or("", String::as_str);
                     println!(
-                        r#"{{"file":{},"entry":{},"stage":"g13","opaque":{opaque},"error":"","bytes":{},"slot_ok":{},"slot_error":{},"arena":{},"trap":{}}}"#,
+                        r#"{{"file":{},"entry":{},"stage":"g13","opaque":{opaque},"error":"","bytes":{},"slot_ok":{},"slot_error":{},"arena":{},"scratch_stride":{},"cta_stride":{},"trap":{}}}"#,
                         escape(name),
                         escape(text.name),
                         binary.code.len(),
                         result.is_ok(),
                         escape(error),
                         binary.requires_module_arena,
+                        binary.scratch_stride,
+                        binary.cta_stride,
                         binary.contains_trap
                     );
                 }

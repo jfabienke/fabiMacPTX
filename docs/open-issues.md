@@ -52,7 +52,7 @@ This review covers Native KIR, the Rust CLI and runtime at `c937433` and the [Me
 - [ ] **C07. Bindings.** Extend [C and Python](../crates/kir-ffi) beyond same-thread float maps. Add typed arrays, multiple outputs, detailed errors, lifecycle tests and a versioning strategy. Defer a stable ABI until portability is demonstrated.
 - [ ] **C08. Capabilities.** Expose native, emulated and rejected operations, subgroup width, numerical policy, memory limits, synchronization and matrix support. Distinguish successful emission, loading, simulation and physical execution.
 - [ ] **C09. Apple coverage.** Qualify each OS, driver and GPU combination independently. Add G14, G15 and G16 only with matching conformance and reliability data.
-- [ ] **C10. Frontends.** Expand [CUDA Samples execution coverage](../benchmarks/cuda/README.md#execution-gaps) beyond 204/634 simulated entries. Qualify multi-CTA grid synchronization and persistent allocation separately. Evaluate AIR import, resource binding and specialization, and an optional MLIR bridge separately from the standalone Rust build.
+- [ ] **C10. Frontends.** Expand [CUDA Samples execution coverage](../benchmarks/cuda/README.md#execution-gaps) beyond 317/634 simulated entries. Investigate the 100 partial-warp reduction mismatches with NVIDIA reference runs. Qualify multi-CTA grid synchronization and persistent allocation separately. Evaluate AIR import, resource binding and specialization, and an optional MLIR bridge separately from the standalone Rust build.
 
 ## Backend and release milestones
 

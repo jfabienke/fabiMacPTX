@@ -40,7 +40,9 @@ The [per-step measurements](../benchmarks/cuda/results/mitigations.json) count e
 
 ### Next Apple GPU priorities
 
-- **Execution coverage.** Add fixtures for the [430 entries without simulation checks](../benchmarks/cuda/README.md#execution-gaps), starting with register spills and warp matrix operations. Qualify multi-workgroup synchronization and persistent device storage separately. Record the percentage-point change after each step.
+Follow the [G13 execution plan](execution-plan.md) for the M23–M26 correctness checkpoints, CUDA Driver API subset and performance experiments. M24f reached 317/634 simulated entries (50%) across 82 sample directories. M25 adds independent NVIDIA reference comparisons.
+
+- **Execution coverage.** Add fixtures for the [317 entries without passing simulation checks](../benchmarks/cuda/README.md#execution-gaps), prioritizing the 100 partial-warp mismatches and the 58 untested graph segmentation and radix sort entries. Qualify multi-workgroup synchronization and persistent device storage separately. Record the percentage-point change after each step.
 - **M1 Ultra reliability.** [Corrected compute state and verified six direct rounds](../benchmarks/metal/g13-recovery.md) on Mac13,2. Validate persistent sessions, extended concurrent workloads and the new layout on M1 Pro.
 - **Shared memory.** Specialize the conservative shared allocation to the launch size. Verify [KIR shared reverse](../examples/kir/shared_reverse.kir), histograms and multi-warp reductions on hardware.
 - **Control flow and grids.** Optimize masked SSA edge copies and loops, verify reconvergence on hardware and extend native dispatch to 2D and 3D grids. Use PTX-compiled tiled SGEMM to exercise these features together.

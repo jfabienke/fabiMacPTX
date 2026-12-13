@@ -161,7 +161,7 @@ Available probes include `s1` (read-only capabilities), `s2` (queue lifecycle), 
 
 ## Current Scope & Roadmap
 
-**Offline compiler coverage.** On the [pinned CUDA Samples corpus](benchmarks/cuda/README.md), **634 of 634 entries (100%)** lower to verified KIR without opaque operations, emit both Tier-1 and G13 code and pass offline Direct IOGPU preflight. The simulator checks [221 cases across 204 entries (32.18%)](benchmarks/cuda/README.md#execution-gaps). Five corpus entries passed gated hardware tests on the M1 Ultra (0.79%). See the [standalone G13 bindings](docs/kir-spec.md#61-standalone-g13-bindings) for emulation and launch limits.
+**Offline compiler coverage.** On the [pinned CUDA Samples corpus](benchmarks/cuda/README.md), **634 of 634 entries (100%)** lower to verified KIR without opaque operations, emit both Tier-1 and G13 code and pass offline Direct IOGPU preflight. The simulator checks [347 cases across 317 entries (50%)](benchmarks/cuda/README.md#execution-gaps). Five corpus entries passed gated hardware tests on the M1 Ultra (0.79%). See the [standalone G13 bindings](docs/kir-spec.md#61-standalone-g13-bindings) for emulation and launch limits.
 
 **Working live on Apple M1 Pro (`G13`):**
 - End-to-end `PTX → KIR → -O2 → G13 ISA` straight-line and early-exit predicated 32-bit compute kernels (`if_icmp` / `jmp_exec_none` / `pop_exec`), with explicit capability validation and offline Tier-1 differential simulation against the KIR CPU interpreter
@@ -170,7 +170,7 @@ Available probes include `s1` (read-only capabilities), `s2` (queue lifecycle), 
 
 Build, verify and run SAXPY directly in Rust with `cargo run -p kir-runtime --example saxpy`. The [Native KIR API guide](docs/native-kir.md) covers typed construction, reusable execution, C and Python bindings, and experimental AMD and SPIR-V object emission.
 
-See the [project roadmap](docs/roadmap.md) for Apple GPU milestones, planned AMD and SPIR-V backends, and the criteria for stabilizing KIR.
+See the [G13 execution plan](docs/execution-plan.md) for correctness, runtime compatibility and performance targets. The [project roadmap](docs/roadmap.md) covers Apple GPU milestones, planned AMD and SPIR-V backends, and the criteria for stabilizing KIR.
 
 ---
 

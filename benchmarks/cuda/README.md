@@ -2,8 +2,8 @@
 
 **634 of 634 entries (100%)** lower to verified KIR without opaque
 operations, emit Tier-1 and G13 binaries, and pass offline Direct IOGPU
-preflight. The [execution measurements](#mitigation-results) cover 204
-entries in simulation (32.18%) and five on hardware (0.79%).
+preflight. The [execution measurements](#mitigation-results) cover 317
+entries in simulation (50%) and five on hardware (0.79%).
 
 The [history](results/coverage.json) tracks 634 entries in [136 PTX modules](samples.txt)
 built from [NVIDIA CUDA Samples](https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878).
@@ -93,8 +93,9 @@ one implementation can change the result by several percentage points.
 
 All 12 entries blocked at M17 now pass compilation, preflight and at least
 one offline interpreter versus Tier-1 comparison. The [fixtures](check_samples.py)
-use the original PTX modules with explicit bindings. The 430 entries without
-simulation fixtures remain unverified at execution time in this suite.
+use the original PTX modules with explicit bindings. Of the 317 entries without
+passing simulation checks, 100 have [reproducible reduction mismatches](#partial-warp-reductions)
+and 217 have no recorded execution check in this suite.
 Only five corpus entries have gated hardware results.
 
 | Sample | Entries | Offline evidence and limits |
@@ -139,6 +140,13 @@ the safety, correctness or progress of a particular launch.
 | M20 | 630 (99.37%) | 630 (99.37%) | +0.16 | 197 (31.07%) | 214 | 5,527 |
 | M21 | 634 (100.00%) | 634 (100.00%) | +0.63 | 203 (32.02%) | 220 | 5,570 |
 | M22 | 634 (100.00%) | 634 (100.00%) | +0.00 | 204 (32.18%) | 221 | 5,570 |
+| M23 | 634 (100.00%) | 634 (100.00%) | +0.00 | 204 (32.18%) | 221 | 5,570 |
+| M24a | 634 (100.00%) | 634 (100.00%) | +0.00 | 240 (37.85%) | 267 | 5,570 |
+| M24b | 634 (100.00%) | 634 (100.00%) | +0.00 | 252 (39.75%) | 279 | 5,570 |
+| M24c | 634 (100.00%) | 634 (100.00%) | +0.00 | 270 (42.59%) | 298 | 5,570 |
+| M24d | 634 (100.00%) | 634 (100.00%) | +0.00 | 295 (46.53%) | 325 | 5,570 |
+| M24e | 634 (100.00%) | 634 (100.00%) | +0.00 | 305 (48.11%) | 335 | 5,570 |
+| M24f | 634 (100.00%) | 634 (100.00%) | +0.00 | 317 (50.00%) | 347 | 5,570 |
 
 - **M01** emits a terminal wait after masked reconvergence and for empty shaders.
 - **M02** packs shaders at 256-byte boundaries in a checked, page-sized heap.
@@ -196,6 +204,33 @@ the safety, correctness or progress of a particular launch.
   normalization kernel traps without this binding. The [binding rules](../../docs/kir-spec.md#61-standalone-g13-bindings)
   describe the limits on calls, storage, and synchronization.
 
+- **M23** records individual fixture identities and replay commands for all
+  221 existing cases from 51 sample directories. CI checks the identities.
+- **M24a** adds six cooperative reductions and 30 thread-fence entries.
+  A ramp distinguishes the partial sums from two workgroups. Ten existing
+  entries gained a second input. Simulation increased by 5.68 percentage points.
+- **M24b** adds 12 alignedTypes entries from a 52nd directory, increasing
+  simulation by 1.89 percentage points. All 261 elements and trailing
+  sentinels must match. The aligned RGB32 kernel copies all four words.
+- **M24c** adds eight tiled multiplications, eight copy or transpose variants
+  and two Sobol kernels. The scanner reports 940 and 1,764 bytes of scratch
+  per lane for Sobol32 and Sobol64. A new four-warp TF32 case exercises
+  multiple tiles in an already covered kernel.
+- **M24d** adds 25 vector and memory kernels. Five inactive tail lanes retain
+  sentinels in the guarded vector cases. Paired checks exercise both outputs
+  of the initialization kernels.
+- **M24e** adds ten entries covering votes, scans, graph representatives
+  and voxel compaction. The scan checks include a tail of five active lanes
+  in an eight-lane block.
+- **M24f** adds 12 entries including histogram merges, scalar products,
+  graph reductions and image gradients. The capture and explicit graph
+  modules have separate fixtures for both reduction passes. Each pass runs
+  independently. Persistent graph execution remains untested.
+
+The [M24c–f cases](execution_cases.py) added 68 fixtures for 65 new entries.
+All 68 compare against explicit expected outputs. See the [execution plan](../../docs/execution-plan.md#progress-since-m22)
+for simulation deltas and the remaining workload families.
+
 A simulated entry passed at least one interpreter and Tier-1 comparison.
 Repeated fixtures count once per file and entry. Both files containing
 `_Z12simpleKernelPcic` ran in every scan and are counted separately.
@@ -229,8 +264,18 @@ python3 -B benchmarks/cuda/mitigations.py current --check
 python3 -B benchmarks/cuda/probe_module.py
 ```
 
-To record a mitigation, use the new step name in place of `current` for both
-files and the script argument, then omit `--check`. The flags string uses
+The fixture runner writes `target/m-current.cases.jsonl`. Each row includes
+the case and evaluated PTX hashes, kernel, launch geometry, numerical policy,
+reference checks, failure stage and a `replay` command. Deterministic fixtures
+use a null seed. Replay one case with `--only FULL_ID` and the same corpus
+and report. This regenerates extracted entries and writes a separate
+`target/m-replay.cases.jsonl`. The default run is offline.
+
+To record a mitigation, replace `current` with the step name in the scan copy
+and log paths, add `--results target/m-STEP.cases.jsonl` to `check_samples.py`
+and run `mitigations.py STEP` without `--check`. Since M23 each step records
+new case IDs. Losing a case fails validation even if a different input for
+the same entry passes. The flags string uses
 the sorted file and entry order. Bit 0 records a passing fixture and bit 1
 records slot eligibility. A lost bit blocks recording.
 
@@ -246,6 +291,26 @@ dedicated approved Mac with all four hardware gates enabled, run
 `python3 -B benchmarks/cuda/qualify.py target/cuda-corpus --live`.
 The allowlist verifies PTX hashes and checks all five cases offline first.
 The standalone module test uses `python3 -B benchmarks/cuda/probe_module.py --live`.
+
+### Partial-warp reductions
+
+The following diagnostic runs separately from the passing suite. It exits
+nonzero on any failure and saves individual replay commands in
+`target/m-shuffles.cases.jsonl`.
+
+```sh
+python3 -B benchmarks/cuda/check_samples.py target/cuda-corpus --probe-shuffles
+```
+
+At M24b all 100 probes failed the independent sum check in the interpreter.
+Sixty use reduce4–6 with fewer than 32 threads. Forty use floating-point
+reduce7 with a partially populated warp in the reduction. For example,
+`_Z7reduce4IiLj1EEvPT_S1_j` returns 96 for a partial sum of 3. Five
+shuffle-add steps read missing lanes and double the accumulator each time.
+[KIR](../../crates/kir/src/interp.rs) and [G13 lowering](../../crates/agx-codegen/src/regions/warp.rs)
+both select the caller's bits when the source lane is absent. This shared
+choice makes an independent sum essential. The [execution plan](../../docs/execution-plan.md)
+calls for NVIDIA comparisons. No hardware outcome is inferred here.
 
 ## Matched timings
 
