@@ -87,6 +87,22 @@ pub fn decode_inst(bytes: &[u8], offset: usize) -> Result<(AgxInst, usize), Code
     let head = require(bytes, offset, 2)?;
     let op = head[0];
     match op {
+        crate::encode::OP_TRAP if head[1] == 0 => Ok((AgxInst::Trap, 2)),
+        crate::encode::OP_WARP_SYNC => {
+            let w = require(bytes, offset, 4)?;
+            if w[2..] != [0, 0] {
+                return Err(CodecError::InvalidField {
+                    offset,
+                    detail: "invalid warp sync",
+                });
+            }
+            Ok((
+                AgxInst::WarpSync {
+                    mask: decode_reg(offset, w[1], 1)?,
+                },
+                4,
+            ))
+        }
         OP_NOP => Ok((AgxInst::Nop, 2)),
         OP_STOP => Ok((AgxInst::Stop, 2)),
         OP_WAIT => {
@@ -151,6 +167,123 @@ pub fn decode_inst(bytes: &[u8], offset: usize) -> Result<(AgxInst, usize), Code
             let a = decode_src(offset, tag_a, val_a)?;
             let b = decode_src(offset, tag_b, val_b)?;
             Ok((AgxInst::IAdd { dst, a, b }, 8))
+        }
+        crate::encode::OP_ATOMIC => {
+            let w = require(bytes, offset, 6)?;
+            let op = crate::AtomicOp::decode(w[1]).ok_or(CodecError::InvalidField {
+                offset,
+                detail: "invalid atomic op",
+            })?;
+            let address = decode_reg(offset, w[3], w[5])?;
+            if address.size == RegSize::Bits16 {
+                return Err(CodecError::InvalidField {
+                    offset,
+                    detail: "invalid atomic address",
+                });
+            }
+            let size = if op == crate::AtomicOp::CompareExchange {
+                2
+            } else {
+                1
+            };
+            Ok((
+                AgxInst::Atomic {
+                    op,
+                    dst: decode_reg(offset, w[2], 1)?,
+                    address,
+                    src: decode_reg(offset, w[4], size)?,
+                },
+                6,
+            ))
+        }
+        crate::encode::OP_FUNARY => {
+            let w = require(bytes, offset, 4)?;
+            let op = match w[1] {
+                9 => crate::FloatUnary::Rsqrt,
+                12 => crate::FloatUnary::Log2,
+                13 => crate::FloatUnary::Exp2,
+                _ => {
+                    return Err(CodecError::InvalidField {
+                        offset,
+                        detail: "invalid unary FP32 opcode",
+                    });
+                }
+            };
+            Ok((
+                AgxInst::FUnary {
+                    op,
+                    dst: decode_reg(offset, w[2], 1)?,
+                    src: decode_reg(offset, w[3], 1)?,
+                },
+                4,
+            ))
+        }
+        crate::encode::OP_WARP => {
+            use crate::isa::WarpOp;
+            let w = require(bytes, offset, 6)?;
+            let n = w[4];
+            let op = match (w[1], w[5]) {
+                (0, 0) => WarpOp::Broadcast(n),
+                (1, 0) => WarpOp::Xor(n),
+                (2, 0) => WarpOp::Up(n),
+                (3, 0) => WarpOp::Down(n),
+                (4, 0) if n == 0 => WarpOp::Ballot,
+                _ => {
+                    return Err(CodecError::InvalidField {
+                        offset,
+                        detail: "invalid warp op",
+                    });
+                }
+            };
+            op.fields()?;
+            Ok((
+                AgxInst::Warp {
+                    op,
+                    dst: decode_reg(offset, w[2], 1)?,
+                    src: decode_reg(offset, w[3], 1)?,
+                },
+                6,
+            ))
+        }
+        crate::encode::OP_FLOW => {
+            let w = require(bytes, offset, 4)?;
+            let test = decode_reg(offset, w[2], 1)?;
+            let inst = match (w[1], w[2], w[3]) {
+                (0 | 1, _, 0) => AgxInst::Mask {
+                    test,
+                    zero: w[1] == 1,
+                },
+                (2, 0, 0) => AgxInst::EndMask,
+                (3, 0, 0) => AgxInst::LoopHead,
+                (4, _, 0) => AgxInst::Repeat { test },
+                _ => {
+                    return Err(CodecError::InvalidField {
+                        offset,
+                        detail: "invalid control instruction",
+                    });
+                }
+            };
+            Ok((inst, 4))
+        }
+        crate::encode::OP_WORD => {
+            let w = require(bytes, offset, 8)?;
+            let op = crate::WordOp::decode(w[1])
+                .filter(|_| w[6..8] == [0, 0])
+                .ok_or(CodecError::InvalidField {
+                    offset,
+                    detail: "invalid word ALU encoding",
+                })?;
+            let reg = |i: usize| decode_reg(offset, w[i], RegSize::Bits32.code());
+            Ok((
+                AgxInst::Word {
+                    op,
+                    dst: reg(2)?,
+                    a: reg(3)?,
+                    b: reg(4)?,
+                    c: reg(5)?,
+                },
+                8,
+            ))
         }
         OP_IMAD => {
             let w = require(bytes, offset, 8)?;

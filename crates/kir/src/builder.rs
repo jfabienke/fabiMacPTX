@@ -129,17 +129,29 @@ impl VerifiedKernel {
     /// Fuse two pointwise programs in order. Both use the same positional
     /// bindings, launch and optional length guard. Mutable buffers must be distinct.
     pub fn then(&self, next: &Self) -> Result<Self, Error> {
+        self.then_many(&[next])
+    }
+
+    /// Compose a chain of pointwise kernels in launch order, with a single
+    /// value-numbering pass and one final verification. The caller must pass
+    /// the same positional arguments to all stages and only observe final writes.
+    pub fn then_many(&self, next: &[&Self]) -> Result<Self, Error> {
+        if next.is_empty() {
+            return Ok(self.clone());
+        }
         if !self.is_pointwise()
-            || !next.is_pointwise()
-            || self.bindings() != next.bindings()
-            || self.limit_parameter() != next.limit_parameter()
+            || next.iter().any(|other| {
+                !other.is_pointwise()
+                    || self.bindings() != other.bindings()
+                    || self.limit_parameter() != other.limit_parameter()
+            })
         {
             return Err(error(
                 "fusion requires matching builder signatures and guards",
             ));
         }
         let mut p = self.0.as_ref().clone();
-        super::opt::fuse(&mut p.module.kernels[p.entry], next.kernel())?;
+        super::opt::fuse(&mut p.module.kernels[p.entry], next)?;
         p.module.verify()?;
         Ok(Self(Arc::new(p)))
     }

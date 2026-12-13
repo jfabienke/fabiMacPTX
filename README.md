@@ -6,6 +6,10 @@
 
 **Compile NVIDIA PTX directly to native Apple Silicon (G13) machine code and execute it on macOS with zero `Metal.framework`.**
 
+> **Major milestone · 13 December 2026**
+>
+> [All 634 entries in the pinned CUDA Samples corpus compile to G13](docs/roadmap.md#full-compiler-coverage-of-the-pinned-cuda-samples-corpus) and pass offline Direct IOGPU preflight. At this milestone, 204 entries had passed differential simulation and five had passed hardware tests.
+
 `fabiMacPTX` is a clean-room, zero-dependency Rust stack (`MIT OR Apache-2.0`) that lowers NVIDIA PTX into a typed SSA kernel IR (`kir`), optimizes and encodes native Apple G13 GPU machine code (`agx-codegen`) with Tier-1 hazard verification and offline differential simulation, checks resource ownership, descriptors, CDM stream structure, and shader termination before submission (`agx-iogpu`), and dispatches compute streams directly through macOS `IOKit` — without linking `Metal.framework` or invoking Apple's XPC shader compiler.
 
 ---
@@ -22,7 +26,7 @@
          │
          ▼
   ┌──────────────────┐
-  │ crates/          │  KIR -> -O2 (unroll, graph-coloring regalloc, scheduler, peephole)
+  │ crates/          │  KIR -> optimized MIR or masked blocks with explicit edge copies
   │ agx-codegen      │      -> native Apple G13 ISA + 23 B USC descriptor + static verifier + sim
   └──────┬───────────┘
          │
@@ -40,7 +44,9 @@
 
 ## Native Metal comparison
 
-The [M1 Ultra workload comparison](benchmarks/metal/README.md) covers residual addition, HD luminance, momentum SGD and 3D distance. All four passed Metal and offline KIR checks. **The direct G13 run stopped after a GPU write fault on HD luminance.** Only residual addition completed on both GPU paths. Keep these results separate from the M1 Pro measurements below.
+The [three-way M1 Ultra comparison](benchmarks/metal/g13-recovery.md#three-way-comparison) covers hand-written Metal, KIR-generated Metal and native G13 via direct IOGPU. All eight cases passed six rounds on the corrected compute-state layout. Keep these results separate from the M1 Pro measurements below.
+
+The [CUDA Samples coverage tracker](benchmarks/cuda/README.md) records PTX translation and G13 emission after each compiler change. A separate set of guarded CUDA kernels measures execution on identical inputs.
 
 ## Measured Silicon Results (Apple M1 Pro, macOS `26B131`)
 
@@ -73,6 +79,8 @@ Measured back-to-back on an Apple M1 Pro (`AGXG13X`, 16 GiB) with bit-exact (`0 
 ---
 
 ## Evaluate and optimize from Rust
+
+Choose a [G13 optimization tier](docs/optimization-tiers.md) with `--O1` for interactive builds, `--O2` for the default schedule or `--O3` to compare three schedules. Use `--O0` for diagnostics. See [measurements by implementation step](benchmarks/optimization/README.md) for compile times and offline validation.
 
 Run `cargo run -p kir-search --example optimize` to build a vector-add kernel, search for compiler settings and replay the best candidate against the seed. The [example](crates/kir-search/examples/optimize.rs) calls the same [evaluation and search APIs](docs/native-kir.md#evaluation-and-search-from-rust) as the CLI. It requires no GPU access.
 
@@ -131,9 +139,9 @@ Live execution requires **four** explicit opt-ins:
 1. Compile with `--features live-iogpu` (default builds refuse with `DisarmedBuild` and link zero IOKit symbols).
 2. Set `FABIMACPTX_LIVE_GO=1`.
 3. Set `FABIMACPTX_HOST_ALLOW=<exact sysctl -n hw.model>` to confirm the target machine.
-4. The macOS build and loaded `IOGPUFamily` / `AGXG13X` kext UUIDs must match [the driver profile](crates/agx-iogpu/src/gate.rs). Compute submission also requires a qualified hardware model. Only `MacBookPro18,3` on build `26B131` currently qualifies.
+4. The macOS build, loaded `IOGPUFamily` and `AGXG13X` kext UUIDs and compute model must match the [driver profile](crates/agx-iogpu/src/gate.rs). Only `MacBookPro18,3` and `Mac13,2` on build `26B131` qualify for compute.
 
-**Direct compute on Mac13,2 is suspended** following the [HD luminance incident](benchmarks/metal/README.md#direct-execution-incident). The CLI, native sessions, benchmark and compute probes share this restriction. Non-submitting probes remain subject to the driver and environment checks.
+**Use the [corrected compute-state layout](benchmarks/metal/g13-recovery.md) on both models.** Older binaries allocated only one page and triggered a GPU write fault on Mac13,2. The CLI, native sessions, benchmark and compute probes share the profile checks.
 
 Batch timing starts after the caller validates the first dispatch. Each replay restores the original inputs, including in-place buffers, and must reproduce the verified arena and trailing guard words exactly. Host timing excludes reset and readback. A numerical rejection yields zero timed samples. Guard damage or a replay mismatch stops the batch.
 
@@ -147,11 +155,13 @@ FABIMACPTX_LIVE_GO=1 FABIMACPTX_HOST_ALLOW="$(sysctl -n hw.model)" \
   target/release/agx-iogpu-probe d2
 ```
 
-Available probe stages: `s1` (read-only capabilities), `s2` (queue/ring/shmem lifecycle), `s2b` (GPU resource lifecycle), `s3` (`write_magic` single dispatch), `d1` (1024-thread `vec_add` + `invalidateICache` + `vec_mul` soak), `d2` (end-to-end PTX `saxpy` + shared memory + benchmark).
+Available probes include `s1` (read-only capabilities), `s2` (queue lifecycle), `s2b` (resource lifecycle), `s2b-hd` and `s2b-hd-legacy` (allocation-only HD layouts), `s3` (single write), `d1` (vector and cache checks) and `d2` (PTX, shared memory and timing).
 
 ---
 
 ## Current Scope & Roadmap
+
+**Offline compiler coverage.** On the [pinned CUDA Samples corpus](benchmarks/cuda/README.md), **634 of 634 entries (100%)** lower to verified KIR without opaque operations, emit both Tier-1 and G13 code and pass offline Direct IOGPU preflight. The simulator checks [221 cases across 204 entries (32.18%)](benchmarks/cuda/README.md#execution-gaps). Five corpus entries passed gated hardware tests on the M1 Ultra (0.79%). See the [standalone G13 bindings](docs/kir-spec.md#61-standalone-g13-bindings) for emulation and launch limits.
 
 **Working live on Apple M1 Pro (`G13`):**
 - End-to-end `PTX → KIR → -O2 → G13 ISA` straight-line and early-exit predicated 32-bit compute kernels (`if_icmp` / `jmp_exec_none` / `pop_exec`), with explicit capability validation and offline Tier-1 differential simulation against the KIR CPU interpreter

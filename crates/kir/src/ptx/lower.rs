@@ -1007,10 +1007,39 @@ impl Lowerer<'_> {
             "set" | "setp" => self.set(&op, args),
             "selp" => self.select(&op, args),
             "bar" | "barrier" => self.barrier(&op, args),
+            "mbarrier" => self.split_barrier(&op, args),
+            "cp" if op.full == "cp.async.mbarrier.arrive.shared.b64" => {
+                op.arity(args, 1)?;
+                self.address(args[0], Space::Shared)?;
+                // Complete the implicit additional arrival immediately. The
+                // copy and its arrival then cancel the extra pending count.
+                self.emit(Op::AsyncCommit, &[], &[]);
+                self.emit(Op::AsyncWait(Some(0)), &[], &[]);
+                Ok(())
+            }
             "shfl" | "vote" | "activemask" | "match" | "redux" => self.collective(&op, args),
             "atom" | "red" => self.atom(&op, args),
             "membar" | "fence" => self.fence(&op, args),
             "cp" => self.async_copy(&op, args),
+            "call"
+                if matches!(args, ["cudaGraphSetConditional", _])
+                    && matches!(op.suffix.as_slice(), [] | ["uni"]) =>
+            {
+                self.graph_condition(args[1])
+            }
+            "call"
+                if matches!(args, [_, "vprintf", _])
+                    && matches!(op.suffix.as_slice(), [] | ["uni"]) =>
+            {
+                self.device_printf(args[0], args[2])
+            }
+            "call"
+                if matches!(args,["__assertfail",params] if params.starts_with('(') && params.ends_with(')') && params.split(',').count()==5)
+                    && matches!(op.suffix.as_slice(), [] | ["uni"]) =>
+            {
+                self.emit(Op::Trap, &[], &[]);
+                Ok(())
+            }
             "call" => {
                 let target = args.iter().find(|arg| !arg.starts_with('('));
                 let name = target.copied().unwrap_or("<missing>");
@@ -1044,6 +1073,8 @@ impl Lowerer<'_> {
                 let result = self.one(Op::MovMatrix, &[bits], Type::I32);
                 self.write(args[0], result, false)
             }
+            "sust" | "suld" => self.surface(&op, args),
+            "vabsdiff4" if op.suffix == ["u32", "u32", "u32", "add"] => self.byte_sad(&op, args),
             "tex" => self.texture(&op, args),
             "mma" | "ldmatrix" | "wmma" => self.fragment(&op, args),
             "isspacep" => {
@@ -1600,6 +1631,98 @@ fn vector_for_words(ty: Type, count: usize) -> Result<PtxType, Error> {
 }
 
 impl Lowerer<'_> {
+    // A barrier occupies two shared words. The counter cycles over [0,2N),
+    // so comparing it with N gives the phase even across the 1 -> 0 wrap.
+    // The returned token records the phase *before* this thread arrived.
+    fn split_barrier(&mut self, op: &Opcode<'_>, args: &[&str]) -> Result<(), Error> {
+        let form = match op.suffix.as_slice() {
+            [
+                name @ ("init" | "arrive" | "inval" | "test_wait"),
+                "shared",
+                "b64",
+            ] => *name,
+            ["test_wait", "parity", "shared", "b64"] => "parity",
+            _ => return Err(error("unsupported split-phase barrier")),
+        };
+        op.arity(
+            args,
+            match form {
+                "inval" => 1,
+                "init" | "arrive" => 2,
+                _ => 3,
+            },
+        )?;
+        let i32 = PtxType::raw(Type::I32);
+        let first = usize::from(!matches!(form, "init" | "inval"));
+        let counter = self.address(args[first], Space::Shared)?;
+        let base = self.one(Op::AddrBits, &[counter], Type::I64);
+        let four = self.constant(Type::I64, 4);
+        let offset = self.alu(
+            Alu::Add,
+            PtxType::raw(Type::I64),
+            &[base, four],
+            Float::default(),
+        );
+        let count = self.one(Op::Address, &[offset], Type::Ptr(Space::Shared));
+        let mem = Memory {
+            scope: Scope::Cta,
+            order: Ordering::Relaxed,
+        };
+        let zero = self.constant(Type::I32, 0);
+        if matches!(form, "init" | "inval") {
+            let n = if form == "init" {
+                self.operand(args[1], i32)?
+            } else {
+                zero
+            };
+            self.emit(Op::Store(mem), &[counter, zero], &[]);
+            self.emit(Op::Store(mem), &[count, n], &[]);
+            return Ok(());
+        }
+        let n = self.one(Op::Load(mem), &[count], Type::I32);
+        let one = self.constant(Type::I32, 1);
+        let (kind, order, operand) = if form == "arrive" {
+            let twice = self.alu(Alu::Add, i32, &[n, n], Float::default());
+            let limit = self.alu(Alu::Sub, i32, &[twice, one], Float::default());
+            (Atomic::Inc, Ordering::Release, limit)
+        } else {
+            (Atomic::Or, Ordering::Acquire, zero)
+        };
+        let prev = self.one(
+            Op::Atomic {
+                kind,
+                signed: false,
+                memory: Memory { order, ..mem },
+            },
+            &[counter, operand],
+            Type::I32,
+        );
+        let high = self.one(
+            Op::Cmp {
+                kind: Cmp::Ge,
+                signed: false,
+                ftz: false,
+            },
+            &[prev, n],
+            Type::PRED,
+        );
+        let phase = self.one(Op::Select, &[high, one, zero], Type::I32);
+        if form == "arrive" {
+            return self.write(args[0], phase, false);
+        }
+        let token = self.operand(args[2], i32)?;
+        let ready = self.one(
+            Op::Cmp {
+                kind: Cmp::Ne,
+                signed: false,
+                ftz: false,
+            },
+            &[phase, token],
+            Type::PRED,
+        );
+        self.write(args[0], ready, false)
+    }
+
     fn barrier(&mut self, op: &Opcode<'_>, args: &[&str]) -> Result<(), Error> {
         let i32 = PtxType::raw(Type::I32);
         if matches!(op.suffix.as_slice(), ["warp", "sync"]) {
@@ -1909,6 +2032,92 @@ impl Lowerer<'_> {
         Ok(())
     }
 
+    /// Unsigned packed sum of absolute differences. Accumulate in
+    /// the full word so that byte differences cannot wrap independently.
+    fn byte_sad(&mut self, op: &Opcode<'_>, args: &[&str]) -> Result<(), Error> {
+        op.arity(args, 4)?;
+        let ty = PtxType::raw(Type::I32);
+        let x = self.operand(args[1], ty)?;
+        let y = self.operand(args[2], ty)?;
+        let mut acc = self.operand(args[3], ty)?;
+        let mask = self.constant(Type::I32, 255);
+        let controls = Float::default();
+        for shift in [0, 8, 16, 24] {
+            let count = self.constant(Type::I32, shift);
+            let [a, b] = [x, y].map(|v| {
+                let word = self.alu(Alu::Shr, ty, &[v, count], controls);
+                self.alu(Alu::And, ty, &[word, mask], controls)
+            });
+            let hi = self.alu(Alu::Max, ty, &[a, b], controls);
+            let lo = self.alu(Alu::Min, ty, &[a, b], controls);
+            let diff = self.alu(Alu::Sub, ty, &[hi, lo], controls);
+            acc = self.alu(Alu::Add, ty, &[acc, diff], controls);
+        }
+        self.write(args[0], acc, false)
+    }
+
+    fn surface(&mut self, op: &Opcode<'_>, args: &[&str]) -> Result<(), Error> {
+        op.arity(args, 2)?;
+        let (geometry, vector, bits) = match op.suffix.as_slice() {
+            ["b", g, "v4", b, "trap"] => (*g, true, *b),
+            ["b", g, b, "trap"] => (*g, false, *b),
+            _ => return Err(error("unsupported surface mode")),
+        };
+        let scalar = match bits {
+            "b8" => Scalar::I8,
+            "b32" => Scalar::I32,
+            _ => return Err(error("unsupported surface component")),
+        };
+        let ty = if vector {
+            Type::Vector(4, scalar)
+        } else {
+            Type::Scalar(scalar)
+        };
+        let load = op.base == "suld";
+        let (handle, coords) = args[usize::from(load)]
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.split_once(','))
+            .ok_or_else(|| error("expected surface handle and coordinates"))?;
+        let coordinates = bundle(coords).ok_or_else(|| error("expected coordinate bundle"))?;
+        let xyz = match (geometry, coordinates.as_slice()) {
+            ("1d", [x]) => [*x, "0", "0"],
+            ("2d", [x, y]) => [*x, *y, "0"],
+            ("3d", [x, y, z, _]) => [*x, *y, *z],
+            ("a2d", [z, x, y, _]) => [*x, *y, *z],
+            _ => return Err(error("unsupported surface coordinates")),
+        };
+        let mut inputs = vec![self.operand(handle, PtxType::raw(Type::I64))?];
+        inputs.extend(self.operands(&xyz, PtxType::raw(Type::I32))?);
+        let width = (scalar.bits() / 8) as u8 * if vector { 4 } else { 1 };
+        let ptr = self.one(Op::SurfaceAddress(width), &inputs, Type::Ptr(Space::Global));
+        let regs = args[usize::from(!load)];
+        let regs = if vector {
+            regs
+        } else {
+            match bundle(regs) {
+                Some(xs) if xs.len() == 1 => xs[0],
+                None => regs,
+                _ => return Err(error("expected a single surface component")),
+            }
+        };
+        if load {
+            let value = self.one(Op::Load(Memory::default()), &[ptr], ty);
+            if vector {
+                self.write_bundle(
+                    &bundle(regs).ok_or_else(|| error("expected destination bundle"))?,
+                    value,
+                )
+            } else {
+                self.write(regs, value, false)
+            }
+        } else {
+            let value = self.operand(regs, PtxType::raw(ty))?;
+            self.emit(Op::Store(Memory::default()), &[ptr, value], &[]);
+            Ok(())
+        }
+    }
+
     fn texture(&mut self, op: &Opcode<'_>, args: &[&str]) -> Result<(), Error> {
         let level = op.has("level");
         op.arity(args, 2 + usize::from(level))?;
@@ -1938,11 +2147,21 @@ impl Lowerer<'_> {
             return Err(error("texture coordinate count mismatch"));
         }
         let mut values = vec![self.operand(handle, PtxType::raw(Type::I64))?];
-        values.extend(self.operands(&coordinates, types[1])?);
+        if op.full == "tex.a2d.v4.f32.f32" {
+            // KIR coordinates follow storage order, with an unfiltered layer.
+            values.extend(self.operands(&coordinates[1..3], types[1])?);
+            values.push(self.operand(coordinates[0], PtxType::raw(Type::I32))?);
+        } else {
+            values.extend(self.operands(&coordinates, types[1])?);
+        }
         if level {
             values.push(self.operand(args[2], PtxType::raw(Scalar::F32))?);
         }
-        let result = self.one(Op::OpaqueTexture(op.full.to_owned()), &values, result_type);
+        let operation = match op.full.parse::<crate::ir::Sample>() {
+            Ok(kind) => Op::Sample(kind),
+            Err(_) => Op::OpaqueTexture(op.full.to_owned()),
+        };
+        let result = self.one(operation, &values, result_type);
         self.write_bundle(&destination, result)
     }
 
@@ -1978,9 +2197,51 @@ impl Lowerer<'_> {
                 values.push(self.operand(arg, PtxType::raw(Type::I32))?);
             }
         }
-        let operation = Op::Opaque {
-            opcode: op.full.to_owned(),
-            space: memory,
+        use crate::ir::{Matrix as M, MatrixOp as T};
+        let canonical = op.full.replace(".global.", ".").replace(".shared.", ".");
+        let tile = match canonical.as_str() {
+            "wmma.mma.sync.aligned.row.col.m16n16k16.f32.f32" => Some((T::Mma, M::F16)),
+            "wmma.mma.sync.aligned.row.col.m16n16k16.s32.u8.u8.s32" => Some((T::Mma, M::U8)),
+            "wmma.mma.sync.aligned.row.col.m16n16k16.f32.bf16.bf16.f32" => Some((T::Mma, M::Bf16)),
+            "wmma.mma.sync.aligned.row.col.m16n16k8.f32.tf32.tf32.f32" => Some((T::Mma, M::Tf32)),
+            "wmma.mma.sync.aligned.row.col.m8n8k4.f64.f64.f64.f64.rn" => Some((T::Mma, M::F64)),
+            name => [
+                ("wmma.load.a.sync.aligned.row.", T::LoadA),
+                ("wmma.load.b.sync.aligned.col.", T::LoadB),
+                ("wmma.load.c.sync.aligned.row.", T::LoadC),
+                ("wmma.store.d.sync.aligned.row.", T::StoreD),
+            ]
+            .into_iter()
+            .find_map(|(prefix, t)| {
+                let acc = matches!(t, T::LoadC | T::StoreD);
+                Some((
+                    t,
+                    match (name.strip_prefix(prefix)?, acc) {
+                        ("m16n16k16.f16", false) | ("m16n16k16.f32", true) => M::F16,
+                        ("m16n16k16.bf16", false) => M::Bf16,
+                        ("m16n16k16.u8", false) | ("m16n16k16.s32", true) => M::U8,
+                        ("m16n16k8.tf32", false) | ("m16n16k8.f32", true) => M::Tf32,
+                        ("m8n8k4.f64", _) => M::F64,
+                        _ => return None,
+                    },
+                ))
+            }),
+        };
+        let operation = if let Some((kind, m)) = tile {
+            if kind != T::Mma && values.len() == 1 + usize::from(store) {
+                let stride = if matches!(kind, T::LoadA | T::LoadB) {
+                    m.depth()
+                } else {
+                    m.side()
+                };
+                values.push(self.operand(&stride.to_string(), PtxType::raw(Type::I32))?);
+            }
+            Op::Matrix(kind, m)
+        } else {
+            Op::Opaque {
+                opcode: op.full.to_owned(),
+                space: memory,
+            }
         };
         if let Some(dst) = dst {
             let ty = self.fragment_type(&dst)?;
@@ -2006,5 +2267,149 @@ impl Lowerer<'_> {
             return Err(error("mixed fragment register types"));
         }
         Ok(Type::Fragment(width, element))
+    }
+}
+
+impl Lowerer<'_> {
+    /// Resolve a static format address through the same-block PTX call
+    /// parameter stores. Never infer a format from the name of the kernel.
+    fn format_offset(&self, slot: u64) -> Result<u64, Error> {
+        let mut known = HashMap::new();
+        let mut address = None;
+        for inst in &self.blocks[self.cur].code {
+            match inst.op {
+                Op::Const(x) => {
+                    known.insert(inst.results[0].id, x);
+                }
+                Op::Bitcast | Op::Address | Op::SpaceCast | Op::AddrBits => {
+                    if let Some(&v) = known.get(&inst.args[0]) {
+                        known.insert(inst.results[0].id, v);
+                    }
+                }
+                Op::Store(_)
+                    if self.types[inst.args[0].0 as usize] == Type::Ptr(Space::Local)
+                        && known.get(&inst.args[0]) == Some(&slot) =>
+                {
+                    address = known.get(&inst.args[1]).copied();
+                }
+                _ => (),
+            }
+        }
+        address.ok_or_else(|| error("vprintf requires a static format in a call parameter"))
+    }
+
+    fn call_parameter(&mut self, name: &str, bytes: usize) -> Result<Def, Error> {
+        let sym = self.lookup_symbol(name)?;
+        if sym.object.space != Space::Param || sym.space != Space::Local || sym.size != bytes {
+            return Err(error("invalid device call parameter"));
+        }
+        let offset = self.constant(Type::I64, sym.offset);
+        Ok(self.one(Op::Address, &[offset], Type::Ptr(Space::Local)))
+    }
+
+    // Standalone ABI: the host binds a condition handle to a writable
+    // global u32. The graph executor consumes it after kernel completion.
+    fn graph_condition(&mut self, params: &str) -> Result<(), Error> {
+        let (handle, value) = params
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.split_once(','))
+            .ok_or_else(|| error("expected condition handle and value"))?;
+        let handle = self.call_parameter(handle.trim(), 8)?;
+        let value = self.call_parameter(value.trim(), 4)?;
+        let mem = Memory::default();
+        let addr = self.one(Op::Load(mem), &[handle], Type::I64);
+        let target = self.one(Op::Address, &[addr], Type::Ptr(Space::Global));
+        let word = self.one(Op::Load(mem), &[value], Type::I32);
+        self.emit(Op::Store(mem), &[target, word], &[]);
+        Ok(())
+    }
+
+    fn device_printf(&mut self, result: &str, params: &str) -> Result<(), Error> {
+        use crate::printf::{BYTES, CAPACITY, NAME, format_string};
+        let group = |x: &str| x.starts_with('(') && x.ends_with(')');
+        if !group(result) || !group(params) {
+            return Err(error("expected parenthesized vprintf parameters"));
+        }
+        let (fmt, args) = params[1..params.len() - 1]
+            .split_once(',')
+            .ok_or_else(|| error("expected two vprintf parameters"))?;
+        let result = &result[1..result.len() - 1];
+        let dest = self.call_parameter(result, 4)?;
+        self.call_parameter(fmt, 8)?;
+        let slot = self.lookup_symbol(fmt)?.offset;
+        let offset = self.format_offset(slot)?;
+        let format = self
+            .data
+            .values()
+            .find(|d| d.space == Space::Global && d.offset == offset)
+            .ok_or_else(|| error("unknown vprintf format address"))?;
+        let count = format_string(format)?.matches("%d").count();
+        let end = self
+            .symbols
+            .values()
+            .filter(|s| s.space == Space::Global)
+            .map(|s| s.offset as usize + s.size)
+            .max()
+            .unwrap_or(0);
+        let base = align(end, 16)?;
+        if self.symbols.contains_key(NAME) || (base as u64) + BYTES as u64 > u64::from(u32::MAX) {
+            return Err(error("cannot reserve printf output"));
+        }
+        self.data
+            .entry(NAME.to_owned())
+            .or_insert_with(|| StaticData {
+                name: NAME.to_owned(),
+                space: Space::Global,
+                offset: base as u64,
+                size: BYTES,
+                alignment: 16,
+                initial: Vec::new(),
+            });
+        let mem = Memory::default();
+        let param = self.call_parameter(args, 8)?;
+        let ptr = self.one(Op::Load(mem), &[param], Type::I64);
+        let mut fields = vec![self.constant(Type::I32, offset)];
+        for i in 0..count {
+            let off = self.constant(Type::I64, (i * 4) as u64);
+            let addr = self.one(
+                Op::Alu {
+                    kind: Alu::Add,
+                    signed: false,
+                    signed_rhs: false,
+                    float: Float::default(),
+                },
+                &[ptr, off],
+                Type::I64,
+            );
+            let p = self.one(Op::Address, &[addr], Type::Ptr(Space::Generic));
+            fields.push(self.one(Op::Load(mem), &[p], Type::I32));
+        }
+        let addr = self.constant(Type::I64, base as u64);
+        let counter = self.one(Op::Address, &[addr], Type::Ptr(Space::Global));
+        let one = self.constant(Type::I32, 1);
+        let index = self.one(
+            Op::Atomic {
+                kind: Atomic::Add,
+                signed: false,
+                memory: mem,
+            },
+            &[counter, one],
+            Type::I32,
+        );
+        let word = PtxType::raw(Type::I32);
+        let mask = self.constant(Type::I32, (CAPACITY - 1) as u64);
+        let index = self.alu(Alu::And, word, &[index, mask], Float::default());
+        let four = self.constant(Type::I32, 4);
+        let record = self.alu(Alu::Shl, word, &[index, four], Float::default());
+        for (i, field) in fields.into_iter().enumerate() {
+            let off = self.constant(Type::I32, (base + 4 + i * 4) as u64);
+            let addr = self.alu(Alu::Add, word, &[record, off], Float::default());
+            let p = self.one(Op::Address, &[addr], Type::Ptr(Space::Global));
+            self.emit(Op::Store(mem), &[p, field], &[]);
+        }
+        let n = self.constant(Type::I32, count as u64);
+        self.emit(Op::Store(mem), &[dest, n], &[]);
+        Ok(())
     }
 }

@@ -124,6 +124,10 @@ mod tests {
         LiveKernelInput {
             id: "offline".into(),
             binary: SiliconBinary {
+                requires_module_arena: false,
+                scratch_stride: 0,
+                cta_stride: 0,
+                contains_trap: false,
                 name: "offline".into(),
                 code: vec![],
                 usc_descriptor: [0; 23],
@@ -132,6 +136,7 @@ mod tests {
             },
             grid: [1; 3],
             block: [1; 3],
+            module_arena: None,
             uniform_template: vec![0; 4],
             rebase_offsets: vec![],
         }

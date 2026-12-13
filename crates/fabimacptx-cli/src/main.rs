@@ -270,6 +270,15 @@ fn format_interp_fields(cpu: &CpuResult, mode_label: &str) -> String {
         interp_fields,
         ",\"mode\":\"{mode_label}\",\"int_us\":{int_us}"
     );
+    if !cpu.messages.is_empty() {
+        let records = cpu
+            .messages
+            .iter()
+            .map(|line| escape(line))
+            .collect::<Vec<_>>()
+            .join(",");
+        let _ = write!(interp_fields, ",\"printf\":[{records}]");
+    }
     if let Some(rep) = &cpu.check {
         let _ = write!(
             interp_fields,
@@ -280,13 +289,119 @@ fn format_interp_fields(cpu: &CpuResult, mode_label: &str) -> String {
     interp_fields
 }
 
+#[derive(Default)]
+struct LevelArg(Option<&'static str>);
+
+impl LevelArg {
+    fn set(&mut self, flag: &str) -> bool {
+        let label = match flag {
+            "--O0" => "O0",
+            "--O1" => "O1",
+            "--O2" => "O2",
+            "--O3" => "O3",
+            _ => {
+                println!("{}", err_json("args", "expected --O0, --O1, --O2 or --O3"));
+                return false;
+            }
+        };
+        if self.0.replace(label).is_some_and(|prior| prior != label) {
+            println!("{}", err_json("args", "conflicting optimization levels"));
+            return false;
+        }
+        true
+    }
+
+    fn label(&self) -> &'static str {
+        self.0.unwrap_or("O2")
+    }
+
+    fn resolve(
+        &self,
+        sched: Option<SchedulePolicy>,
+        sb: Option<ScoreboardPolicy>,
+        fp: Option<FpPolicy>,
+    ) -> OptLevel {
+        let tier = match self.label() {
+            "O0" => return OptLevel::O0,
+            "O1" => kir::OptimizationTier::O1,
+            "O3" => {
+                return OptLevel::O3 {
+                    schedule: sched,
+                    fp_policy: fp.unwrap_or(FpPolicy::Contract),
+                    scoreboard: sb.unwrap_or_default(),
+                };
+            }
+            _ if sched.is_none() && sb.is_none() && fp.is_none() => {
+                return OptLevel::O2 { unroll_factor: 4 };
+            }
+            _ => kir::OptimizationTier::O2,
+        };
+        let mut tune = OptTune::for_tier(tier, fp.unwrap_or(FpPolicy::Contract));
+        if let Some(policy) = sched {
+            tune.schedule = policy;
+        }
+        if let Some(policy) = sb {
+            tune.scoreboard = policy;
+        }
+        OptLevel::Custom(tune)
+    }
+
+    fn level(&self) -> OptLevel {
+        self.resolve(None, None, None)
+    }
+}
+
+fn schedule_fields(opt: OptLevel, search: Option<agx_codegen::ScheduleSearch>) -> String {
+    use agx_codegen::ScheduleTrial;
+    let (schedule, fp, sb) = match opt {
+        OptLevel::O0 => return String::new(),
+        OptLevel::O2 { .. } => (
+            SchedulePolicy::CriticalPath,
+            FpPolicy::Contract,
+            ScoreboardPolicy::RoundRobin,
+        ),
+        OptLevel::Custom(t) => (t.schedule, t.fp_policy, t.scoreboard),
+        OptLevel::O3 {
+            schedule,
+            fp_policy,
+            scoreboard,
+        } => (
+            search.map_or(schedule.unwrap_or_default(), |s| s.selected),
+            fp_policy,
+            scoreboard,
+        ),
+    };
+    let mut fields = format!(
+        r#","sched":"{}","fp":"{}","sb":"{}""#,
+        schedule.as_str(),
+        fp.as_str(),
+        sb.as_str()
+    );
+    if let Some(search) = search {
+        let [crit, min_reg, load_hoist] = search.trials.map(|trial| match trial {
+            ScheduleTrial::Duplicate => r#""duplicate""#.to_owned(),
+            ScheduleTrial::RegisterLimit => r#""register_limit""#.to_owned(),
+            ScheduleTrial::Scored {
+                cycles,
+                groups,
+                bytes,
+            } => format!(r#"{{"est_cyc":{cycles},"reg_grp":{groups},"si_b":{bytes}}}"#),
+        });
+        let _ = write!(
+            fields,
+            r#","schedules":{{"crit":{crit},"min_reg":{min_reg},"load_hoist":{load_hoist}}}"#
+        );
+    }
+    fields
+}
+
 fn cmd_eval(args: &[String]) -> ExitCode {
     let mut input: Option<&str> = None;
     let mut kernel_name: Option<&str> = None;
     let mut case_path: Option<&str> = None;
     let mut case_inline: Option<&str> = None;
     let mut g13_mode = false;
-    let mut base_o0 = false;
+    let mut level = LevelArg::default();
     let mut sched_opt: Option<SchedulePolicy> = None;
     let mut sb_opt: Option<ScoreboardPolicy> = None;
     let mut fp_opt: Option<FpPolicy> = None;
@@ -312,8 +427,11 @@ fn cmd_eval(args: &[String]) -> ExitCode {
             }
             "--g13" => g13_mode = true,
             "--ptx" => g13_mode = false,
-            "--O0" => base_o0 = true,
-            "--O2" => base_o0 = false,
+            flag if flag.starts_with("--O") => {
+                if !level.set(flag) {
+                    return ExitCode::FAILURE;
+                }
+            }
             "--sched" => {
                 i += 1;
                 let sched = match args.get(i).map(String::as_str) {
@@ -382,7 +500,7 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     // Resolve effective optimization configuration once after parsing so flag order never
     // silently overrides `--fp`, `--sched`, or `--sb`.
     let has_custom_tune = sched_opt.is_some() || sb_opt.is_some() || fp_opt.is_some();
-    if base_o0 && has_custom_tune {
+    if level.label() == "O0" && has_custom_tune {
         println!(
             "{}",
             err_json(
@@ -392,22 +510,12 @@ fn cmd_eval(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let (opt_level, opt_label) = if base_o0 {
-        (OptLevel::O0, "O0")
-    } else if has_custom_tune {
-        let mut tune = OptTune::default();
-        if let Some(s) = sched_opt {
-            tune.schedule = s;
-        }
-        if let Some(sb) = sb_opt {
-            tune.scoreboard = sb;
-        }
-        if let Some(fp) = fp_opt {
-            tune.fp_policy = fp;
-        }
-        (OptLevel::Custom(tune), "custom")
+    let opt_level = level.resolve(sched_opt, sb_opt, fp_opt);
+    let tier = level.label();
+    let opt_label = if has_custom_tune && tier == "O2" {
+        "custom"
     } else {
-        (OptLevel::O2 { unroll_factor: 4 }, "O2")
+        tier
     };
 
     let Some(path) = input else {
@@ -415,7 +523,7 @@ fn cmd_eval(args: &[String]) -> ExitCode {
             "{}",
             err_json(
                 "args",
-                "usage: fabimacptx eval <in|-> [--case <f>|--case-json <j>] [--g13] [--O0|--O2] [--interp-only] [--hex] [--live] [--iters N]"
+                "usage: fabimacptx eval <in|-> [--case <f>|--case-json <j>] [--g13] [--O0|--O1|--O2|--O3] [--interp-only] [--hex] [--live] [--iters N]"
             )
         );
         return ExitCode::FAILURE;
@@ -506,7 +614,11 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     let mut live_field = String::new();
     let mut overall_ok = true;
     if live_run {
-        let (Some(c), Some((uniform_template, rebase_offsets))) = (&case, uniforms) else {
+        let (
+            Some(c),
+            Some(kir_eval::LaunchBindings(uniform_template, rebase_offsets, module_arena)),
+        ) = (&case, uniforms)
+        else {
             println!(
                 "{}",
                 err_json("args", "--live requires --case or --case-json")
@@ -518,6 +630,7 @@ fn cmd_eval(args: &[String]) -> ExitCode {
             binary: cm.silicon.clone(),
             grid: c.launch().grid,
             block: c.launch().block,
+            module_arena,
             uniform_template,
             rebase_offsets,
         };
@@ -557,7 +670,7 @@ fn cmd_eval(args: &[String]) -> ExitCode {
         };
         let _ = write!(
             live_field,
-            ",\"live\":{{\"dev\":{},\"ok\":{live_ok},\"guards\":{},\"live_ulp\":{},\"mismatches\":{},\"iters\":{},\"min_ns\":{},\"p50_ns\":{},\"p90_ns\":{},\"wall_us\":{},\"buf_gbs\":{gbs:.2},\"rc_delta\":{rc_delta}{}}}",
+            ",\"live\":{{\"dev\":{},\"ok\":{live_ok},\"guards\":{},\"live_ulp\":{},\"mismatches\":{},\"iters\":{},\"min_ns\":{},\"p50_ns\":{},\"p90_ns\":{},\"p99_ns\":{},\"wall_us\":{},\"buf_gbs\":{gbs:.2},\"rc_delta\":{rc_delta}{}}}",
             escape(&rep.device_name),
             res.guards_ok,
             chk.max_ulp,
@@ -566,11 +679,20 @@ fn cmd_eval(args: &[String]) -> ExitCode {
             res.gpu_min_ns,
             res.gpu_p50_ns,
             res.gpu_p90_ns,
+            res.gpu_p99_ns,
             res.wall_med_us,
             format_mismatch_field(&chk)
         );
     }
 
+    let mut tuning = schedule_fields(opt_level, cm.schedule_search);
+    if matches!(opt_level, OptLevel::O3 { .. }) {
+        let _ = write!(
+            tuning,
+            r#","loads_reused":{},"stores_forwarded":{},"stores_removed":{}"#,
+            cm.loads_reused, cm.stores_forwarded, cm.stores_removed
+        );
+    }
     let hex_field = if show_hex {
         format!(",\"si_hex\":\"{}\"", hex_encode(&cm.silicon.code))
     } else {
@@ -578,7 +700,7 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     };
 
     println!(
-        "{{\"ok\":{overall_ok},\"kernel\":{},\"opt\":\"{opt_label}\"{interp_fields}{sim_field},\"hash\":\"{:016x}\",\"si_b\":{},\"gprs\":{},\"reg_grp\":{},\"occ_pct\":{},\"simds\":{},\"occ_lim\":{},\"u_regs\":{},\"sh_b\":{},\"insts\":{},\"est_cyc\":{},\"stall_cyc\":{},\"mix\":{},\"fma_fused\":{},\"dce\":{},\"cmp_us\":{}{live_field}{hex_field}}}",
+        "{{\"ok\":{overall_ok},\"kernel\":{},\"opt\":\"{opt_label}\",\"tier\":\"{tier}\"{tuning}{interp_fields}{sim_field},\"hash\":\"{:016x}\",\"si_b\":{},\"gprs\":{},\"reg_grp\":{},\"occ_pct\":{},\"simds\":{},\"occ_lim\":{},\"u_regs\":{},\"sh_b\":{},\"insts\":{},\"est_cyc\":{},\"stall_cyc\":{},\"mix\":{},\"fma_fused\":{},\"dce\":{},\"cmp_us\":{}{live_field}{hex_field}}}",
         escape(&kernel.name),
         cm.code_hash,
         cm.si_bytes,
@@ -609,7 +731,7 @@ fn cmd_diff(args: &[String]) -> ExitCode {
     let mut case_path: Option<&str> = None;
     let mut case_inline: Option<&str> = None;
     let mut g13_mode = false;
-    let mut opt_level = OptLevel::O2 { unroll_factor: 4 };
+    let mut level = LevelArg::default();
     let mut max_ulp: u32 = 0;
 
     let mut i = 0;
@@ -624,8 +746,11 @@ fn cmd_diff(args: &[String]) -> ExitCode {
                 case_inline = args.get(i).map(String::as_str);
             }
             "--g13" => g13_mode = true,
-            "--O0" => opt_level = OptLevel::O0,
-            "--O2" => opt_level = OptLevel::O2 { unroll_factor: 4 },
+            flag if flag.starts_with("--O") => {
+                if !level.set(flag) {
+                    return ExitCode::FAILURE;
+                }
+            }
             "--max-ulp" => {
                 i += 1;
                 if let Some(v) = args.get(i).and_then(|s| s.parse::<u32>().ok()) {
@@ -735,14 +860,14 @@ fn cmd_diff(args: &[String]) -> ExitCode {
     }
 
     let tg_threads = case_tg_threads(case.as_ref());
-    let ca = match compile_for_g13(ka, opt_level, tg_threads) {
+    let ca = match compile_for_g13(ka, level.level(), tg_threads) {
         Ok(m) => m,
         Err(e) => {
             println!("{}", err_json("codegen_a", &e));
             return ExitCode::FAILURE;
         }
     };
-    let cb = match compile_for_g13(kb, opt_level, tg_threads) {
+    let cb = match compile_for_g13(kb, level.level(), tg_threads) {
         Ok(m) => m,
         Err(e) => {
             println!("{}", err_json("codegen_b", &e));

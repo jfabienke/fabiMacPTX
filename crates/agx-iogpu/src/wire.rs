@@ -530,6 +530,34 @@ impl HardwareKernelCommandHeader {
     }
 }
 
+/// Conservative backing for G13 compute state on build 26B131. Reserve the
+/// larger observed mapping for both models, independently of shader uniforms.
+/// See benchmarks/metal/g13-recovery.md for the two observed tail offsets.
+pub const G13_STATE_BYTES: u64 = 0x4_4000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum G13StateLayout {
+    M1Pro,
+    M1Ultra,
+}
+
+impl G13StateLayout {
+    pub fn for_model(model: &str) -> Option<Self> {
+        match model {
+            "MacBookPro18,3" => Some(Self::M1Pro),
+            "Mac13,2" => Some(Self::M1Ultra),
+            _ => None,
+        }
+    }
+
+    pub const fn tail_offset(self) -> u64 {
+        match self {
+            Self::M1Pro => 0xf600,
+            Self::M1Ultra => 0x3_bd00,
+        }
+    }
+}
+
 /// `AGXComputeHardwareKernelCommand` (`0x270` = `624 B`, `[0x174, 0x3e4)`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -539,8 +567,11 @@ pub struct ComputeHardwareKernelCommand {
     pub aux_buf_va: u64,
     pub cdm_stream_end_va: u64,
     pub pad_068_06f: u64,
+    /// Legacy name for the first of four compute-state tail pointers.
+    /// The shader reads its uniforms through the separate USC descriptor.
     pub uniform_table_base_va: u64,
-    pub pad_078_0df: [u8; 0x68],
+    pub state_tail_rest: [u64; 3],
+    pub pad_090_0df: [u8; 0x50],
     pub compute_copied_block: [u8; 0x78],
     pub pad_158_1fc: [u8; 0xa5],
     pub compute_flag_1fd: u8,
@@ -562,7 +593,8 @@ impl Default for ComputeHardwareKernelCommand {
             cdm_stream_end_va: 0,
             pad_068_06f: 0,
             uniform_table_base_va: 0,
-            pad_078_0df: [0u8; 0x68],
+            state_tail_rest: [0; 3],
+            pad_090_0df: [0u8; 0x50],
             compute_copied_block: [0u8; 0x78],
             pad_158_1fc: [0u8; 0xa5],
             compute_flag_1fd: 0,
@@ -580,6 +612,16 @@ impl Default for ComputeHardwareKernelCommand {
 }
 
 impl ComputeHardwareKernelCommand {
+    /// Bind one writable state area, with four consecutive 64-bit tail slots.
+    pub fn with_state(mut self, layout: G13StateLayout, base: u64) -> Option<Self> {
+        base.checked_add(G13_STATE_BYTES)?;
+        let tail = base + layout.tail_offset();
+        self.aux_buf_va = base;
+        self.uniform_table_base_va = tail;
+        self.state_tail_rest = [tail + 8, tail + 16, tail + 24];
+        Some(self)
+    }
+
     /// Encodes `self` into the exact `0x270`-byte little-endian `AGXComputeHardwareKernelCommand`.
     #[must_use]
     pub fn to_bytes(&self) -> [u8; 0x270] {
@@ -590,7 +632,15 @@ impl ComputeHardwareKernelCommand {
         out[0x060..0x068].copy_from_slice(&self.cdm_stream_end_va.to_le_bytes());
         out[0x068..0x070].copy_from_slice(&self.pad_068_06f.to_le_bytes());
         out[0x070..0x078].copy_from_slice(&self.uniform_table_base_va.to_le_bytes());
-        out[0x078..0x0e0].copy_from_slice(&self.pad_078_0df);
+        for (dst, va) in out[0x078..0x090]
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(self.state_tail_rest)
+        {
+            dst.copy_from_slice(&va.to_le_bytes());
+        }
+        out[0x090..0x0e0].copy_from_slice(&self.pad_090_0df);
         out[0x0e0..0x158].copy_from_slice(&self.compute_copied_block);
         out[0x158..0x1fd].copy_from_slice(&self.pad_158_1fc);
         out[0x1fd] = self.compute_flag_1fd;

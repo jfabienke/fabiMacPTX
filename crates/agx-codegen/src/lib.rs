@@ -6,12 +6,15 @@
 
 pub mod decode;
 pub mod encode;
+mod flow;
 pub mod hw_g13;
 pub mod isa;
 pub mod kernels;
 pub mod lower_kir;
 pub mod mir;
 pub mod opt;
+mod regions;
+pub use regions::{dispatch_indirect_params, indirect_params, requires_arena};
 pub mod sim;
 pub mod usc;
 pub mod verify;
@@ -27,18 +30,20 @@ pub use hw_g13::{
     encode_hw_g13, encode_silicon_g13, lower_to_hw_g13,
 };
 pub use isa::{
-    AgxInst, BarrierScope, BaseAddr, CodecError, MAX_GPR, MAX_SCOREBOARD, MAX_UNIFORM, MemFormat,
-    Reg, RegSize, Src, SysReg, UniformReg,
+    AgxInst, AtomicOp, BarrierScope, BaseAddr, CodecError, FloatUnary, MAX_GPR, MAX_SCOREBOARD,
+    MAX_UNIFORM, MemFormat, Reg, RegSize, Src, SysReg, UniformReg, WordOp,
 };
 pub use lower_kir::{
     LowerConfig, LowerError, LoweredKernel, LoweredSiliconKernel, compile_ptx_to_silicon,
-    compile_ptx_to_silicon_bundle, lower_kir_kernel, lower_kir_to_silicon,
-    lower_kir_to_silicon_bundle, lower_verified_to_silicon_bundle, validate_g13_capabilities,
+    compile_ptx_to_silicon_bundle, lower_isolated_to_silicon_bundle, lower_kir_kernel,
+    lower_kir_to_silicon, lower_kir_to_silicon_bundle, lower_verified_to_silicon_bundle,
+    validate_g13_capabilities,
 };
 pub use mir::{VBase, VBlock, VInst, VProgram, VReg, VSrc, VTerm};
 pub use opt::{
     FpPolicy, OptLevel, OptReport, OptTune, PeepholeStats, RegAllocError, RegAllocStats,
-    SchedulePolicy, ScheduleStats, ScoreboardPolicy, UnrollStats, compile_vprogram,
+    SchedulePolicy, ScheduleSearch, ScheduleStats, ScheduleTrial, ScoreboardPolicy, UnrollStats,
+    compile_vprogram,
 };
 pub use sim::{
     CycleEstimate, G13Occupancy, InstMix, SimError, SimMemory, classify_inst_mix,
@@ -92,6 +97,13 @@ impl From<UscError> for CodegenError {
 /// silicon-encoded G13 hardware machine code submitted to `agx-iogpu`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SiliconBinary {
+    /// This shader requires a module arena and relative pointer arguments.
+    pub requires_module_arena: bool,
+    /// Per-lane private frame stride in bytes (zero on register-only paths).
+    pub scratch_stride: u32,
+    /// Per-CTA backing for shared arrays beyond the native allocation.
+    pub cta_stride: u32,
+    pub contains_trap: bool,
     pub name: String,
     /// Encoded Apple G13 hardware machine code bytes.
     pub code: Vec<u8>,

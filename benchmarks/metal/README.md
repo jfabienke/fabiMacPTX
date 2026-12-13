@@ -1,5 +1,7 @@
 # Native Metal and KIR on Apple M1 Ultra
 
+**Current results** are in the [three-way Direct IOGPU comparison and recovery report](g13-recovery.md). The [tier and fusion comparison](tiers.md) measures O1–O3 builds and two Metal shader paths. The original measurements below predate the compute-state correction.
+
 Measured on 2026-12-12, Mac13,2, macOS 27.2.1 build 26B131, AGXG13X. These are individual FP32 kernels from application workloads. They do not measure a complete training step, model or image pipeline.
 
 **KIR had lower first-build latency in all four cases.** Repeated requests favored Metal in three. A direct GPU write fault stopped the paired execution experiment after one complete workload. The results do not establish an overall GPU speed advantage.
@@ -47,7 +49,7 @@ The 0.25 µs median GPU gap is small relative to the variability. IOGPU had a lo
 
 The allow-list and read-only preflight passed. The residual smoke run and paired residual run both passed with intact guards and recovery count 0. During the first HD luminance run, direct dispatch 34 returned status `0xb`. macOS recorded a **BIF0 page fault** for `compare_metal` with `is_read=false`. The GPU recovery counter rose from 0 to 1. The host report was `gpuEvent-compare_metal-2026-12-12-155312.ips`.
 
-The harness stopped. No direct luminance timing was accepted. Momentum SGD and distance did not run through IOGPU. The fault report does not identify a root cause. The simulator checks Tier-1 instructions and cannot establish the correctness of silicon encoding, memory residency or submission lifetime. The [transport](../../crates/agx-iogpu/src/transport.rs) now blocks all direct compute on Mac13,2, including CLI and native session submissions. The benchmark still requires explicit workload selection. Keep the suspension in place until the cause is understood.
+The harness stopped and suspended direct compute on Mac13,2. No direct luminance timing was accepted. Momentum SGD and distance did not run through IOGPU in this attempt. [Allocation reconstruction and hardware validation](g13-recovery.md) later identified the undersized compute state and qualified the corrected path.
 
 Run `cargo test -p kir-runtime --example compare_metal` for the offline HD fixture. It checks four contiguous FP32 planes in a 33,177,600-byte arena, their rebased addresses and the encoded launch of 8,100 groups of 256 threads. It uses synthetic addresses. The actual arena address for dispatch 34 was never recorded. A passing layout test cannot explain the fault.
 
@@ -55,7 +57,7 @@ Run `cargo test -p kir-runtime --example compare_metal` for the offline HD fixtu
 
 The incident report records a write to `0x1501fc7f80` from requestor `0xa3`. With [16 KiB UAT pages](https://asahilinux.org/docs/hw/soc/agx/), this is 128 bytes before the next page. Page alignment alone cannot identify the allocation. Asahi's [G13 fault decoder](https://github.com/AsahiLinux/linux/blob/201be96df5654336bdcbe1da2103f193d7a0b940/drivers/gpu/drm/asahi/regs.rs#L396-L398) labels this unit `dCDM_KS(1)`. If macOS preserves that numbering, investigate compute data manager state alongside shader writes.
 
-Asahi's [T6002 configuration](https://github.com/AsahiLinux/linux/blob/201be96df5654336bdcbe1da2103f193d7a0b940/drivers/gpu/drm/asahi/hw/t600x.rs#L46-L64) and [compute allocation](https://github.com/AsahiLinux/linux/blob/201be96df5654336bdcbe1da2103f193d7a0b940/drivers/gpu/drm/asahi/queue/compute.rs#L80-L89) reserve `0x3bd20` bytes for preemption state. Our transport supplies a `0x4000`-byte writable auxiliary buffer at command offset `0x58`. The macOS driver may manage preemption independently. Establish what that field represents before changing its size.
+Asahi's [T6002 configuration](https://github.com/AsahiLinux/linux/blob/201be96df5654336bdcbe1da2103f193d7a0b940/drivers/gpu/drm/asahi/hw/t600x.rs#L46-L64) and [compute allocation](https://github.com/AsahiLinux/linux/blob/201be96df5654336bdcbe1da2103f193d7a0b940/drivers/gpu/drm/asahi/queue/compute.rs#L80-L89) reserve `0x3bd20` bytes for preemption state. Our original transport supplied only `0x4000` writable bytes at command offset `0x58`. The current allocation covers the full range.
 
 Use the [offline reader](fault.py) on a local GPU event. Add one `--mapping NAME GPU_VA BYTES` per recorded range from the **same submission**, using GPU addresses and byte lengths in decimal or hex. Omit mappings when unknown. Keep host reports local.
 
@@ -64,7 +66,7 @@ python3 benchmarks/metal/fault.py /path/to/gpuEvent.ips
 python3 -B -m unittest discover -s benchmarks/metal
 ```
 
-Compare the fault against the logical output, backing allocation, auxiliary buffer, uniforms and CDM stream. A match locates the reported address but cannot prove residency at the time of the write. Check mapping lifetimes and completion order. If the address falls beyond the auxiliary buffer, verify the expected macOS extent independently and add a failing offline range test before changing the allocation and verifier together.
+Compare faults against the logical output, backing allocation, auxiliary buffer, uniforms and CDM stream. A match locates the reported address but cannot prove residency at the time of the write. Keep reconstructed layouts separate from addresses captured during an incident.
 
 ## Reproduce the Metal and offline KIR comparison
 

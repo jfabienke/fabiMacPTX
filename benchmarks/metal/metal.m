@@ -31,13 +31,20 @@ static id<MTLComputePipelineState> compile(id<MTLDevice> device, NSString *sourc
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        require(argc == 4, @"usage: metal-bench workload elements iterations < fixture");
+        BOOL generated = argc == 5 && strcmp(argv[4], "kir-msl") == 0;
+        require(argc == 4 || generated, @"usage: metal-bench workload elements iterations [kir-msl] < fixture");
         NSString *name = @(argv[1]);
         NSUInteger n = strtoul(argv[2], NULL, 10), reps = strtoul(argv[3], NULL, 10);
         require(n > 0 && n <= (1u<<24) && n % 256 == 0 && reps > 0 && reps <= 128, @"bad dimensions");
-        // Arguments are separate planar arrays in a shared arena. Every kernel
-        // overwrites all outputs and leaves its inputs unchanged across replays.
+        // Match direct replays when paired. Guarded cases always update y in place.
+        BOOL paired = getenv("FABIMACPTX_MATCH_REPLAYS") != NULL;
+        BOOL guarded = [@[@"repeat", @"forward", @"separate", @"chain"] containsObject:name];
+        NSUInteger dispatches = [name isEqual:@"separate"] ? 4 : 1;
         NSDictionary *bodies = @{
+            @"repeat": @"if (i>=n-11u) return; a[n+i]=a[i]+(a[i]+a[n+i]);",
+            @"forward": @"if (i>=n-11u) return; a[n+i]=a[i]+a[n+i]; a[n+i]=a[i]+a[n+i];",
+            @"separate": @"if (i>=n-11u) return; a[n+i]=a[i]+a[n+i];",
+            @"chain": @"if (i>=n-11u) return; float x=a[i]; a[n+i]=x+(x+(x+(x+a[n+i])));",
             @"residual": @"a[2*n+i] = a[i] + a[n+i];",
             @"luma": @"a[3*n+i] = fma(s[0], a[i], fma(s[1], a[n+i], s[2]*a[2*n+i]));",
             @"momentum": @"float v = fma(s[0],a[n+i],a[2*n+i]); a[3*n+i]=v; a[4*n+i]=fma(s[1],v,a[i]);",
@@ -49,11 +56,18 @@ int main(int argc, char **argv) {
             @"#include <metal_stdlib>\nusing namespace metal;\n"
              "kernel void work(device float *a [[buffer(0)]],constant float *s [[buffer(1)]],"
              "constant uint &n [[buffer(2)]],uint i [[thread_position_in_grid]]) { %@ }", body];
-        NSUInteger planes = [name isEqual:@"momentum"] ? 5 : [name isEqual:@"residual"] ? 3 : 4;
+        NSUInteger planes = guarded ? 2 : [name isEqual:@"momentum"] ? 5 : [name isEqual:@"residual"] ? 3 : 4;
         NSUInteger bytes = n * planes * sizeof(float);
         NSData *fixture = [[NSFileHandle fileHandleWithStandardInput] readDataToEndOfFile];
-        require(fixture.length == 12 + 2 * bytes, @"incomplete benchmark fixture");
+        NSUInteger offset = 12 + 2 * bytes;
         const uint8_t *raw = fixture.bytes;
+        if (generated) {
+            require(fixture.length > offset, @"missing KIR shader");
+            source = [[NSString alloc] initWithBytes:raw+offset length:fixture.length-offset encoding:NSUTF8StringEncoding];
+            require(source != nil, @"invalid shader encoding");
+        } else {
+            require(fixture.length == offset, @"incomplete benchmark fixture");
+        }
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         require(device != nil, @"Metal device unavailable");
         id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -70,14 +84,17 @@ int main(int argc, char **argv) {
         require(data != nil, @"Metal buffer allocation failed");
         uint32_t count = (uint32_t)n;
         for (int i=-1; i<(int)reps; ++i) @autoreleasepool {
+            if (paired || guarded) memcpy(data.contents, raw+12, bytes);
             id<MTLCommandBuffer> cb = [queue commandBuffer];
-            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-            [enc setComputePipelineState:pipeline];
-            [enc setBuffer:data offset:0 atIndex:0];
-            [enc setBytes:raw length:12 atIndex:1];
-            [enc setBytes:&count length:sizeof(count) atIndex:2];
-            [enc dispatchThreadgroups:MTLSizeMake(n/256,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
-            [enc endEncoding];
+            for (NSUInteger stage=0; stage<dispatches; ++stage) {
+                id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+                [enc setComputePipelineState:pipeline];
+                [enc setBuffer:data offset:0 atIndex:0];
+                [enc setBytes:raw length:12 atIndex:1];
+                [enc setBytes:&count length:sizeof(count) atIndex:2];
+                [enc dispatchThreadgroups:MTLSizeMake(n/256,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+                [enc endEncoding];
+            }
             start = now();
             [cb commit];
             [cb waitUntilCompleted];
@@ -88,14 +105,14 @@ int main(int argc, char **argv) {
                 gpu[i] = llround((cb.GPUEndTime-cb.GPUStartTime)*1e9);
                 wall[i] = end-start;
             }
-            if (i==-1 || i+1==(int)reps) {
+            if (paired || guarded || i==-1 || i+1==(int)reps) {
                 require(memcmp(data.contents,raw+12+bytes,bytes)==0, @"Metal output or input mismatch");
             }
         }
         qsort(builds,21,sizeof(uint64_t),compare);
         qsort(gpu,reps,sizeof(uint64_t),compare);
         qsort(wall,reps,sizeof(uint64_t),compare);
-        NSDictionary *result = @{@"path":@"metal", @"device":device.name, @"workload":name,
+        NSDictionary *result = @{@"path":generated ? @"kir_msl" : @"metal", @"dispatches":@(dispatches), @"reset_each":@(paired || guarded), @"device":device.name, @"workload":name,
             @"n":@(n), @"reps":@(reps), @"first_ns":@(first), @"compile_ns":@(builds[10]),
             @"gpu_ns":@(gpu[reps/2]), @"gpu_p90_ns":@(gpu[reps*9/10]), @"wall_ns":@(wall[reps/2]), @"verified":@YES};
         NSData *json = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];

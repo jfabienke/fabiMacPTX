@@ -190,8 +190,93 @@ impl Special {
     }
 }
 
+tokens!(MatrixOp {
+    LoadA => "load.a", LoadB => "load.b", LoadC => "load.c", StoreD => "store.d", Mma => "mma",
+});
+tokens!(Matrix {
+    F16 => "f16", Bf16 => "bf16", Tf32 => "tf32", U8 => "u8", F64 => "f64",
+});
+
+impl Matrix {
+    pub fn side(self) -> usize {
+        if self == Self::F64 { 8 } else { 16 }
+    }
+    pub fn depth(self) -> usize {
+        match self {
+            Self::F64 => 4,
+            Self::Tf32 => 8,
+            _ => 16,
+        }
+    }
+    pub fn groups(self) -> usize {
+        32 / self.side()
+    }
+    pub fn columns(self) -> usize {
+        self.side() / self.groups()
+    }
+    pub fn element(self) -> Scalar {
+        match self {
+            Self::F16 => Scalar::F16,
+            Self::Bf16 => Scalar::Bf16,
+            Self::U8 => Scalar::I8,
+            Self::F64 => Scalar::F64,
+            Self::Tf32 => Scalar::F32,
+        }
+    }
+    pub fn accumulator(self) -> Scalar {
+        match self {
+            Self::F64 => Scalar::F64,
+            Self::U8 => Scalar::I32,
+            _ => Scalar::F32,
+        }
+    }
+    pub fn input(self) -> Type {
+        match self {
+            Self::F64 => Type::Fragment(1, Scalar::F64),
+            Self::U8 => Type::Fragment(2, Scalar::I32),
+            Self::F16 => Type::Fragment(8, Scalar::I32),
+            _ => Type::Fragment(4, Scalar::I32),
+        }
+    }
+    pub fn output(self) -> Type {
+        Type::Fragment(self.columns() as u8, self.accumulator())
+    }
+}
+
 tokens!(Shuffle { Idx => "idx", Up => "up", Down => "down", Bfly => "bfly" });
 tokens!(Vote { All => "all", Any => "any", Uni => "uni", Ballot => "ballot" });
+tokens!(Sample {
+    Cube=>"tex.cube.v4.f32.f32", Level2=>"tex.level.2d.v4.f32.f32",
+    Fetch1F => "tex.1d.v4.f32.s32", Fetch1U => "tex.1d.v4.u32.s32",
+    Float1 => "tex.1d.v4.f32.f32", Float2 => "tex.2d.v4.f32.f32",
+    Uint2 => "tex.2d.v4.u32.f32", Float3 => "tex.3d.v4.f32.f32", Layered2 => "tex.a2d.v4.f32.f32",
+});
+
+impl Sample {
+    pub fn dimensions(self) -> usize {
+        match self {
+            Self::Fetch1F | Self::Fetch1U | Self::Float1 => 1,
+            Self::Float2 | Self::Uint2 | Self::Level2 => 2,
+            Self::Float3 | Self::Layered2 | Self::Cube => 3,
+        }
+    }
+
+    pub fn filtered_axes(self) -> usize {
+        if matches!(self, Self::Layered2 | Self::Cube) {
+            2
+        } else {
+            self.dimensions()
+        }
+    }
+
+    pub fn integer_coordinates(self) -> bool {
+        matches!(self, Self::Fetch1F | Self::Fetch1U)
+    }
+    pub fn integer_channels(self) -> bool {
+        matches!(self, Self::Fetch1U | Self::Uint2)
+    }
+}
+
 tokens!(Barrier { Sync => "sync", Arrive => "arrive", Popc => "popc", And => "and", Or => "or" });
 tokens!(Atomic {
     Add => "add", Min => "min", Max => "max", Inc => "inc", Dec => "dec", And => "and",
@@ -280,6 +365,7 @@ pub enum Op {
         aligned: bool,
     },
     WarpBarrier,
+    Matrix(MatrixOp, Matrix),
     MovMatrix,
     Shuffle(Shuffle),
     Vote(Vote),
@@ -291,6 +377,10 @@ pub enum Op {
         kind: Alu,
         signed: bool,
     },
+    /// Checked byte address for a buffer-backed surface. Operand order
+    /// is handle, byte x, row y, layer z. The immediate is access size.
+    SurfaceAddress(u8),
+    Sample(Sample),
     OpaqueTexture(String),
     Opaque {
         opcode: String,
@@ -404,6 +494,46 @@ pub struct Kernel {
     pub layout: Layout,
     pub data: Vec<StaticData>,
     pub blocks: Vec<Block>,
+}
+
+/// The standalone G13 ABI reserves the top KiB of CTA storage for the
+/// cooperative-groups runtime only when a kernel reads offset 1.
+pub const RESERVED_SHARED_1: usize = 31 * 1024;
+/// Private reduction word immediately below any cooperative-group scratch.
+pub const BARRIER_WORD: usize = RESERVED_SHARED_1 - 4;
+impl Kernel {
+    pub fn uses_barrier_word(&self) -> bool {
+        self.blocks.iter().flat_map(|b| &b.insts).any(|i| {
+            matches!(
+                i.op,
+                Op::Barrier {
+                    kind: Barrier::Or | Barrier::And | Barrier::Popc,
+                    ..
+                }
+            )
+        })
+    }
+    pub fn uses_reserved_shared(&self) -> bool {
+        self.blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .any(|i| matches!(i.op, Op::Special(Special::ReservedShared1)))
+    }
+    pub fn shared_allocation(&self, dynamic: usize) -> Option<usize> {
+        let bytes = self.layout.shared.checked_add(dynamic)?;
+        if self.uses_barrier_word()
+            && self.layout.shared > BARRIER_WORD
+            && !self.uses_reserved_shared()
+        {
+            Some(bytes.max(32768))
+        } else if self.uses_barrier_word() {
+            (bytes <= BARRIER_WORD).then_some(32768)
+        } else if self.uses_reserved_shared() {
+            (bytes <= RESERVED_SHARED_1).then_some(32768)
+        } else {
+            Some(bytes)
+        }
+    }
 }
 
 /// A collection of uniquely named kernels.

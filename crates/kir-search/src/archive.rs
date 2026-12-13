@@ -430,7 +430,7 @@ pub struct IngestEval {
     thought: String,
     module: Module,
     pub metrics: CompileMetrics,
-    pub uniform_template: (Vec<u8>, Vec<usize>),
+    pub uniform_template: kir_eval::LaunchBindings,
     pub cpu_global: Vec<u8>,
 }
 

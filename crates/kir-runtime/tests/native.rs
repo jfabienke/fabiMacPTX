@@ -322,3 +322,64 @@ fn fused_saxpy_forwards_the_intermediate_and_preserves_inactive_lanes() {
     .expect("launch");
     assert_eq!(y.read(), [5., 9., 13., 1.]);
 }
+
+#[test]
+fn tiers_preserve_guarded_outputs_and_separate_cache_entries() {
+    use kir_runtime::{NumericalOptions, OptimizationTier};
+    let d = Device::new(Target::G13Simulator);
+    let program = saxpy(false);
+    let default = d.compile(&program, Default::default()).expect("default");
+    for tier in [
+        OptimizationTier::O1,
+        OptimizationTier::O2,
+        OptimizationTier::O3,
+    ] {
+        let exe = d
+            .compile_with_tier(&program, tier, Default::default())
+            .expect("compile");
+        let hit = d
+            .compile_with_tier(&program, tier, Default::default())
+            .expect("cache hit");
+        assert!(hit.shares_code_with(&exe));
+        assert_eq!(exe.shares_code_with(&default), tier == OptimizationTier::O2);
+        let b = exe.binary().expect("G13");
+        assert_eq!(
+            b.tier1.opt_report.search.is_some(),
+            tier == OptimizationTier::O3
+        );
+        if tier == OptimizationTier::O3 {
+            assert_eq!(b.silicon, default.binary().expect("O2").silicon);
+            assert_eq!(
+                b.tier1.opt_report.search.expect("stats").selected,
+                agx_codegen::SchedulePolicy::CriticalPath
+            );
+        }
+        let contracted = d
+            .compile_with_tier(&program, tier, NumericalOptions { contract: true })
+            .expect("contract");
+        assert!(!contracted.shares_code_with(&exe));
+        let x = d.buffer_from(&[2_f32; 16]);
+        let mut y = d.buffer_from(&[1_f32; 16]);
+        exe.launch(
+            launch_1d(2, 8),
+            &mut [
+                Argument::scalar(12_i32),
+                Argument::scalar(3_f32),
+                x.input(),
+                y.inout(),
+            ],
+        )
+        .expect("verified tier");
+        assert_eq!(y.read()[..12], [7.; 12]);
+        assert_eq!(y.read()[12..], [1.; 4]);
+    }
+    assert_eq!(d.cached_kernels(), 6);
+    assert!(matches!(
+        Device::new(Target::Cpu(FloatMode::G13)).compile_with_tier(
+            &program,
+            OptimizationTier::O3,
+            Default::default()
+        ),
+        Err(Error::Unsupported(_))
+    ));
+}

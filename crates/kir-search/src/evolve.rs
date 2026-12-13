@@ -58,7 +58,7 @@ pub struct EvaluatedElite {
     pub niche: NicheKey,
     pub grid: [u32; 3],
     pub block: [u32; 3],
-    pub uniform_template: Option<(Vec<u8>, Vec<usize>)>,
+    pub uniform_template: Option<kir_eval::LaunchBindings>,
     pub cpu_global: Option<Arc<[u8]>>,
     pub status: ValidationStatus,
     pub live: Option<LiveResult>,

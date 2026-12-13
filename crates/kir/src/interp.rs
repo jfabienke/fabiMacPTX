@@ -10,6 +10,7 @@ use crate::ir::{
 use crate::softfloat::{self, mask, signed};
 use crate::{Error, error};
 
+mod matrix;
 const WARP: usize = 32;
 
 /// Launch dimensions and the execution budget.
@@ -194,9 +195,7 @@ fn execute(
         .filter(|&n| n <= 1024)
         .ok_or_else(|| error("CTA has more than 1024 threads"))?;
     let shared = kernel
-        .layout
-        .shared
-        .checked_add(launch.dynamic_shared)
+        .shared_allocation(launch.dynamic_shared)
         .ok_or_else(|| error("shared allocation overflow"))?;
     let joins = postdominators(kernel);
     let value_types: HashMap<_, _> = kernel
@@ -668,13 +667,14 @@ impl Cta<'_> {
                         });
                     }
                 }
-                Op::MovMatrix
+                Op::Matrix(..)
+                | Op::MovMatrix
                 | Op::WarpBarrier
                 | Op::Shuffle(_)
                 | Op::Vote(_)
                 | Op::Match { .. }
                 | Op::Redux { .. } => {
-                    let mask = if inst.op == Op::MovMatrix {
+                    let mask = if matches!(inst.op, Op::MovMatrix | Op::Matrix(..)) {
                         u32::MAX
                     } else {
                         self.registers
@@ -866,7 +866,11 @@ impl Cta<'_> {
                 .ok_or_else(|| error("missing warp collective PC"))?;
             // Cross-site arrivals are barriers and have no result definitions to share.
             let inst = &self.kernel.blocks[pc.block].insts[pc.inst];
-            let results = warp_results(inst, self.registers, &lanes)?;
+            let results = if let Op::Matrix(op, m) = inst.op {
+                self.matrix(inst, &lanes, op, m)?
+            } else {
+                warp_results(inst, self.registers, &lanes)?
+            };
             for (&lane, values) in lanes.iter().zip(results) {
                 self.warp_waiting -= 1;
                 self.complete(lane, &inst.results, values);
@@ -1219,6 +1223,39 @@ impl Cta<'_> {
                     decode(out, &encode(types[0], &args[0])?)
                 }
             }
+            Op::SurfaceAddress(n) => {
+                let base = bits(0)?;
+                let data = usize::try_from(base)
+                    .ok()
+                    .and_then(|i| self.global.get(i..))
+                    .ok_or_else(|| error("invalid surface binding"))?;
+                let offset = crate::texture::surface_offset(
+                    data,
+                    bits(1)? as u32,
+                    bits(2)? as u32,
+                    bits(3)? as u32,
+                    n,
+                )?;
+                Value::Bits(base + u64::from(offset))
+            }
+            Op::Sample(kind) => {
+                let offset =
+                    usize::try_from(bits(0)?).map_err(|_| error("invalid texture offset"))?;
+                let data = self
+                    .global
+                    .get(offset..)
+                    .ok_or_else(|| error("unbound texture"))?;
+                let mut coords = [0; 3];
+                for (i, c) in coords
+                    .iter_mut()
+                    .take(kind.dimensions() + usize::from(kind == crate::ir::Sample::Level2))
+                    .enumerate()
+                {
+                    *c = bits(i + 1)? as u32;
+                }
+                let pixel = crate::texture::sample(kind, data, coords, self.float_mode)?;
+                Value::Aggregate(pixel.map(u64::from).to_vec())
+            }
             Op::Pack => Value::Aggregate(args.iter().map(Value::bits).collect::<Result<_, _>>()?),
             Op::Extract(index) => Value::Bits(args[0].elements()?[usize::from(index)]),
             Op::Address => Value::Bits(bits(0)?),
@@ -1340,11 +1377,11 @@ impl Cta<'_> {
             Special::Clock64 | Special::GlobalTimer => return Ok(self.clock),
             Special::GridId | Special::SmId => 0,
             Special::NSmId => 1,
+            Special::ReservedShared1 => crate::ir::RESERVED_SHARED_1 as u32,
             Special::ReservedSharedBegin
             | Special::ReservedSharedEnd
             | Special::ReservedSharedCap
-            | Special::ReservedShared0
-            | Special::ReservedShared1 => {
+            | Special::ReservedShared0 => {
                 return Err(error(format!("no CPU value for reserved register %{reg}")));
             }
         };

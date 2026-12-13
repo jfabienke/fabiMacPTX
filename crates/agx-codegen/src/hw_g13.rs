@@ -1145,6 +1145,16 @@ pub fn lower_to_hw_g13(insts: &[AgxInst]) -> Result<Vec<HwG13Inst>, CodecError> 
             }
             AgxInst::MemoryBarrier { .. }
             | AgxInst::IShl { .. }
+            | AgxInst::Mask { .. }
+            | AgxInst::EndMask
+            | AgxInst::LoopHead
+            | AgxInst::Repeat { .. }
+            | AgxInst::Atomic { .. }
+            | AgxInst::FUnary { .. }
+            | AgxInst::Trap
+            | AgxInst::WarpSync { .. }
+            | AgxInst::Warp { .. }
+            | AgxInst::Word { .. }
             | AgxInst::IMad { .. }
             | AgxInst::LocalLoad { .. }
             | AgxInst::LocalStore { .. }
@@ -1520,6 +1530,82 @@ const fn pack_si_src_imm8(v: u64) -> u64 {
     (v & 0x3f) | (((v >> 6) & 3) << 10)
 }
 
+/// Pack 32-bit register operations. Each normal source carries ten inline
+/// bits and two extension bits at the high end of the instruction. Compare
+/// payloads instead inherit their width from the destination.
+fn pack_word(code: &mut Vec<u8>, op: crate::WordOp, dst: u64, a: u64, b: u64, c: u64) {
+    use crate::WordOp as W;
+    let d = pack_si_alu_dst32(dst);
+    let ra = pack_si_src_reg32(a);
+    let rb = pack_si_src_reg32(b);
+    let head = (d & 255) << 7;
+    let ext = (d >> 8) << 12;
+    let src_ab = (ra & 1023) << 16 | (rb & 1023) << 28;
+    let ext_ab = ext | (ra >> 10) << 10 | (rb >> 10) << 8;
+    match op {
+        W::And | W::Or | W::Xor | W::Not => {
+            let tt: u64 = match op {
+                W::And => 8,
+                W::Or => 14,
+                W::Xor => 6,
+                _ => 5,
+            };
+            let raw = 0x7e | head | src_ab | (tt & 3) << 26 | (tt >> 2) << 38 | ext_ab << 32;
+            code.extend_from_slice(&raw.to_le_bytes()[..6]);
+        }
+        W::Reverse | W::Popcount => {
+            let mode: u64 = if op == W::Reverse { 1 } else { 2 };
+            let raw = 0x3e | head | (ra & 1023) << 16 | mode << 26 | (ext | (ra >> 10) << 10) << 32;
+            code.extend_from_slice(&raw.to_le_bytes()[..6]);
+        }
+        W::Shl | W::Shr | W::Asr => {
+            // BFI/BFEIL with zero base and full mask. ASR uses two sources.
+            let fields = if op == W::Asr {
+                (1 << 26) | src_ab | ext_ab << 48
+            } else {
+                (ra & 1023) << 28
+                    | (rb & 1023) << 40
+                    | (ext | (ra >> 10) << 8 | (rb >> 10) << 6) << 48
+            };
+            let raw = 0x2e | head | u64::from(op != W::Shl) << 15 | fields;
+            code.extend_from_slice(&raw.to_le_bytes());
+        }
+        _ => {
+            // Integer compare/select has a distinct 9-bit payload encoding.
+            let payload = |r: u64| (r & 63) | 0x40 | (r >> 6) << 10;
+            let (zero, one) = (0x100u64, 0x101u64);
+            let (cond, x, y) = match op {
+                W::Eq => (0, one, zero),
+                W::Ne => (0, zero, one),
+                W::Ult => (1, one, zero),
+                W::Uge => (1, zero, one),
+                W::Slt => (5, one, zero),
+                W::Sge => (5, zero, one),
+                W::MinU => (1, payload(a), payload(b)),
+                W::MaxU => (1, payload(b), payload(a)),
+                W::MinS => (5, payload(a), payload(b)),
+                W::MaxS => (5, payload(b), payload(a)),
+                W::Select => (0, payload(c), payload(b)),
+                _ => unreachable!(),
+            };
+            let rhs = if op == W::Select { 0 } else { rb };
+            let hi = ext | (ra >> 10) << 10 | (rhs >> 10) << 8 | (x >> 10) << 6 | (y >> 10) << 4;
+            let raw = 0x12
+                | head
+                | (ra & 1023) << 16
+                | (rhs & 1023) << 28
+                | (x & 511) << 40
+                | (y & 511) << 52
+                | (cond as u64) << 61
+                | u64::from(hi != 0) << 15;
+            code.extend_from_slice(&raw.to_le_bytes());
+            if hi != 0 {
+                code.extend_from_slice(&(hi as u16).to_le_bytes());
+            }
+        }
+    }
+}
+
 fn pack_si_iadd_raw(
     dst_half: u64,
     s0: (u64, bool),
@@ -1631,7 +1717,14 @@ pub fn encode_silicon_g13(insts: &[AgxInst]) -> Result<(Vec<u8>, u8), CodecError
     let has_cf = insts
         .iter()
         .any(|i| matches!(i, AgxInst::ICmpGeBranch { .. }));
-    let rshift: u8 = u8::from(has_cf);
+    let links = crate::flow::links(insts)?;
+    // Reserve r0l for exec state. An even shift preserves 64-bit address alignment.
+    let rshift: u8 = if links.is_empty() {
+        u8::from(has_cf)
+    } else {
+        2
+    };
+    let mut sites = vec![0usize; links.len()];
 
     // Precompute Tier-1 byte PCs so we can verify every `ICmpGeBranch` truly targets a `Stop`
     // epilogue rather than silently rewriting a mid-block forward branch into an early exit.
@@ -1674,7 +1767,7 @@ pub fn encode_silicon_g13(insts: &[AgxInst]) -> Result<(Vec<u8>, u8), CodecError
     };
 
     let mut code = Vec::with_capacity(insts.len() * 8 + 16);
-    if has_cf {
+    if rshift != 0 {
         // Initialize hardware execution-mask nesting counter `r0l = 0` (`mov_imm r0l, 0`).
         code.extend_from_slice(&[0x62, 0x00, 0x00, 0x00]);
     }
@@ -1685,6 +1778,51 @@ pub fn encode_silicon_g13(insts: &[AgxInst]) -> Result<(Vec<u8>, u8), CodecError
 
     for (idx, &inst) in insts.iter().enumerate() {
         match inst {
+            AgxInst::Mask { test, .. } | AgxInst::Repeat { test } => {
+                let src = pack_si_src_reg32(map_r(test, idx, &mut max_hw_reg)?);
+                let ne = !matches!(inst, AgxInst::Mask { zero: true, .. });
+                // Push lanes failing the zero/nonzero test onto the mask stack.
+                let cmp = 0x52
+                    | (u64::from(ne) << 8)
+                    | (1 << 11)
+                    | ((src & 1023) << 16)
+                    | ((src >> 10) << 42);
+                code.extend_from_slice(&cmp.to_le_bytes()[..6]);
+                let branch = code.len();
+                if matches!(inst, AgxInst::Repeat { .. }) {
+                    // Undo this test's mask on both paths. Popping at the
+                    // loop head instead would unmask an enclosing conditional
+                    // on first entry. The body checks its per-lane PC again.
+                    code.extend_from_slice(&[0x20, 0xc0, 18, 0, 0, 0]);
+                    code.extend_from_slice(&[0x52, 0x0e, 0, 0, 0, 0]);
+                    let delta = i32::try_from(sites[links[idx]] as i64 - code.len() as i64)
+                        .map_err(|_| CodecError::InvalidBranchOffset(i32::MIN))?;
+                    code.extend_from_slice(&[0x00, 0xc0]);
+                    code.extend_from_slice(&delta.to_le_bytes());
+                    code.extend_from_slice(&[0x52, 0x0e, 0, 0, 0, 0]);
+                } else {
+                    sites[idx] = branch;
+                    code.extend_from_slice(&[0x20, 0xc0, 0, 0, 0, 0]);
+                }
+            }
+            AgxInst::LoopHead | AgxInst::EndMask => {
+                if matches!(inst, AgxInst::EndMask) {
+                    let branch = sites[links[idx]];
+                    let delta = i32::try_from(code.len() - branch)
+                        .map_err(|_| CodecError::InvalidBranchOffset(i32::MAX))?;
+                    code[branch + 2..branch + 6].copy_from_slice(&delta.to_le_bytes());
+                    code.extend_from_slice(&[0x52, 0x0e, 0, 0, 0, 0]);
+                } else {
+                    sites[idx] = code.len();
+                }
+            }
+            AgxInst::Trap => code.extend_from_slice(&[0x08, 0]),
+            AgxInst::WarpSync { mask } => {
+                map_r(mask, idx, &mut max_hw_reg)?;
+                // Converged SIMD lanes execute together. Fence memory
+                // without waiting for any other SIMD group.
+                code.extend_from_slice(&0x96f5u16.to_le_bytes());
+            }
             AgxInst::Nop => code.extend_from_slice(&[HW_OP_NOP, 0x00]),
             AgxInst::Stop => {
                 let epilogue_pc = code.len();
@@ -1696,6 +1834,12 @@ pub fn encode_silicon_g13(insts: &[AgxInst]) -> Result<(Vec<u8>, u8), CodecError
                         }
                     })?;
                     code[jmp_pc + 2..jmp_pc + 6].copy_from_slice(&rel.to_le_bytes());
+                }
+                // Direct IOGPU requires a terminal wait even for empty
+                // kernels and after the last masked block reconverges.
+                // Keep the branch target at the start of this epilogue.
+                if !matches!(insts[..idx].last(), Some(AgxInst::Wait { .. })) {
+                    code.extend_from_slice(&[HW_OP_WAIT, 0]);
                 }
                 if active_if_depth > 0 {
                     // `pop_exec r0l, active_if_depth` (6 bytes: `0x52 | (3 << 9) | (nest << 11)`).
@@ -1714,10 +1858,15 @@ pub fn encode_silicon_g13(insts: &[AgxInst]) -> Result<(Vec<u8>, u8), CodecError
             AgxInst::ThreadgroupBarrier => {
                 code.extend_from_slice(&[HW_OP_THREADGROUP_BARRIER, 0x00]);
             }
-            AgxInst::MemoryBarrier { .. } => {
-                // `memory_barrier 1, 2, 9` (`0x96f5` little-endian = `[0xf5, 0x96]`).
-                let word: u16 = 0x00f5 | (1 << 10) | (2 << 8) | (9 << 12);
-                code.extend_from_slice(&word.to_le_bytes());
+            AgxInst::MemoryBarrier { scope } => {
+                // G13X memory-domain barrier. Cross-workgroup visibility
+                // requires the additional device/cache sequence (Asahi ISA).
+                code.extend_from_slice(&0x96f5u16.to_le_bytes());
+                if scope == crate::BarrierScope::Device {
+                    for word in [0x33f5u16, 0x9af5, 0x9ef5, 0x03f5, 0x99f5, 0x9df5] {
+                        code.extend_from_slice(&word.to_le_bytes());
+                    }
+                }
             }
             AgxInst::MovImm32 { dst, imm } => {
                 let d_half = map_r(dst, idx, &mut max_hw_reg)?;
@@ -1783,6 +1932,95 @@ pub fn encode_silicon_g13(insts: &[AgxInst]) -> Result<(Vec<u8>, u8), CodecError
                     false,
                     shift,
                 ));
+            }
+            AgxInst::Atomic {
+                op,
+                dst,
+                address,
+                src,
+            } => {
+                let d = map_r(dst, idx, &mut max_hw_reg)?;
+                let a = map_r(address, idx, &mut max_hw_reg)?;
+                let s = map_r(src, idx, &mut max_hw_reg)?;
+                for reg in [address, src] {
+                    if reg.size == RegSize::Bits64 {
+                        map_r(Reg::r32(reg.index + 1), idx, &mut max_hw_reg)?;
+                    }
+                }
+                let op = op as u64;
+                if address.size == RegSize::Bits64 {
+                    // G13X multi-cluster profile. Bit 45 requests coherent
+                    // global atomics. Use the complete VA and immediate index 0.
+                    let word = 0x15
+                        | (op << 6)
+                        | ((d & 63) << 10)
+                        | ((a & 15) << 16)
+                        | (1 << 24)
+                        | (1 << 26)
+                        | (1 << 31)
+                        | ((a >> 4) << 36)
+                        | ((d >> 6) << 40)
+                        | (7 << 44)
+                        | (1 << 47)
+                        | (s << 48);
+                    code.extend_from_slice(&word.to_le_bytes());
+                } else {
+                    // 16-bit byte offset, immediate element index 0, return old value.
+                    let word = 0x19
+                        | (1 << 8)
+                        | ((d & 63) << 9)
+                        | (1 << 15)
+                        | ((a & 63) << 16)
+                        | (op << 24)
+                        | (1 << 34)
+                        | (1 << 36)
+                        | (1 << 38)
+                        | (1 << 47)
+                        | ((a >> 6) << 58)
+                        | ((d >> 6) << 60);
+                    code.extend_from_slice(&word.to_le_bytes());
+                    code.extend_from_slice(&(s as u16).to_le_bytes());
+                }
+            }
+            AgxInst::FUnary { op, dst, src } => {
+                let d = pack_si_alu_dst32(map_r(dst, idx, &mut max_hw_reg)?);
+                let a = pack_si_src_reg32(map_r(src, idx, &mut max_hw_reg)?);
+                let word = 0x0a
+                    | ((d & 255) << 7)
+                    | (1 << 15)
+                    | ((a & 1023) << 16)
+                    | ((op as u64) << 28)
+                    | ((a >> 10) << 42)
+                    | ((d >> 8) << 44);
+                code.extend_from_slice(&word.to_le_bytes()[..6]);
+            }
+            AgxInst::Warp { op, dst, src } => {
+                let d = pack_si_alu_dst32(map_r(dst, idx, &mut max_hw_reg)?);
+                let a = pack_si_src_reg32(map_r(src, idx, &mut max_hw_reg)?);
+                let head =
+                    ((d & 255) << 7) | ((d >> 8) << 44) | ((a & 1023) << 16) | ((a >> 10) << 42);
+                let (kind, n) = op.fields()?;
+                if kind == 4 {
+                    // icmp_ballot with inverted equality against inline zero.
+                    let raw = head | 0x32 | (1 << 47) | (1 << 48);
+                    code.extend_from_slice(&raw.to_le_bytes());
+                } else {
+                    let raw =
+                        head | 0x6f | (1 << 26) | (u64::from(n) << 28) | (u64::from(kind) << 38);
+                    code.extend_from_slice(&raw.to_le_bytes()[..6]);
+                }
+            }
+            AgxInst::Word { op, dst, a, b, c } => {
+                let mut half = |r: Reg| {
+                    if r.size != crate::RegSize::Bits32 {
+                        return Err(CodecError::InvalidField {
+                            offset: idx,
+                            detail: "expected 32-bit word register",
+                        });
+                    }
+                    map_r(r, idx, &mut max_hw_reg)
+                };
+                pack_word(&mut code, op, half(dst)?, half(a)?, half(b)?, half(c)?);
             }
             AgxInst::IMad { dst, a, b, c } => {
                 let d_half = map_r(dst, idx, &mut max_hw_reg)?;

@@ -1,0 +1,80 @@
+{"step": "07-before", "tier": "O2", "workload": "Repeat", "round_medians_ns": [64917, 27708, 23500, 25417, 24458], "bytes": 108, "gprs": 4, "waits": 4, "cycles": 82, "loads": 3, "stores": 1, "launches": 1}
+{"step": "07-before", "tier": "O3", "workload": "Repeat", "round_medians_ns": [62625, 32459, 25792, 26542, 27125], "bytes": 108, "gprs": 4, "waits": 4, "cycles": 82, "loads": 3, "stores": 1, "launches": 1}
+{"step": "07-before", "tier": "O2", "workload": "Forward", "round_medians_ns": [59083, 41333, 29041, 28750, 29291], "bytes": 128, "gprs": 4, "waits": 6, "cycles": 125, "loads": 4, "stores": 2, "launches": 1}
+{"step": "07-before", "tier": "O3", "workload": "Forward", "round_medians_ns": [87208, 53166, 31375, 33000, 32417], "bytes": 128, "gprs": 4, "waits": 6, "cycles": 125, "loads": 4, "stores": 2, "launches": 1}
+{"step": "07-before", "tier": "O2", "workload": "Separate", "round_medians_ns": [36000, 25833, 24583, 20125, 20167], "bytes": 92, "gprs": 4, "waits": 12, "cycles": 304, "loads": 8, "stores": 4, "launches": 4}
+{"step": "07-before", "tier": "O3", "workload": "Separate", "round_medians_ns": [44458, 32625, 24916, 21875, 23000], "bytes": 92, "gprs": 4, "waits": 12, "cycles": 304, "loads": 8, "stores": 4, "launches": 4}
+{"step": "07-before", "tier": "O2", "workload": "Pairwise", "round_medians_ns": [118750, 74625, 66167, 61875, 61958], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "07-before", "tier": "O3", "workload": "Pairwise", "round_medians_ns": [108458, 86542, 67458, 64834, 64417], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "08-memory", "tier": "O2", "workload": "Repeat", "round_medians_ns": [35000, 29667, 24208, 24084, 25042], "bytes": 108, "gprs": 4, "waits": 4, "cycles": 82, "loads": 3, "stores": 1, "launches": 1}
+{"step": "08-memory", "tier": "O3", "workload": "Repeat", "round_medians_ns": [60375, 27375, 25625, 24875, 24750], "bytes": 98, "gprs": 4, "waits": 3, "cycles": 80, "loads": 2, "stores": 1, "launches": 1}
+{"step": "08-memory", "tier": "O2", "workload": "Forward", "round_medians_ns": [67500, 46542, 29042, 28417, 27958], "bytes": 128, "gprs": 4, "waits": 6, "cycles": 125, "loads": 4, "stores": 2, "launches": 1}
+{"step": "08-memory", "tier": "O3", "workload": "Forward", "round_medians_ns": [84000, 49208, 30291, 30833, 29500], "bytes": 108, "gprs": 4, "waits": 4, "cycles": 80, "loads": 2, "stores": 2, "launches": 1}
+{"step": "08-memory", "tier": "O2", "workload": "Separate", "round_medians_ns": [36000, 29083, 23291, 19250, 19708], "bytes": 92, "gprs": 4, "waits": 12, "cycles": 304, "loads": 8, "stores": 4, "launches": 4}
+{"step": "08-memory", "tier": "O3", "workload": "Separate", "round_medians_ns": [50625, 35542, 24417, 22125, 23333], "bytes": 92, "gprs": 4, "waits": 12, "cycles": 304, "loads": 8, "stores": 4, "launches": 4}
+{"step": "08-memory", "tier": "O2", "workload": "Pairwise", "round_medians_ns": [71666, 81334, 66375, 62583, 61667], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "08-memory", "tier": "O3", "workload": "Pairwise", "round_medians_ns": [123167, 86959, 68166, 66708, 65167], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "09-stores", "tier": "O2", "workload": "Repeat", "round_medians_ns": [63250, 27708, 23208, 23041, 24375], "bytes": 108, "gprs": 4, "waits": 4, "cycles": 82, "loads": 3, "stores": 1, "launches": 1}
+{"step": "09-stores", "tier": "O3", "workload": "Repeat", "round_medians_ns": [69500, 30125, 24667, 25000, 25042], "bytes": 98, "gprs": 4, "waits": 3, "cycles": 80, "loads": 2, "stores": 1, "launches": 1}
+{"step": "09-stores", "tier": "O2", "workload": "Forward", "round_medians_ns": [79167, 40833, 27833, 27167, 28958], "bytes": 128, "gprs": 4, "waits": 6, "cycles": 125, "loads": 4, "stores": 2, "launches": 1}
+{"step": "09-stores", "tier": "O3", "workload": "Forward", "round_medians_ns": [80333, 47833, 28500, 28875, 29167], "bytes": 98, "gprs": 4, "waits": 3, "cycles": 80, "loads": 2, "stores": 1, "launches": 1}
+{"step": "09-stores", "tier": "O2", "workload": "Separate", "round_medians_ns": [44209, 26375, 23417, 19333, 20167], "bytes": 92, "gprs": 4, "waits": 12, "cycles": 304, "loads": 8, "stores": 4, "launches": 4}
+{"step": "09-stores", "tier": "O3", "workload": "Separate", "round_medians_ns": [41916, 32000, 24083, 21708, 22000], "bytes": 92, "gprs": 4, "waits": 12, "cycles": 304, "loads": 8, "stores": 4, "launches": 4}
+{"step": "09-stores", "tier": "O2", "workload": "Pairwise", "round_medians_ns": [115791, 77500, 65084, 61416, 61292], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "09-stores", "tier": "O3", "workload": "Pairwise", "round_medians_ns": [108291, 88333, 66250, 64667, 64542], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "09-stores", "tier": "O1", "workload": "residual", "round_medians_ns": [21000, 13417, 13292, 13500, 12083], "bytes": 62, "gprs": 4, "waits": 3, "cycles": 74, "hash": "1b812f3484d8117e"}
+{"step": "09-stores", "tier": "O2", "workload": "residual", "round_medians_ns": [31917, 25875, 26042, 26333, 26917], "bytes": 62, "gprs": 4, "waits": 3, "cycles": 74, "hash": "4f0f79359cfd637a"}
+{"step": "09-stores", "tier": "O3", "workload": "residual", "round_medians_ns": [33083, 30542, 29250, 28625, 28958], "bytes": 62, "gprs": 4, "waits": 3, "cycles": 74, "hash": "4f0f79359cfd637a"}
+{"step": "09-stores", "tier": "O1", "workload": "luma", "round_medians_ns": [26000, 23583, 25792, 23458, 20875], "bytes": 112, "gprs": 8, "waits": 4, "cycles": 83, "hash": "f04fd762fc0d9773"}
+{"step": "09-stores", "tier": "O2", "workload": "luma", "round_medians_ns": [51167, 46709, 50667, 45166, 39875], "bytes": 112, "gprs": 8, "waits": 4, "cycles": 83, "hash": "320d3a836e8ca12f"}
+{"step": "09-stores", "tier": "O3", "workload": "luma", "round_medians_ns": [96125, 52250, 51542, 50916, 45875], "bytes": 112, "gprs": 8, "waits": 4, "cycles": 83, "hash": "320d3a836e8ca12f"}
+{"step": "09-stores", "tier": "O1", "workload": "momentum", "round_medians_ns": [24792, 23916, 22875, 23042, 20375], "bytes": 108, "gprs": 6, "waits": 5, "cycles": 81, "hash": "638050581e490eb4"}
+{"step": "09-stores", "tier": "O2", "workload": "momentum", "round_medians_ns": [48583, 46916, 45917, 46042, 40208], "bytes": 108, "gprs": 6, "waits": 5, "cycles": 80, "hash": "03a34f94d1914bac"}
+{"step": "09-stores", "tier": "O3", "workload": "momentum", "round_medians_ns": [52583, 51750, 51459, 52166, 46500], "bytes": 108, "gprs": 6, "waits": 5, "cycles": 80, "hash": "03a34f94d1914bac"}
+{"step": "09-stores", "tier": "O1", "workload": "distance", "round_medians_ns": [27042, 26250, 26167, 29334, 21334], "bytes": 130, "gprs": 8, "waits": 4, "cycles": 91, "hash": "5909dd2e070e113c"}
+{"step": "09-stores", "tier": "O2", "workload": "distance", "round_medians_ns": [53792, 50417, 49542, 50084, 45125], "bytes": 130, "gprs": 8, "waits": 4, "cycles": 88, "hash": "46411c1cc8708ac8"}
+{"step": "09-stores", "tier": "O3", "workload": "distance", "round_medians_ns": [58166, 58708, 57958, 56916, 51334], "bytes": 130, "gprs": 8, "waits": 4, "cycles": 88, "hash": "46411c1cc8708ac8"}
+{"step": "10-chain", "tier": "O2", "workload": "Repeat", "round_medians_ns": [56375, 25250, 23625, 23334, 22833], "bytes": 108, "gprs": 4, "waits": 4, "cycles": 82, "loads": 3, "stores": 1, "launches": 1}
+{"step": "10-chain", "tier": "O3", "workload": "Repeat", "round_medians_ns": [52333, 27417, 25292, 24959, 24375], "bytes": 98, "gprs": 4, "waits": 3, "cycles": 80, "loads": 2, "stores": 1, "launches": 1}
+{"step": "10-chain", "tier": "O2", "workload": "Forward", "round_medians_ns": [58417, 41917, 28333, 27667, 27334], "bytes": 128, "gprs": 4, "waits": 6, "cycles": 125, "loads": 4, "stores": 2, "launches": 1}
+{"step": "10-chain", "tier": "O3", "workload": "Forward", "round_medians_ns": [59167, 47875, 29375, 28750, 30916], "bytes": 98, "gprs": 4, "waits": 3, "cycles": 80, "loads": 2, "stores": 1, "launches": 1}
+{"step": "10-chain", "tier": "O2", "workload": "Separate", "round_medians_ns": [39375, 26500, 20208, 19000, 19750], "bytes": 92, "gprs": 4, "waits": 12, "cycles": 304, "loads": 8, "stores": 4, "launches": 4}
+{"step": "10-chain", "tier": "O3", "workload": "Separate", "round_medians_ns": [44875, 32750, 23375, 21708, 22833], "bytes": 92, "gprs": 4, "waits": 12, "cycles": 304, "loads": 8, "stores": 4, "launches": 4}
+{"step": "10-chain", "tier": "O2", "workload": "Pairwise", "round_medians_ns": [128750, 73959, 62583, 61750, 61250], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "10-chain", "tier": "O3", "workload": "Pairwise", "round_medians_ns": [122708, 85458, 64375, 66541, 63583], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "10-chain", "tier": "O2", "workload": "Chain", "round_medians_ns": [69917, 50792, 43250, 42125, 44209], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "10-chain", "tier": "O3", "workload": "Chain", "round_medians_ns": [75958, 55708, 45833, 45500, 46041], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "10-chain", "tier": "O1", "workload": "residual", "round_medians_ns": [24125, 15333, 15291, 13625, 12125], "bytes": 62, "gprs": 4, "waits": 3, "cycles": 74, "hash": "1b812f3484d8117e"}
+{"step": "10-chain", "tier": "O2", "workload": "residual", "round_medians_ns": [35875, 30583, 29125, 27541, 23791], "bytes": 62, "gprs": 4, "waits": 3, "cycles": 74, "hash": "4f0f79359cfd637a"}
+{"step": "10-chain", "tier": "O3", "workload": "residual", "round_medians_ns": [36416, 33125, 32959, 29667, 26250], "bytes": 62, "gprs": 4, "waits": 3, "cycles": 74, "hash": "4f0f79359cfd637a"}
+{"step": "10-chain", "tier": "O1", "workload": "luma", "round_medians_ns": [28958, 33541, 26542, 24000, 21292], "bytes": 112, "gprs": 8, "waits": 4, "cycles": 83, "hash": "f04fd762fc0d9773"}
+{"step": "10-chain", "tier": "O2", "workload": "luma", "round_medians_ns": [56375, 50416, 49708, 44833, 40083], "bytes": 112, "gprs": 8, "waits": 4, "cycles": 83, "hash": "320d3a836e8ca12f"}
+{"step": "10-chain", "tier": "O3", "workload": "luma", "round_medians_ns": [61458, 57667, 56959, 50209, 46375], "bytes": 112, "gprs": 8, "waits": 4, "cycles": 83, "hash": "320d3a836e8ca12f"}
+{"step": "10-chain", "tier": "O1", "workload": "momentum", "round_medians_ns": [40500, 25542, 25625, 22958, 20625], "bytes": 108, "gprs": 6, "waits": 5, "cycles": 81, "hash": "638050581e490eb4"}
+{"step": "10-chain", "tier": "O2", "workload": "momentum", "round_medians_ns": [79375, 51333, 50541, 44792, 40500], "bytes": 108, "gprs": 6, "waits": 5, "cycles": 80, "hash": "03a34f94d1914bac"}
+{"step": "10-chain", "tier": "O3", "workload": "momentum", "round_medians_ns": [87834, 57833, 57625, 45375, 46000], "bytes": 108, "gprs": 6, "waits": 5, "cycles": 80, "hash": "03a34f94d1914bac"}
+{"step": "10-chain", "tier": "O1", "workload": "distance", "round_medians_ns": [29417, 29917, 29292, 29333, 21833], "bytes": 130, "gprs": 8, "waits": 4, "cycles": 91, "hash": "5909dd2e070e113c"}
+{"step": "10-chain", "tier": "O2", "workload": "distance", "round_medians_ns": [55583, 70833, 56500, 55000, 41542], "bytes": 130, "gprs": 8, "waits": 4, "cycles": 88, "hash": "46411c1cc8708ac8"}
+{"step": "10-chain", "tier": "O3", "workload": "distance", "round_medians_ns": [66833, 65750, 64542, 56709, 46292], "bytes": 130, "gprs": 8, "waits": 4, "cycles": 88, "hash": "46411c1cc8708ac8"}
+{"step": "11-final", "tier": "O2", "workload": "Repeat", "round_medians_ns": [30458, 24458, 24334, 24125, 24042], "bytes": 108, "gprs": 4, "waits": 4, "cycles": 82, "loads": 3, "stores": 1, "launches": 1}
+{"step": "11-final", "tier": "O3", "workload": "Repeat", "round_medians_ns": [88500, 27209, 26416, 26667, 26000], "bytes": 98, "gprs": 4, "waits": 3, "cycles": 80, "loads": 2, "stores": 1, "launches": 1}
+{"step": "11-final", "tier": "O2", "workload": "Forward", "round_medians_ns": [35250, 30000, 29333, 29291, 29833], "bytes": 128, "gprs": 4, "waits": 6, "cycles": 125, "loads": 4, "stores": 2, "launches": 1}
+{"step": "11-final", "tier": "O3", "workload": "Forward", "round_medians_ns": [42584, 30375, 30334, 30541, 30584], "bytes": 98, "gprs": 4, "waits": 3, "cycles": 80, "loads": 2, "stores": 1, "launches": 1}
+{"step": "11-final", "tier": "O2", "workload": "Separate", "round_medians_ns": [65875, 20708, 21041, 20541, 20417], "bytes": 92, "gprs": 4, "waits": 12, "cycles": 304, "loads": 8, "stores": 4, "launches": 4}
+{"step": "11-final", "tier": "O3", "workload": "Separate", "round_medians_ns": [25083, 25541, 22958, 23083, 23042], "bytes": 92, "gprs": 4, "waits": 12, "cycles": 304, "loads": 8, "stores": 4, "launches": 4}
+{"step": "11-final", "tier": "O2", "workload": "Pairwise", "round_medians_ns": [205250, 66833, 66125, 66042, 65958], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "11-final", "tier": "O3", "workload": "Pairwise", "round_medians_ns": [74375, 73125, 69208, 68917, 69209], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "11-final", "tier": "O2", "workload": "Chain", "round_medians_ns": [47000, 48750, 45042, 44834, 45750], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "11-final", "tier": "O3", "workload": "Chain", "round_medians_ns": [52166, 48458, 48625, 48334, 48708], "bytes": 110, "gprs": 4, "waits": 3, "cycles": 88, "loads": 2, "stores": 1, "launches": 1}
+{"step": "11-final", "tier": "O1", "workload": "residual", "round_medians_ns": [16708, 9875, 9750, 9625, 30459], "bytes": 62, "gprs": 4, "waits": 3, "cycles": 74, "hash": "1b812f3484d8117e"}
+{"step": "11-final", "tier": "O2", "workload": "residual", "round_medians_ns": [21750, 19791, 18750, 19291, 19167], "bytes": 62, "gprs": 4, "waits": 3, "cycles": 74, "hash": "4f0f79359cfd637a"}
+{"step": "11-final", "tier": "O3", "workload": "residual", "round_medians_ns": [23375, 22041, 21667, 21834, 21416], "bytes": 62, "gprs": 4, "waits": 3, "cycles": 74, "hash": "4f0f79359cfd637a"}
+{"step": "11-final", "tier": "O1", "workload": "luma", "round_medians_ns": [19083, 17000, 16958, 17125, 16833], "bytes": 112, "gprs": 8, "waits": 4, "cycles": 83, "hash": "f04fd762fc0d9773"}
+{"step": "11-final", "tier": "O2", "workload": "luma", "round_medians_ns": [36458, 32958, 32541, 32583, 100500], "bytes": 112, "gprs": 8, "waits": 4, "cycles": 83, "hash": "320d3a836e8ca12f"}
+{"step": "11-final", "tier": "O3", "workload": "luma", "round_medians_ns": [41875, 37416, 37208, 36917, 37625], "bytes": 112, "gprs": 8, "waits": 4, "cycles": 83, "hash": "320d3a836e8ca12f"}
+{"step": "11-final", "tier": "O1", "workload": "momentum", "round_medians_ns": [17584, 16667, 16583, 17083, 16417], "bytes": 108, "gprs": 6, "waits": 5, "cycles": 81, "hash": "638050581e490eb4"}
+{"step": "11-final", "tier": "O2", "workload": "momentum", "round_medians_ns": [34834, 33875, 33083, 33000, 33292], "bytes": 108, "gprs": 6, "waits": 5, "cycles": 80, "hash": "03a34f94d1914bac"}
+{"step": "11-final", "tier": "O3", "workload": "momentum", "round_medians_ns": [40583, 37792, 38000, 37708, 37250], "bytes": 108, "gprs": 6, "waits": 5, "cycles": 80, "hash": "03a34f94d1914bac"}
+{"step": "11-final", "tier": "O1", "workload": "distance", "round_medians_ns": [19333, 19584, 18833, 18916, 18958], "bytes": 130, "gprs": 8, "waits": 4, "cycles": 91, "hash": "5909dd2e070e113c"}
+{"step": "11-final", "tier": "O2", "workload": "distance", "round_medians_ns": [36750, 36208, 36375, 38083, 35708], "bytes": 130, "gprs": 8, "waits": 4, "cycles": 88, "hash": "46411c1cc8708ac8"}
+{"step": "11-final", "tier": "O3", "workload": "distance", "round_medians_ns": [42042, 42291, 42875, 42542, 41750], "bytes": 130, "gprs": 8, "waits": 4, "cycles": 88, "hash": "46411c1cc8708ac8"}

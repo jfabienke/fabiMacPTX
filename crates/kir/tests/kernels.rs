@@ -717,7 +717,7 @@ fn opaque_texture_preserves_handles_coordinates_and_lod() {
     .reg .b64 %h;
     .reg .f32 %r<4>;
     ld.param.b64 %h, [tex_handle];
-    tex.level.2d.v4.f32.f32 {%r0,%r1,%r2,%r3}, [%h,{1.0,2.0}], 3.0;
+    tex.level.1d.v4.f32.f32 {%r0,%r1,%r2,%r3}, [%h,{1.0}], 3.0;
     st.global.f32 [0], %r3;
     ret;
 }
@@ -733,13 +733,13 @@ fn opaque_texture_preserves_handles_coordinates_and_lod() {
         .flat_map(|block| &block.insts)
         .find(|inst| matches!(inst.op, Op::OpaqueTexture(_)))
         .expect("preserved texture lookup");
-    assert_eq!(op.args.len(), 4);
+    assert_eq!(op.args.len(), 3);
     let mut memory = [0; 4];
     let error = run(entry, Launch::default(), &[0; 8], &mut memory, &[])
         .expect_err("the recorded handle has no bound texture or sampler");
     assert!(
         error.to_string().contains(
-            "texture lookup requires bound texture and sampler resources: tex.level.2d.v4.f32.f32"
+            "texture lookup requires bound texture and sampler resources: tex.level.1d.v4.f32.f32"
         ),
         "{error}"
     );

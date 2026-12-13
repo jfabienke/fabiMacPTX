@@ -24,6 +24,34 @@ pub fn uniforms(
     ntid_base: u8,
     block: [u32; 3],
 ) -> Result<Vec<u8>, String> {
+    if usize::from(regs) > usize::from(ntid_base) + 3 {
+        return Err("kernel requires grid dimensions, use uniforms_for_launch".into());
+    }
+    pack_dimensions(params, regs, ntid_base, block.into_iter())
+}
+
+/// Pack block dimensions followed by optional grid dimensions. Keep the
+/// original three-word ABI for kernels that never read nctaid.
+pub fn uniforms_for_launch(
+    params: &[u8],
+    regs: u16,
+    ntid_base: u8,
+    launch: Launch,
+) -> Result<Vec<u8>, String> {
+    pack_dimensions(
+        params,
+        regs,
+        ntid_base,
+        launch.block.into_iter().chain(launch.grid),
+    )
+}
+
+fn pack_dimensions(
+    params: &[u8],
+    regs: u16,
+    ntid_base: u8,
+    dims: impl Iterator<Item = u32>,
+) -> Result<Vec<u8>, String> {
     let len = usize::from(regs) * 4;
     let offset = usize::from(ntid_base) * 4;
     if params.len() > offset || offset + 12 > len {
@@ -31,7 +59,7 @@ pub fn uniforms(
     }
     let mut out = vec![0; len];
     out[..params.len()].copy_from_slice(params);
-    for (slot, dim) in out[offset..].as_chunks_mut::<4>().0.iter_mut().zip(block) {
+    for (slot, dim) in out[offset..].as_chunks_mut::<4>().0.iter_mut().zip(dims) {
         slot.copy_from_slice(&dim.to_le_bytes());
     }
     Ok(out)
@@ -61,7 +89,10 @@ pub fn simulate(
         uniforms,
         shared_bytes,
     };
-    simulate_binary(binary, launch.grid, launch.block, &mut mem, 10_000)
+    // A single lane traversing a large by-value argument can execute
+    // hundreds of thousands of instructions. Retain a finite per-lane cap.
+    let budget = launch.step_limit.clamp(10_000, 1_000_000) as usize;
+    simulate_binary(binary, launch.grid, launch.block, &mut mem, budget)
         .map_err(|e| e.to_string())?;
     Ok(mem.device)
 }

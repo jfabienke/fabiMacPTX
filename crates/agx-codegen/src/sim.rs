@@ -79,6 +79,7 @@ pub enum SimError {
         slot: u8,
     },
     InvalidJumpTarget(i64),
+    Trap,
     UnsupportedSynchronization,
     StepLimitExceeded {
         thread_id: [u32; 3],
@@ -98,10 +99,10 @@ impl fmt::Display for SimError {
             Self::UnwaitedHazard { reg, slot } => {
                 write!(f, "dynamic hazard: read r{reg} before wait({slot})")
             }
-            Self::UnsupportedSynchronization => write!(
-                f,
-                "Tier-1 serial simulation cannot verify memory or threadgroup barriers"
-            ),
+            Self::Trap => write!(f, "device trap"),
+            Self::UnsupportedSynchronization => {
+                write!(f, "mismatched warp or threadgroup rendezvous")
+            }
             Self::InvalidJumpTarget(t) => write!(f, "invalid jump target {t:#x}"),
             Self::StepLimitExceeded {
                 thread_id,
@@ -278,17 +279,25 @@ pub fn simulate_binary(
     max_steps_per_thread: usize,
 ) -> Result<usize, SimError> {
     let insts = decode_program(&binary.code)?;
+    let links = crate::flow::links(&insts)?;
+    let cooperative = insts.iter().any(|i| {
+        matches!(
+            i,
+            AgxInst::Atomic { .. }
+                | AgxInst::WarpSync { .. }
+                | AgxInst::Warp { .. }
+                | AgxInst::LocalLoad { .. }
+                | AgxInst::LocalStore { .. }
+                | AgxInst::ThreadgroupBarrier
+        )
+    });
     let mut pc_to_idx = BTreeMap::new();
     let mut idx_to_pc = Vec::with_capacity(insts.len());
     let mut pc = 0usize;
     for (idx, &inst) in insts.iter().enumerate() {
-        // Reject the whole program before any thread can change device memory.
-        if matches!(
-            inst,
-            AgxInst::ThreadgroupBarrier | AgxInst::MemoryBarrier { .. }
-        ) {
-            return Err(SimError::UnsupportedSynchronization);
-        }
+        // CTA execution is serial across groups. Stores and RMWs update
+        // the shared device image immediately, so a device fence needs no
+        // additional action after the explicit scoreboard waits.
         pc_to_idx.insert(pc, idx);
         idx_to_pc.push(pc);
         pc += inst.byte_len();
@@ -299,20 +308,125 @@ pub fn simulate_binary(
         for by in 0..grid[1] {
             for bx in 0..grid[0] {
                 let mut shared = vec![0u8; mem.shared_bytes];
-                for tz in 0..block[2] {
-                    for ty in 0..block[1] {
-                        for tx in 0..block[0] {
-                            let gx = bx * block[0] + tx;
-                            let gy = by * block[1] + ty;
-                            let gz = bz * block[2] + tz;
-                            let linear_tid = (tz * block[1] + ty) * block[0] + tx;
+                // Keep one lane of storage for serial kernels. For cooperative
+                // kernels execute the lowest ready PC first, allowing divergent
+                // paths and loop iterations to reconverge at shared operations.
+                let threads = block
+                    .into_iter()
+                    .try_fold(1u32, u32::checked_mul)
+                    .ok_or(SimError::UnsupportedSynchronization)?;
+                if cooperative && threads > 1024 {
+                    return Err(SimError::UnsupportedSynchronization);
+                }
+                let chunk = if cooperative { threads.max(1) } else { 1 };
+                let mut states: Vec<_> = (0..chunk)
+                    .map(|_| ([0u32; 128], Vec::<PendingLoad>::new(), 0usize, 0usize))
+                    .collect();
+                for first in (0..threads).step_by(chunk as usize) {
+                    if first != 0 {
+                        states[0].0.fill(0);
+                        states[0].1.clear();
+                        states[0].2 = 0;
+                        states[0].3 = 0;
+                    }
+                    loop {
+                        let current = states.iter().map(|s| s.2).min().unwrap_or(insts.len());
+                        if current >= insts.len() {
+                            break;
+                        }
+                        if matches!(insts[current], AgxInst::ThreadgroupBarrier)
+                            && states.iter().any(|s| s.2 != current && s.2 < insts.len())
+                        {
+                            return Err(SimError::UnsupportedSynchronization);
+                        }
+                        if let AgxInst::WarpSync { mask } = insts[current] {
+                            for lanes in states.chunks(32) {
+                                for (i, (regs, pending, ip, _)) in lanes.iter().enumerate() {
+                                    if *ip != current {
+                                        continue;
+                                    }
+                                    let set = read_reg(regs, pending, mask)? as u32;
+                                    if set & (1 << i) == 0 {
+                                        return Err(SimError::UnsupportedSynchronization);
+                                    }
+                                    for (j, (other, loads, pc, _)) in lanes.iter().enumerate() {
+                                        if set & (1 << j) != 0
+                                            && *pc < insts.len()
+                                            && (*pc != current
+                                                || read_reg(other, loads, mask)? as u32 != set)
+                                        {
+                                            return Err(SimError::UnsupportedSynchronization);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let AgxInst::Warp { op, dst, src } = insts[current] {
+                            use crate::isa::WarpOp;
+                            for (warp, lanes) in states.chunks_mut(32).enumerate() {
+                                // Snapshot every input before writing any destination.
+                                let mut inputs = [None; 32];
+                                let mut ballot = 0u32;
+                                for (i, (regs, pending, ip, _)) in lanes.iter().enumerate() {
+                                    if *ip == current {
+                                        let v = read_reg(regs, pending, src)?;
+                                        inputs[i] = Some(v);
+                                        ballot |= u32::from(v != 0) << i;
+                                    }
+                                }
+                                for (i, (regs, _, ip, steps)) in lanes.iter_mut().enumerate() {
+                                    if *ip != current {
+                                        continue;
+                                    }
+                                    if *steps >= max_steps_per_thread {
+                                        let t = (warp * 32 + i) as u32;
+                                        return Err(SimError::StepLimitExceeded {
+                                            thread_id: [
+                                                bx * block[0] + t % block[0],
+                                                by * block[1] + (t / block[0]) % block[1],
+                                                bz * block[2] + t / block[0] / block[1],
+                                            ],
+                                            max_steps: max_steps_per_thread,
+                                        });
+                                    }
+                                    let get = |idx: usize| {
+                                        inputs
+                                            .get(idx)
+                                            .copied()
+                                            .flatten()
+                                            .or(inputs[i])
+                                            .unwrap_or(0)
+                                    };
+                                    let value = match op {
+                                        WarpOp::Broadcast(n) => get(n as usize),
+                                        WarpOp::Xor(n) => get(i ^ n as usize),
+                                        WarpOp::Up(n) => get(i.wrapping_sub(n as usize)),
+                                        WarpOp::Down(n) => get(i + n as usize),
+                                        WarpOp::Ballot => u64::from(ballot),
+                                    };
+                                    write_reg(regs, dst, value);
+                                    *ip += 1;
+                                    *steps += 1;
+                                    total_insts_executed += 1;
+                                }
+                            }
+                            continue;
+                        }
+                        for (id, (regs, pending, saved_ip, saved_steps)) in
+                            states.iter_mut().enumerate()
+                        {
+                            if *saved_ip != current {
+                                continue;
+                            }
+                            let linear_tid = first + id as u32;
+                            let tx = linear_tid % block[0];
+                            let ty = (linear_tid / block[0]) % block[1];
+                            let tz = linear_tid / block[0] / block[1];
+                            let (gx, gy, gz) =
+                                (bx * block[0] + tx, by * block[1] + ty, bz * block[2] + tz);
                             let lane = linear_tid & 31;
-
-                            let mut regs = [0u32; 128];
-                            let mut pending: Vec<PendingLoad> = Vec::new();
-                            let mut ip = 0usize;
-                            let mut steps = 0usize;
-
+                            let mut ip = *saved_ip;
+                            let mut steps = *saved_steps;
                             while ip < insts.len() {
                                 if steps >= max_steps_per_thread {
                                     return Err(SimError::StepLimitExceeded {
@@ -325,30 +439,45 @@ pub fn simulate_binary(
                                 let cur_pc = idx_to_pc[ip];
 
                                 match insts[ip] {
-                                    AgxInst::Nop => ip += 1,
-                                    AgxInst::ThreadgroupBarrier | AgxInst::MemoryBarrier { .. } => {
-                                        return Err(SimError::UnsupportedSynchronization);
+                                    AgxInst::Trap => return Err(SimError::Trap),
+                                    AgxInst::WarpSync { .. }
+                                    | AgxInst::Nop
+                                    | AgxInst::LoopHead
+                                    | AgxInst::EndMask => ip += 1,
+                                    AgxInst::Mask { test, zero } => {
+                                        let take = (read_reg(regs, pending, test)? == 0) == zero;
+                                        ip = if take { ip + 1 } else { links[ip] + 1 };
                                     }
-                                    AgxInst::Stop => break,
+                                    AgxInst::Repeat { test } => {
+                                        ip = if read_reg(regs, pending, test)? != 0 {
+                                            links[ip]
+                                        } else {
+                                            ip + 1
+                                        };
+                                    }
+                                    AgxInst::ThreadgroupBarrier | AgxInst::MemoryBarrier { .. } => {
+                                        ip += 1
+                                    }
+                                    AgxInst::Stop => ip = insts.len(),
                                     AgxInst::Wait { slot } => {
                                         let mut remaining = Vec::new();
                                         for p in pending.drain(..) {
                                             if p.slot == slot {
-                                                write_reg(&mut regs, p.dst, p.value);
+                                                write_reg(regs, p.dst, p.value);
                                             } else {
                                                 remaining.push(p);
                                             }
                                         }
-                                        pending = remaining;
+                                        *pending = remaining;
                                         ip += 1;
                                     }
                                     AgxInst::MovImm32 { dst, imm } => {
-                                        write_reg(&mut regs, dst, u64::from(imm));
+                                        write_reg(regs, dst, u64::from(imm));
                                         ip += 1;
                                     }
                                     AgxInst::Mov { dst, src } => {
-                                        let v = read_src(&regs, &pending, &mem.uniforms, src)?;
-                                        write_reg(&mut regs, dst, v);
+                                        let v = read_src(regs, pending, &mem.uniforms, src)?;
+                                        write_reg(regs, dst, v);
                                         ip += 1;
                                     }
                                     AgxInst::GetSr { dst, sr } => {
@@ -364,56 +493,130 @@ pub fn simulate_binary(
                                             SysReg::ThreadPosInGridZ => gz,
                                             SysReg::ThreadIndexInSimdgroup => lane,
                                         };
-                                        write_reg(&mut regs, dst, u64::from(v));
+                                        write_reg(regs, dst, u64::from(v));
                                         ip += 1;
                                     }
                                     AgxInst::IAdd { dst, a, b } => {
-                                        let va = read_src(&regs, &pending, &mem.uniforms, a)?;
-                                        let vb = read_src(&regs, &pending, &mem.uniforms, b)?;
-                                        write_reg(&mut regs, dst, va.wrapping_add(vb));
+                                        let va = read_src(regs, pending, &mem.uniforms, a)?;
+                                        let vb = read_src(regs, pending, &mem.uniforms, b)?;
+                                        write_reg(regs, dst, va.wrapping_add(vb));
                                         ip += 1;
                                     }
                                     AgxInst::IShl { dst, a, shift } => {
-                                        let va = read_reg(&regs, &pending, a)?;
-                                        write_reg(
-                                            &mut regs,
-                                            dst,
-                                            va.wrapping_shl(u32::from(shift)),
-                                        );
+                                        let va = read_reg(regs, pending, a)?;
+                                        write_reg(regs, dst, va.wrapping_shl(u32::from(shift)));
+                                        ip += 1;
+                                    }
+                                    AgxInst::FUnary { op, dst, src } => {
+                                        // Reference the numerical operation. The silicon
+                                        // approximation's ULP error needs separate measurement.
+                                        let x = f64::from(f32::from_bits(read_reg(
+                                            regs, pending, src,
+                                        )?
+                                            as u32));
+                                        let value = match op {
+                                            crate::FloatUnary::Exp2 => x.exp2(),
+                                            crate::FloatUnary::Log2 => x.log2(),
+                                            crate::FloatUnary::Rsqrt => x.sqrt().recip(),
+                                        }
+                                            as f32;
+                                        let bits = if value.is_nan() {
+                                            0x7fc0_0000
+                                        } else {
+                                            value.to_bits()
+                                        };
+                                        write_reg(regs, dst, u64::from(bits));
+                                        ip += 1;
+                                    }
+                                    AgxInst::Warp { .. } => unreachable!("warp dispatch above"),
+                                    AgxInst::Word { op, dst, a, b, c } => {
+                                        let src = |r| read_reg(regs, pending, r).map(|v| v as u32);
+                                        let value = word_result(op, src(a)?, src(b)?, src(c)?);
+                                        write_reg(regs, dst, u64::from(value));
                                         ip += 1;
                                     }
                                     AgxInst::IMad { dst, a, b, c } => {
-                                        let va = read_reg(&regs, &pending, a)?;
-                                        let vb = read_reg(&regs, &pending, b)?;
-                                        let vc = read_reg(&regs, &pending, c)?;
-                                        write_reg(
-                                            &mut regs,
-                                            dst,
-                                            va.wrapping_mul(vb).wrapping_add(vc),
-                                        );
+                                        let va = read_reg(regs, pending, a)?;
+                                        let vb = read_reg(regs, pending, b)?;
+                                        let vc = read_reg(regs, pending, c)?;
+                                        write_reg(regs, dst, va.wrapping_mul(vb).wrapping_add(vc));
                                         ip += 1;
                                     }
                                     AgxInst::FAdd { dst, a, b } => {
-                                        let ab = read_reg(&regs, &pending, a)? as u32;
-                                        let bb = read_reg(&regs, &pending, b)? as u32;
-                                        write_reg(&mut regs, dst, u64::from(g13_f32_add(ab, bb)));
+                                        let ab = read_reg(regs, pending, a)? as u32;
+                                        let bb = read_reg(regs, pending, b)? as u32;
+                                        write_reg(regs, dst, u64::from(g13_f32_add(ab, bb)));
                                         ip += 1;
                                     }
                                     AgxInst::FMul { dst, a, b } => {
-                                        let ab = read_reg(&regs, &pending, a)? as u32;
-                                        let bb = read_reg(&regs, &pending, b)? as u32;
-                                        write_reg(&mut regs, dst, u64::from(g13_f32_mul(ab, bb)));
+                                        let ab = read_reg(regs, pending, a)? as u32;
+                                        let bb = read_reg(regs, pending, b)? as u32;
+                                        write_reg(regs, dst, u64::from(g13_f32_mul(ab, bb)));
                                         ip += 1;
                                     }
                                     AgxInst::FFma { dst, a, b, c } => {
-                                        let ab = read_reg(&regs, &pending, a)? as u32;
-                                        let bb = read_reg(&regs, &pending, b)? as u32;
-                                        let cb = read_reg(&regs, &pending, c)? as u32;
-                                        write_reg(
-                                            &mut regs,
+                                        let ab = read_reg(regs, pending, a)? as u32;
+                                        let bb = read_reg(regs, pending, b)? as u32;
+                                        let cb = read_reg(regs, pending, c)? as u32;
+                                        write_reg(regs, dst, u64::from(g13_f32_fma(ab, bb, cb)));
+                                        ip += 1;
+                                    }
+                                    AgxInst::Atomic {
+                                        op,
+                                        dst,
+                                        address,
+                                        src,
+                                    } => {
+                                        use crate::AtomicOp as A;
+                                        let addr = read_reg(regs, pending, address)?;
+                                        let pair = read_reg(regs, pending, src)?;
+                                        let operand = pair as u32;
+                                        let local = address.size == RegSize::Bits32;
+                                        let (memory, off) = if local {
+                                            (&mut shared, addr as usize)
+                                        } else {
+                                            let off = addr
+                                                .checked_sub(mem.base_va)
+                                                .and_then(|d| usize::try_from(d).ok())
+                                                .ok_or(SimError::OutOfBoundsAddress(addr))?;
+                                            (&mut mem.device, off)
+                                        };
+                                        let old = load_mem(memory, off, MemFormat::U32, addr)
+                                            .map_err(|e| {
+                                                if local {
+                                                    SimError::OutOfBoundsShared(off)
+                                                } else {
+                                                    e
+                                                }
+                                            })?
+                                            as u32;
+                                        let new = match op {
+                                            A::Add => old.wrapping_add(operand),
+                                            A::Exchange => operand,
+                                            A::CompareExchange if old == (pair >> 32) as u32 => {
+                                                operand
+                                            }
+                                            A::CompareExchange => old,
+                                            A::And => old & operand,
+                                            A::Or => old | operand,
+                                            A::Xor => old ^ operand,
+                                            A::MinU => old.min(operand),
+                                            A::MaxU => old.max(operand),
+                                            A::MinS => (old as i32).min(operand as i32) as u32,
+                                            A::MaxS => (old as i32).max(operand as i32) as u32,
+                                        };
+                                        store_mem(
+                                            memory,
+                                            off,
+                                            MemFormat::U32,
+                                            u64::from(new),
+                                            addr,
+                                        )?;
+                                        pending.push(PendingLoad {
                                             dst,
-                                            u64::from(g13_f32_fma(ab, bb, cb)),
-                                        );
+                                            value: u64::from(old),
+                                            slot: 0,
+                                        });
                                         ip += 1;
                                     }
                                     AgxInst::DeviceLoad {
@@ -424,9 +627,8 @@ pub fn simulate_binary(
                                         format,
                                         scoreboard,
                                     } => {
-                                        let bva =
-                                            resolve_base(&regs, &pending, &mem.uniforms, base)?;
-                                        let idx = read_reg(&regs, &pending, index)?;
+                                        let bva = resolve_base(regs, pending, &mem.uniforms, base)?;
+                                        let idx = read_reg(regs, pending, index)?;
                                         let va =
                                             bva.wrapping_add(idx.wrapping_shl(u32::from(shift)));
                                         let off = va
@@ -449,10 +651,9 @@ pub fn simulate_binary(
                                         format,
                                         ..
                                     } => {
-                                        let val = read_reg(&regs, &pending, src)?;
-                                        let bva =
-                                            resolve_base(&regs, &pending, &mem.uniforms, base)?;
-                                        let idx = read_reg(&regs, &pending, index)?;
+                                        let val = read_reg(regs, pending, src)?;
+                                        let bva = resolve_base(regs, pending, &mem.uniforms, base)?;
+                                        let idx = read_reg(regs, pending, index)?;
                                         let va =
                                             bva.wrapping_add(idx.wrapping_shl(u32::from(shift)));
                                         let off = va
@@ -467,14 +668,11 @@ pub fn simulate_binary(
                                         offset,
                                         format,
                                     } => {
-                                        let off =
-                                            usize::try_from(read_reg(&regs, &pending, offset)?)
-                                                .map_err(|_| {
-                                                    SimError::OutOfBoundsShared(usize::MAX)
-                                                })?;
+                                        let off = usize::try_from(read_reg(regs, pending, offset)?)
+                                            .map_err(|_| SimError::OutOfBoundsShared(usize::MAX))?;
                                         let val = load_mem(&shared, off, format, off as u64)
                                             .map_err(|_| SimError::OutOfBoundsShared(off))?;
-                                        write_reg(&mut regs, dst, val);
+                                        write_reg(regs, dst, val);
                                         ip += 1;
                                     }
                                     AgxInst::LocalStore {
@@ -482,12 +680,9 @@ pub fn simulate_binary(
                                         offset,
                                         format,
                                     } => {
-                                        let val = read_reg(&regs, &pending, src)?;
-                                        let off =
-                                            usize::try_from(read_reg(&regs, &pending, offset)?)
-                                                .map_err(|_| {
-                                                    SimError::OutOfBoundsShared(usize::MAX)
-                                                })?;
+                                        let val = read_reg(regs, pending, src)?;
+                                        let off = usize::try_from(read_reg(regs, pending, offset)?)
+                                            .map_err(|_| SimError::OutOfBoundsShared(usize::MAX))?;
                                         store_mem(&mut shared, off, format, val, off as u64)
                                             .map_err(|_| SimError::OutOfBoundsShared(off))?;
                                         ip += 1;
@@ -504,8 +699,8 @@ pub fn simulate_binary(
                                         ip += 1;
                                     }
                                     AgxInst::ICmpGeBranch { a, b, rel_bytes } => {
-                                        let va = read_reg(&regs, &pending, a)? as i32;
-                                        let vb = read_reg(&regs, &pending, b)? as i32;
+                                        let va = read_reg(regs, pending, a)? as i32;
+                                        let vb = read_reg(regs, pending, b)? as i32;
                                         if va >= vb {
                                             let target = (cur_pc as i64) + i64::from(rel_bytes);
                                             let next = usize::try_from(target)
@@ -518,7 +713,12 @@ pub fn simulate_binary(
                                         }
                                     }
                                 }
+                                if cooperative {
+                                    break;
+                                }
                             }
+                            *saved_ip = ip;
+                            *saved_steps = steps;
                         }
                     }
                 }
@@ -544,9 +744,14 @@ pub struct CycleEstimate {
 /// # Errors
 /// Returns [`SimError`] if decoding fails.
 pub fn estimate_binary_cycles(binary: &AgxBinary) -> Result<CycleEstimate, SimError> {
-    let insts = decode_program(&binary.code)?;
+    Ok(estimate_g13_cycles(&decode_program(&binary.code)?))
+}
+
+// Silicon stores one bit of the logical slot. A wait retires every outstanding
+// operation in that group, including messages issued through another alias.
+pub(crate) fn estimate_g13_cycles(insts: &[AgxInst]) -> CycleEstimate {
     let mut reg_ready = [0u64; 128];
-    let mut slot_ready = [0u64; 8];
+    let mut slot_ready = [0u64; 2];
     let mut cycle = 0u64;
     let mut stalls = 0u64;
 
@@ -558,16 +763,18 @@ pub fn estimate_binary_cycles(binary: &AgxBinary) -> Result<CycleEstimate, SimEr
         }
     };
 
-    for &inst in &insts {
+    for &inst in insts {
         match inst {
-            AgxInst::Nop
+            AgxInst::Trap
+            | AgxInst::WarpSync { .. }
+            | AgxInst::Nop
             | AgxInst::Stop
             | AgxInst::ThreadgroupBarrier
             | AgxInst::MemoryBarrier { .. } => {
                 cycle += 1;
             }
             AgxInst::Wait { slot } => {
-                let ready = slot_ready[usize::from(slot & 7)];
+                let ready = std::mem::take(&mut slot_ready[usize::from(slot & 1)]);
                 if ready > cycle {
                     stalls += ready - cycle;
                     cycle = ready;
@@ -595,12 +802,16 @@ pub fn estimate_binary_cycles(binary: &AgxBinary) -> Result<CycleEstimate, SimEr
                 cycle += 1;
                 reg_ready[usize::from(dst.index)] = cycle + 1;
             }
-            AgxInst::IShl { dst, a, .. } => {
+            AgxInst::FUnary { dst, src: a, .. }
+            | AgxInst::Warp { dst, src: a, .. }
+            | AgxInst::IShl { dst, a, .. } => {
                 wait_reg(a, &mut cycle, &mut stalls, &reg_ready);
                 cycle += 1;
                 reg_ready[usize::from(dst.index)] = cycle + 1;
             }
-            AgxInst::IMad { dst, a, b, c } | AgxInst::FFma { dst, a, b, c } => {
+            AgxInst::Word { dst, a, b, c, .. }
+            | AgxInst::IMad { dst, a, b, c }
+            | AgxInst::FFma { dst, a, b, c } => {
                 wait_reg(a, &mut cycle, &mut stalls, &reg_ready);
                 wait_reg(b, &mut cycle, &mut stalls, &reg_ready);
                 wait_reg(c, &mut cycle, &mut stalls, &reg_ready);
@@ -622,7 +833,8 @@ pub fn estimate_binary_cycles(binary: &AgxBinary) -> Result<CycleEstimate, SimEr
                 wait_reg(index, &mut cycle, &mut stalls, &reg_ready);
                 cycle += 1;
                 let done = cycle + 40;
-                slot_ready[usize::from(scoreboard & 7)] = done;
+                let group = &mut slot_ready[usize::from(scoreboard & 1)];
+                *group = (*group).max(done);
                 reg_ready[usize::from(dst.index)] = done;
             }
             AgxInst::DeviceStore {
@@ -634,7 +846,23 @@ pub fn estimate_binary_cycles(binary: &AgxBinary) -> Result<CycleEstimate, SimEr
                 wait_reg(src, &mut cycle, &mut stalls, &reg_ready);
                 wait_reg(index, &mut cycle, &mut stalls, &reg_ready);
                 cycle += 1;
-                slot_ready[usize::from(scoreboard & 7)] = cycle + 16;
+                let group = &mut slot_ready[usize::from(scoreboard & 1)];
+                *group = (*group).max(cycle + 16);
+            }
+            AgxInst::Atomic {
+                dst, address, src, ..
+            } => {
+                wait_reg(src, &mut cycle, &mut stalls, &reg_ready);
+                wait_reg(address, &mut cycle, &mut stalls, &reg_ready);
+                cycle += 1;
+                let ready = cycle
+                    + if address.size == RegSize::Bits32 {
+                        9
+                    } else {
+                        16
+                    };
+                reg_ready[usize::from(dst.index)] = ready;
+                slot_ready[0] = slot_ready[0].max(ready);
             }
             AgxInst::LocalLoad { dst, offset, .. } => {
                 wait_reg(offset, &mut cycle, &mut stalls, &reg_ready);
@@ -649,6 +877,11 @@ pub fn estimate_binary_cycles(binary: &AgxBinary) -> Result<CycleEstimate, SimEr
             AgxInst::JmpExecAny { .. } | AgxInst::JmpExecNone { .. } => {
                 cycle += 2;
             }
+            AgxInst::LoopHead | AgxInst::EndMask => cycle += 1,
+            AgxInst::Mask { test, .. } | AgxInst::Repeat { test } => {
+                wait_reg(test, &mut cycle, &mut stalls, &reg_ready);
+                cycle += 2;
+            }
             AgxInst::ICmpGeBranch { a, b, .. } => {
                 wait_reg(a, &mut cycle, &mut stalls, &reg_ready);
                 wait_reg(b, &mut cycle, &mut stalls, &reg_ready);
@@ -657,11 +890,11 @@ pub fn estimate_binary_cycles(binary: &AgxBinary) -> Result<CycleEstimate, SimEr
         }
     }
 
-    Ok(CycleEstimate {
+    CycleEstimate {
         instructions: insts.len(),
         total_cycles: cycle,
         stall_cycles: stalls,
-    })
+    }
 }
 
 /// Static instruction-mix breakdown for a compiled Tier-1 G13 binary.
@@ -694,7 +927,10 @@ pub fn classify_inst_mix(binary: &AgxBinary) -> Result<InstMix, SimError> {
     let mut mix = InstMix::default();
     for inst in insts {
         match inst {
-            AgxInst::FAdd { .. } | AgxInst::FMul { .. } | AgxInst::FFma { .. } => {
+            AgxInst::FUnary { .. }
+            | AgxInst::FAdd { .. }
+            | AgxInst::FMul { .. }
+            | AgxInst::FFma { .. } => {
                 mix.f32_ops += 1;
             }
             AgxInst::MovImm32 { .. }
@@ -702,17 +938,31 @@ pub fn classify_inst_mix(binary: &AgxBinary) -> Result<InstMix, SimError> {
             | AgxInst::GetSr { .. }
             | AgxInst::IAdd { .. }
             | AgxInst::IShl { .. }
+            | AgxInst::Warp { .. }
+            | AgxInst::Word { .. }
             | AgxInst::IMad { .. } => {
                 mix.i32_ops += 1;
+            }
+            AgxInst::Atomic { address, .. } if address.size == RegSize::Bits32 => mix.tg_mem += 1,
+            AgxInst::Atomic { .. } => {
+                mix.dev_ld += 1;
+                mix.dev_st += 1;
             }
             AgxInst::DeviceLoad { .. } => mix.dev_ld += 1,
             AgxInst::DeviceStore { .. } => mix.dev_st += 1,
             AgxInst::LocalLoad { .. } | AgxInst::LocalStore { .. } => mix.tg_mem += 1,
             AgxInst::Wait { .. } => mix.wait += 1,
-            AgxInst::ThreadgroupBarrier | AgxInst::MemoryBarrier { .. } => mix.barrier += 1,
+            AgxInst::WarpSync { .. }
+            | AgxInst::ThreadgroupBarrier
+            | AgxInst::MemoryBarrier { .. } => mix.barrier += 1,
             AgxInst::JmpExecAny { .. }
             | AgxInst::JmpExecNone { .. }
             | AgxInst::ICmpGeBranch { .. }
+            | AgxInst::Mask { .. }
+            | AgxInst::EndMask
+            | AgxInst::LoopHead
+            | AgxInst::Repeat { .. }
+            | AgxInst::Trap
             | AgxInst::Stop => mix.cf += 1,
             AgxInst::Nop => {}
         }
@@ -971,8 +1221,72 @@ fn g13_f32_fma(a_bits: u32, b_bits: u32, c_bits: u32) -> u32 {
     }
 }
 
+pub(crate) fn word_result(op: crate::WordOp, a: u32, b: u32, c: u32) -> u32 {
+    use crate::WordOp as W;
+    let (x, y) = (a as i32, b as i32);
+    match op {
+        W::And => a & b,
+        W::Or => a | b,
+        W::Xor => a ^ b,
+        W::Not => !a,
+        W::Shl => a.checked_shl(b & 127).unwrap_or(0),
+        W::Shr => a.checked_shr(b & 127).unwrap_or(0),
+        W::Asr => (x >> (b & 127).min(31)) as u32,
+        W::Eq => u32::from(a == b),
+        W::Ne => u32::from(a != b),
+        W::Ult => u32::from(a < b),
+        W::Slt => u32::from(x < y),
+        W::Uge => u32::from(a >= b),
+        W::Sge => u32::from(x >= y),
+        W::Select => {
+            if a != 0 {
+                b
+            } else {
+                c
+            }
+        }
+        W::MinU => a.min(b),
+        W::MaxU => a.max(b),
+        W::MinS => x.min(y) as u32,
+        W::MaxS => x.max(y) as u32,
+        W::Reverse => a.reverse_bits(),
+        W::Popcount => a.count_ones(),
+    }
+}
+
 #[cfg(test)]
 mod telemetry_tests {
+    #[test]
+    fn g13_waits_retire_the_slowest_message_in_the_encoded_group() {
+        use crate::{AgxInst, BaseAddr, MemFormat, Reg, UniformReg};
+        let load = |scoreboard| AgxInst::DeviceLoad {
+            dst: Reg::r32(2),
+            base: BaseAddr::UniformPair(UniformReg(0)),
+            index: Reg::r32(0),
+            shift: 2,
+            format: MemFormat::U32,
+            scoreboard,
+        };
+        let store = AgxInst::DeviceStore {
+            src: Reg::r32(1),
+            base: BaseAddr::UniformPair(UniformReg(0)),
+            index: Reg::r32(0),
+            shift: 2,
+            format: MemFormat::U32,
+            scoreboard: 2,
+        };
+        let wait = AgxInst::Wait { slot: 0 };
+        assert_eq!(
+            super::estimate_g13_cycles(&[load(2), wait]).stall_cycles,
+            40
+        );
+        assert_eq!(super::estimate_g13_cycles(&[load(1), wait]).stall_cycles, 0);
+        assert_eq!(
+            super::estimate_g13_cycles(&[load(0), store, wait]).stall_cycles,
+            39
+        );
+    }
+
     use super::{fnv1a64, g13_f32_add, g13_f32_fma, g13_f32_mul, g13_occupancy};
 
     #[test]

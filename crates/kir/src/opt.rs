@@ -93,18 +93,23 @@ pub(super) fn optimize(kernel: &mut Kernel, contract: bool) {
 
 /// Builder-only kernels have a linear sequence of dominating blocks, no
 /// divergent side effects before the guard, and no inter-lane communication.
-/// Number pure expressions across both programs. A store forwards to the next
+/// Number pure expressions across all stages. A store forwards to the next
 /// read of that same element. Distinct writable arguments cannot alias.
-pub(super) fn fuse(first: &mut Kernel, second: &Kernel) -> Result<(), crate::Error> {
-    let mut ids = [HashMap::new(), HashMap::new()];
+pub(super) fn fuse(
+    first: &mut Kernel,
+    rest: &[&crate::builder::VerifiedKernel],
+) -> Result<(), crate::Error> {
+    let mut ids = vec![HashMap::new(); rest.len() + 1];
     let mut expressions = HashMap::new();
     let mut memory = HashMap::new();
     let mut last_store = HashMap::new();
     let mut next = 0u32;
-    for (out, rhs) in first.blocks.iter_mut().zip(&second.blocks) {
+    for (block, out) in first.blocks.iter_mut().enumerate() {
         let lhs = std::mem::take(&mut out.insts);
         let mut redundant = HashSet::new();
-        for (map, src) in ids.iter_mut().zip([&lhs, &rhs.insts]) {
+        let sources = std::iter::once(&lhs)
+            .chain(rest.iter().map(|stage| &stage.kernel().blocks[block].insts));
+        for (map, src) in ids.iter_mut().zip(sources) {
             for inst in src {
                 let mut inst = inst.clone();
                 for arg in &mut inst.args {

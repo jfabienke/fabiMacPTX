@@ -56,7 +56,7 @@ fn is_barrier(inst: VInst) -> bool {
     )
 }
 
-fn schedule_block(block: &mut VBlock, policy: SchedulePolicy) -> usize {
+pub(crate) fn schedule_block(block: &mut VBlock, policy: SchedulePolicy) -> usize {
     let n = block.insts.len();
     if n <= 1 || policy == SchedulePolicy::ProgramOrder {
         return 0;
@@ -137,20 +137,30 @@ fn schedule_block(block: &mut VBlock, policy: SchedulePolicy) -> usize {
         height[i] = h;
     }
 
-    // Precompute per-instruction priority scores according to `policy`.
-    let mut use_count = vec![0usize; n];
-    for i in 0..n {
-        use_count[i] = uses[i].len();
+    // A repeated operand counts once. Only a final use can release its
+    // register, so update the local estimate after every scheduling decision.
+    let mut remaining = std::collections::BTreeMap::<VReg, usize>::new();
+    if policy == SchedulePolicy::MinRegPressure {
+        let mut term_uses = Vec::new();
+        block.term.uses(&mut term_uses);
+        for operands in uses.iter_mut().chain([&mut term_uses]) {
+            operands.sort_unstable();
+            operands.dedup();
+            for &r in operands.iter() {
+                *remaining.entry(r).or_default() += 1;
+            }
+        }
     }
-    let priority = |idx: usize| -> i64 {
+    let priority = |idx: usize, remaining: &std::collections::BTreeMap<VReg, usize>| -> i64 {
         match policy {
             SchedulePolicy::CriticalPath => i64::from(height[idx]),
             SchedulePolicy::MinRegPressure => {
-                // Favor instructions that consume more inputs (shortening live ranges) and define
-                // fewer new values, with critical-path height as tie-breaker.
-                let def_pen: i64 = if defs[idx].is_some() { 2 } else { 0 };
-                let kill_bonus: i64 = (use_count[idx] as i64) * 3;
-                (kill_bonus - def_pen) * 100 + i64::from(height[idx])
+                let released = uses[idx]
+                    .iter()
+                    .filter(|r| remaining.get(r) == Some(&1))
+                    .count() as i64;
+                let delta = released - i64::from(defs[idx].is_some());
+                (delta << 32) + i64::from(height[idx])
             }
             SchedulePolicy::LoadHoist => {
                 let load_bonus: i64 = if is_load(insts[idx]) {
@@ -180,8 +190,8 @@ fn schedule_block(block: &mut VBlock, policy: SchedulePolicy) -> usize {
             let b = ready[pos];
             let a_wait = earliest[a].saturating_sub(cur_cycle);
             let b_wait = earliest[b].saturating_sub(cur_cycle);
-            let pa = priority(a);
-            let pb = priority(b);
+            let pa = priority(a, &remaining);
+            let pb = priority(b, &remaining);
             let better = (b_wait < a_wait)
                 || (b_wait == a_wait && pb > pa)
                 || (b_wait == a_wait && pb == pa && b < a);
@@ -192,6 +202,13 @@ fn schedule_block(block: &mut VBlock, policy: SchedulePolicy) -> usize {
         let chosen = ready.swap_remove(best_pos);
         cur_cycle = cur_cycle.max(earliest[chosen]);
         order.push(chosen);
+        if policy == SchedulePolicy::MinRegPressure {
+            for r in &uses[chosen] {
+                if let Some(count) = remaining.get_mut(r) {
+                    *count -= 1;
+                }
+            }
+        }
         let issue_cycle = cur_cycle;
         cur_cycle += 1;
 

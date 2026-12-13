@@ -198,37 +198,237 @@ impl BarrierScope {
     }
 }
 
+/// Approximate single-precision hardware operations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum FloatUnary {
+    Rsqrt = 9,
+    Log2 = 12,
+    Exp2 = 13,
+}
+
+/// G13 relaxed integer atomic operation codes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum AtomicOp {
+    Add = 0,
+    Exchange = 2,
+    CompareExchange = 3,
+    MinU = 4,
+    MinS = 5,
+    MaxU = 6,
+    MaxS = 7,
+    And = 8,
+    Or = 9,
+    Xor = 10,
+}
+
+impl AtomicOp {
+    pub(crate) fn decode(code: u8) -> Option<Self> {
+        [
+            Self::Add,
+            Self::Exchange,
+            Self::CompareExchange,
+            Self::MinU,
+            Self::MinS,
+            Self::MaxU,
+            Self::MaxS,
+            Self::And,
+            Self::Or,
+            Self::Xor,
+        ]
+        .into_iter()
+        .find(|&op| op as u8 == code)
+    }
+}
+
+/// 32-bit data operations. Comparisons produce canonical zero or one.
+/// Shift counts here follow the hardware (low seven bits). KIR clamps them first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum WordOp {
+    And,
+    Or,
+    Xor,
+    Not,
+    Shl,
+    Shr,
+    Asr,
+    Eq,
+    Ne,
+    Ult,
+    Slt,
+    Uge,
+    Sge,
+    Select,
+    MinU,
+    MaxU,
+    MinS,
+    MaxS,
+    Reverse,
+    Popcount,
+}
+
+impl WordOp {
+    pub(crate) fn decode(value: u8) -> Option<Self> {
+        use WordOp as W;
+        const OPS: &[WordOp] = &[
+            W::And,
+            W::Or,
+            W::Xor,
+            W::Not,
+            W::Shl,
+            W::Shr,
+            W::Asr,
+            W::Eq,
+            W::Ne,
+            W::Ult,
+            W::Slt,
+            W::Uge,
+            W::Sge,
+            W::Select,
+            W::MinU,
+            W::MaxU,
+            W::MinS,
+            W::MaxS,
+            W::Reverse,
+            W::Popcount,
+        ];
+        OPS.get(usize::from(value)).copied()
+    }
+}
+
+/// Native SIMD-group exchanges. Immediate lane controls keep the
+/// quad broadcast selection uniform even with inactive source lanes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WarpOp {
+    Broadcast(u8),
+    Xor(u8),
+    Up(u8),
+    Down(u8),
+    Ballot,
+}
+
+impl WarpOp {
+    pub(crate) fn fields(self) -> Result<(u8, u8), CodecError> {
+        let fields = match self {
+            Self::Broadcast(n) => (0, n),
+            Self::Xor(n) => (1, n),
+            Self::Up(n) => (2, n),
+            Self::Down(n) => (3, n),
+            Self::Ballot => (4, 0),
+        };
+        if fields.1 >= 32 {
+            return Err(CodecError::InvalidShift(fields.1));
+        }
+        Ok(fields)
+    }
+}
+
 /// Tier-1 Apple G13 AGX compute instruction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgxInst {
     /// `nop` (`0x00, 0x00`, 2 bytes).
     Nop,
+    /// Explicit device trap, never submitted by the live runtime.
+    Trap,
+    /// Lockstep SIMD-group barrier with per-lane participation mask.
+    WarpSync {
+        mask: Reg,
+    },
     /// `stop` (`0x88, 0x00`, 2 bytes) — terminates execution for the active thread.
     Stop,
     /// `wait slot` (`0x38, slot`, 2 bytes) — waits for async memory operations on `slot` (`0..=7`).
-    Wait { slot: u8 },
+    Wait {
+        slot: u8,
+    },
     /// `threadgroup_barrier` (`0x68, 0x00`, 2 bytes) — CTA execution barrier.
     ThreadgroupBarrier,
     /// `memory_barrier` (`0xf5`, 4 bytes) — threadgroup or device memory fence.
-    MemoryBarrier { scope: BarrierScope },
+    MemoryBarrier {
+        scope: BarrierScope,
+    },
     /// `mov_imm dst, imm32` (`0x62`, 8 bytes) — loads a 32-bit immediate into `dst`.
-    MovImm32 { dst: Reg, imm: u32 },
+    MovImm32 {
+        dst: Reg,
+        imm: u32,
+    },
     /// `mov dst, src` (`0x63`, 6 bytes) — copies a register, uniform, or 16-bit immediate.
-    Mov { dst: Reg, src: Src },
+    Mov {
+        dst: Reg,
+        src: Src,
+    },
     /// `get_sr dst, sr` (`0x72`, 4 bytes) — reads a compute system register into 32-bit `dst`.
-    GetSr { dst: Reg, sr: SysReg },
+    GetSr {
+        dst: Reg,
+        sr: SysReg,
+    },
     /// `iadd dst, a, b` (`0x0e`, 8 bytes) — integer addition.
-    IAdd { dst: Reg, a: Src, b: Src },
+    IAdd {
+        dst: Reg,
+        a: Src,
+        b: Src,
+    },
     /// `ishl dst, a, shift` (`0x2e`, 6 bytes) — logical left shift by `0..=63`.
-    IShl { dst: Reg, a: Reg, shift: u8 },
+    IShl {
+        dst: Reg,
+        a: Reg,
+        shift: u8,
+    },
+    /// Relaxed 32-bit read-modify-write on scoreboard 0. A 64-bit address
+    /// selects global memory, a 32-bit offset selects threadgroup storage.
+    /// Compare-exchange takes a pair containing replacement then expected.
+    Atomic {
+        op: AtomicOp,
+        dst: Reg,
+        address: Reg,
+        src: Reg,
+    },
+    FUnary {
+        op: FloatUnary,
+        dst: Reg,
+        src: Reg,
+    },
+    /// Exchange 32-bit values between active lanes.
+    Warp {
+        op: WarpOp,
+        dst: Reg,
+        src: Reg,
+    },
+    /// Word ALU. Select chooses b or c according to a. Unused sources repeat a.
+    Word {
+        op: WordOp,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+        c: Reg,
+    },
     /// `imad dst, a, b, c` (`0x1e`, 8 bytes) — integer multiply-add (`a * b + c`).
-    IMad { dst: Reg, a: Reg, b: Reg, c: Reg },
+    IMad {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+        c: Reg,
+    },
     /// `fadd dst, a, b` (`0x2a`, 6 bytes) — FP32 addition.
-    FAdd { dst: Reg, a: Reg, b: Reg },
+    FAdd {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
     /// `fmul dst, a, b` (`0x1a`, 6 bytes) — FP32 multiplication.
-    FMul { dst: Reg, a: Reg, b: Reg },
+    FMul {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
     /// `ffma dst, a, b, c` (`0x3a`, 8 bytes) — FP32 fused multiply-add (`a * b + c`).
-    FFma { dst: Reg, a: Reg, b: Reg, c: Reg },
+    FFma {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+        c: Reg,
+    },
     /// `device_load dst, [base + index << shift]` (`0x05`, 8 bytes, async on `scoreboard`).
     DeviceLoad {
         dst: Reg,
@@ -259,31 +459,68 @@ pub enum AgxInst {
         offset: Reg,
         format: MemFormat,
     },
+    /// Execute the region up to EndMask when (test == 0) == zero.
+    Mask {
+        test: Reg,
+        zero: bool,
+    },
+    EndMask,
+    /// All lanes rejoin on both paths of a loop test. Per-lane state
+    /// selects which blocks run during the next pass.
+    LoopHead,
+    Repeat {
+        test: Reg,
+    },
     /// `jmp_exec_any rel_bytes` (`0x20`, 6 bytes) — signed PC-relative branch (even byte offset).
-    JmpExecAny { rel_bytes: i32 },
+    JmpExecAny {
+        rel_bytes: i32,
+    },
     /// `jmp_exec_none rel_bytes` (`0x02`, 6 bytes) — signed PC-relative branch if exec=0.
-    JmpExecNone { rel_bytes: i32 },
+    JmpExecNone {
+        rel_bytes: i32,
+    },
     /// `icmp_ge_br a, b, rel_bytes` (`0x22`, 8 bytes) — signed `if a >= b` branch by `rel_bytes`.
-    ICmpGeBranch { a: Reg, b: Reg, rel_bytes: i32 },
+    ICmpGeBranch {
+        a: Reg,
+        b: Reg,
+        rel_bytes: i32,
+    },
 }
 
 impl AgxInst {
+    pub(crate) const fn is_region(&self) -> bool {
+        matches!(
+            self,
+            Self::Mask { .. } | Self::EndMask | Self::LoopHead | Self::Repeat { .. }
+        )
+    }
+
     /// Returns the encoded length in bytes (always an even multiple of 2 on AGX).
     #[must_use]
     pub const fn byte_len(self) -> usize {
         match self {
-            Self::Nop | Self::Stop | Self::Wait { .. } | Self::ThreadgroupBarrier => 2,
-            Self::MemoryBarrier { .. } | Self::GetSr { .. } => 4,
+            Self::Trap | Self::Nop | Self::Stop | Self::Wait { .. } | Self::ThreadgroupBarrier => 2,
+            Self::MemoryBarrier { .. }
+            | Self::WarpSync { .. }
+            | Self::FUnary { .. }
+            | Self::GetSr { .. }
+            | Self::Mask { .. }
+            | Self::EndMask
+            | Self::LoopHead
+            | Self::Repeat { .. } => 4,
             Self::Mov { .. }
             | Self::IShl { .. }
             | Self::FAdd { .. }
             | Self::FMul { .. }
+            | Self::Atomic { .. }
+            | Self::Warp { .. }
             | Self::LocalLoad { .. }
             | Self::LocalStore { .. }
             | Self::JmpExecAny { .. }
             | Self::JmpExecNone { .. } => 6,
             Self::MovImm32 { .. }
             | Self::IAdd { .. }
+            | Self::Word { .. }
             | Self::IMad { .. }
             | Self::FFma { .. }
             | Self::DeviceLoad { .. }

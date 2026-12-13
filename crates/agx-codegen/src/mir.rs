@@ -53,6 +53,13 @@ pub enum VInst {
         a: VReg,
         shift: u8,
     },
+    Word {
+        op: crate::WordOp,
+        dst: VReg,
+        a: VReg,
+        b: VReg,
+        c: VReg,
+    },
     IMad {
         dst: VReg,
         a: VReg,
@@ -111,6 +118,7 @@ impl VInst {
             | Self::GetSr { dst, .. }
             | Self::IAdd { dst, .. }
             | Self::IShl { dst, .. }
+            | Self::Word { dst, .. }
             | Self::IMad { dst, .. }
             | Self::FAdd { dst, .. }
             | Self::FMul { dst, .. }
@@ -144,7 +152,9 @@ impl VInst {
                 push_src(b);
             }
             Self::IShl { a, .. } => out.push(a),
-            Self::IMad { a, b, c, .. } | Self::FFma { a, b, c, .. } => {
+            Self::Word { a, b, c, .. }
+            | Self::IMad { a, b, c, .. }
+            | Self::FFma { a, b, c, .. } => {
                 out.push(a);
                 out.push(b);
                 out.push(c);
@@ -198,7 +208,11 @@ impl VInst {
         match self {
             Self::DeviceLoad { .. } => 40,
             Self::LocalLoad { .. } => 10,
-            Self::FFma { .. } | Self::FAdd { .. } | Self::FMul { .. } | Self::IMad { .. } => 4,
+            Self::FFma { .. }
+            | Self::FAdd { .. }
+            | Self::FMul { .. }
+            | Self::Word { .. }
+            | Self::IMad { .. } => 4,
             Self::IAdd { .. } | Self::IShl { .. } | Self::Mov { .. } | Self::MovImm32 { .. } => 2,
             _ => 1,
         }
@@ -228,7 +242,9 @@ impl VInst {
                 rw_src(b);
             }
             Self::IShl { a, .. } => rw_reg(a),
-            Self::IMad { a, b, c, .. } | Self::FFma { a, b, c, .. } => {
+            Self::Word { a, b, c, .. }
+            | Self::IMad { a, b, c, .. }
+            | Self::FFma { a, b, c, .. } => {
                 rw_reg(a);
                 rw_reg(b);
                 rw_reg(c);

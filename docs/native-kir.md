@@ -80,13 +80,28 @@ Use `Target::Cpu(FloatMode::Ptx)` or `Target::Cpu(FloatMode::G13)` for reference
 
 The default optimizer preserves separate multiply and add operations. Set `CompileOptions { optimize: true, contract: true }` to permit FMA contraction. This can change rounding. The reference executes the transformed program. Use `k.constant(value)` to specialize a program at construction time.
 
+The G13 [optimization tiers](optimization-tiers.md) share the same launch API. The following example selects O3 with strict arithmetic.
+
+```rust
+use kir_runtime::{NumericalOptions, OptimizationTier};
+let exe = device.compile_with_tier(&program, OptimizationTier::O3, NumericalOptions::default())?;
+```
+
+O1 preserves program order and skips portable expression analysis under strict arithmetic. O2 shares its cache entry with the standard optimized call. O3 reports the selected schedule and candidate costs through `exe.binary()` in `tier1.opt_report.search`. Set `NumericalOptions { contract: true }` to allow contraction. The CPU interpreter rejects explicit O1 and O3 requests.
+
+### Composing pointwise kernels
+
+Use `first.then(&second)?` for two stages or `first.then_many(&[&second, &third])?` for a longer sequence. The latter remaps values, forwards intermediate results and verifies the combined kernel once. It accepts builder kernels with matching positional bindings and the same optional length guard. An empty chain returns the original program.
+
+Use the same buffers, scalar values and launch dimensions for every stage. Only fuse when intermediate writes are unobservable and each lane consumes its own element. Keep distinct launches for cross-lane dependencies or host readback between stages. The [offline example](../crates/kir-runtime/examples/optimization_steps.rs) compares four updates against a scalar reference, including the inactive tail.
+
 ### Reuse and live execution
 
 Retain the device, executable and buffers across launches. A second SAXPY call reads the previous contents of `y`. Use `Buffer::write` to restore inputs before independent trials. Each launch still packs a host arena and computes a reference. Measure these costs separately from GPU time.
 
 The runtime currently accepts one-dimensional launches with up to 1,024 threads per group, signed 32-bit indices and no dynamic shared memory. G13 limits parameters to 112 bytes. Its compiler can reject operations that the interpreter accepts.
 
-Only on a dedicated test Mac, follow the [four live opt-ins](../README.md#2-gated-live-hardware-probe-dedicated-test-mac-only) before running the example with `--features live-iogpu -- --live`. The common transport permits compute only on the qualified `MacBookPro18,3` driver profile. Mac13,2 remains suspended. Each live executable owns a [session](../crates/agx-iogpu/src/session.rs) that reuses the queue and mappings for an identical submission template and allocation size. Changing scalar arguments, geometry or allocation size recreates the session. Dropping the executable closes it. Offline tests exercise a mock worker. Physical reuse and timing require dedicated hardware validation.
+Only on a dedicated test Mac, follow the [four live opt-ins](../README.md#2-gated-live-hardware-probe-dedicated-test-mac-only) before running the example with `--features live-iogpu -- --live`. The common transport requires a qualified driver and a [model-specific compute-state layout](../benchmarks/metal/g13-recovery.md) for `MacBookPro18,3` or `Mac13,2`. Each live executable owns a [session](../crates/agx-iogpu/src/session.rs) that reuses the queue and mappings for an identical submission template and allocation size. Changing scalar arguments, geometry or allocation size recreates the session. Dropping the executable closes it. Offline tests exercise a mock worker. Physical reuse and timing require dedicated hardware validation.
 
 ## Cross-compilation
 

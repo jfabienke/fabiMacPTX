@@ -12,13 +12,38 @@ The [experimental Native KIR API](native-kir.md) supports typed pointwise Rust k
 2. Extend the builder to richer control flow, synchronization and multidimensional grids as backend support grows. Compare fused and independent kernels for numerical equivalence, register pressure and memory traffic.
 3. Exercise the same binding and capability model on additional devices. Extend language bindings beyond float maps and integrate portable transformations into kernel search before considering API stability.
 
+## Compiler optimization
+
+The [three G13 optimization tiers](optimization-tiers.md) are available through Rust and the CLI. [Offline benchmarks](../benchmarks/optimization/README.md) compare O1, O2 and the first O3 implementation. Measure compilation latency and GPU execution independently. Keep empirical autotuning in `kir-search`.
+
+The [O3 development stages](optimization-tiers.md#o3-development-stages) use Mesa Asahi, LLVM, MLIR and Triton as references.
+
+1. **O3.1 — Instruction optimization.** The initial implementation compares schedules and accounts for two encoded wait groups. Confirm group capacity and calibrate the cost model on qualified hardware.
+2. **O3.2 — Memory optimization.** G13 reuses matching loads and forwards stores within a block. Extend the analysis to ranges and test vectorization and coalescing.
+3. **O3.3 — Algorithmic optimization.** Explicit one-pass pointwise fusion is available. Extend it to tiles after adding general loops, grid support and pipelined loads.
+
 ## Apple GPU milestones
 
-The [current G13 implementation](../README.md#current-scope--roadmap) supports a subset of 32-bit compute kernels. The shared-memory reverse demonstration uses hand-assembled instructions.
+### Full compiler coverage of the pinned CUDA Samples corpus
 
-- **M1 Ultra reliability.** Direct compute is suspended on Mac13,2 across the transport. Investigate the [HD luminance GPU write fault](../benchmarks/metal/README.md#direct-execution-incident) offline before resuming the Mac13,2 direct benchmark. Capture the effective allocation ranges and decoded store addressing, then verify guard and recovery behavior on dedicated hardware.
-- **Shared memory.** Lower `ptr.shared` loads, stores, and barriers from KIR. Use [shared reverse](../examples/kir/shared_reverse.kir) as the first end-to-end example, then test synchronization across multiple SIMD groups.
-- **Control flow and grids.** Lower SSA block arguments to edge copies, support structured branches and counted loops, and extend dispatch to 2D and 3D grids. Use PTX-compiled tiled SGEMM to exercise these features together.
+**Major milestone achieved 13 December 2026.** G13 O2 compilation rose from [28/634 entries (4.42%) to 634/634 (100%)](../benchmarks/cuda/results/coverage.json) across [136 pinned PTX modules](../benchmarks/cuda/samples.txt). Every entry lowered to verified KIR without opaque operations, emitted Tier-1 and native G13 code, and passed offline Direct IOGPU preflight.
+
+[M21](../benchmarks/cuda/README.md#mitigation-results) closed the last four compilation gaps with device allocation and virtual dispatch. M22 added a single-workgroup grid synchronization binding. By M22, all 12 entries blocked at M17 had passed at least one differential simulation.
+
+| Validation at M22 | Entries | Coverage |
+| --- | ---: | ---: |
+| G13 compilation and offline preflight | 634/634 | 100% |
+| KIR interpreter and Tier-1 simulator agreement across 221 cases | 204/634 | 32.18% |
+| Gated M1 Ultra execution | 5/634 | 0.79% |
+
+The [per-step measurements](../benchmarks/cuda/results/mitigations.json) count each file and entry pair once. The result applies to this corpus. Hardware correctness and performance require separate measurements.
+
+### Next Apple GPU priorities
+
+- **Execution coverage.** Add fixtures for the [430 entries without simulation checks](../benchmarks/cuda/README.md#execution-gaps), starting with register spills and warp matrix operations. Qualify multi-workgroup synchronization and persistent device storage separately. Record the percentage-point change after each step.
+- **M1 Ultra reliability.** [Corrected compute state and verified six direct rounds](../benchmarks/metal/g13-recovery.md) on Mac13,2. Validate persistent sessions, extended concurrent workloads and the new layout on M1 Pro.
+- **Shared memory.** Specialize the conservative shared allocation to the launch size. Verify [KIR shared reverse](../examples/kir/shared_reverse.kir), histograms and multi-warp reductions on hardware.
+- **Control flow and grids.** Optimize masked SSA edge copies and loops, verify reconvergence on hardware and extend native dispatch to 2D and 3D grids. Use PTX-compiled tiled SGEMM to exercise these features together.
 - **Instruction verification.** Independently verify the final silicon instruction stream. Keep this check separate from Tier-1 simulation and submission checks for resources, descriptors, command streams, and shader termination.
 - **Hardware coverage.** Add G14, G15, and G16 targets and additional macOS build profiles. Record results separately for each tested configuration.
 

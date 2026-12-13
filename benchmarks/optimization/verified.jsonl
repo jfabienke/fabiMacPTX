@@ -1,0 +1,12 @@
+{"tier":"O1","path":"kir","workload":"residual","n":32768,"first_ns":186000,"compile_ns":42208,"bytes":62,"gprs":4,"hash":"1b812f3484d8117e","verified":true}
+{"tier":"O1","path":"kir","workload":"luma","n":2073600,"first_ns":80083,"compile_ns":19209,"bytes":112,"gprs":8,"hash":"f04fd762fc0d9773","verified":true}
+{"tier":"O1","path":"kir","workload":"momentum","n":1048576,"first_ns":73125,"compile_ns":17666,"bytes":108,"gprs":6,"hash":"638050581e490eb4","verified":true}
+{"tier":"O1","path":"kir","workload":"distance","n":1048576,"first_ns":76459,"compile_ns":20125,"bytes":130,"gprs":8,"hash":"5909dd2e070e113c","verified":true}
+{"tier":"O2","path":"kir","workload":"residual","n":32768,"first_ns":125834,"compile_ns":27084,"bytes":62,"gprs":4,"hash":"4f0f79359cfd637a","verified":true}
+{"tier":"O2","path":"kir","workload":"luma","n":2073600,"first_ns":409208,"compile_ns":100625,"bytes":112,"gprs":8,"hash":"320d3a836e8ca12f","verified":true}
+{"tier":"O2","path":"kir","workload":"momentum","n":1048576,"first_ns":133167,"compile_ns":33833,"bytes":108,"gprs":6,"hash":"03a34f94d1914bac","verified":true}
+{"tier":"O2","path":"kir","workload":"distance","n":1048576,"first_ns":109208,"compile_ns":36875,"bytes":130,"gprs":8,"hash":"46411c1cc8708ac8","verified":true}
+{"tier":"O3","path":"kir","workload":"residual","n":32768,"first_ns":115375,"compile_ns":27833,"bytes":62,"gprs":4,"hash":"4f0f79359cfd637a","verified":true}
+{"tier":"O3","path":"kir","workload":"luma","n":2073600,"first_ns":110416,"compile_ns":38625,"bytes":112,"gprs":8,"hash":"320d3a836e8ca12f","verified":true}
+{"tier":"O3","path":"kir","workload":"momentum","n":1048576,"first_ns":244166,"compile_ns":120250,"bytes":108,"gprs":6,"hash":"03a34f94d1914bac","verified":true}
+{"tier":"O3","path":"kir","workload":"distance","n":1048576,"first_ns":122208,"compile_ns":42583,"bytes":130,"gprs":8,"hash":"46411c1cc8708ac8","verified":true}

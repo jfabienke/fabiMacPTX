@@ -20,11 +20,19 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests (default offline build)
         run: cargo test --workspace
+      - name: CUDA fixtures (offline)
+        run: |
+          python3 -B -m unittest discover -s benchmarks/cuda
+          cargo build -p fabimacptx-cli
+          for tier in O1 O2 O3; do
+            python3 -B benchmarks/cuda/run.py --cli target/debug/fabimacptx --tier "$tier"
+          done
       - name: Native KIR and language bindings
         run: |
           cargo test -p kir-runtime --example compare_metal
           python3 -B -m unittest discover -s benchmarks/metal
           cargo run -p kir-runtime --example saxpy
+          cargo run -p kir-runtime --example optimization_steps > target/optimization-steps.jsonl
           cargo run -p kir-search --example optimize
           cargo build -p kir-ffi
           cc -Wall -Werror -Icrates/kir-ffi/include crates/kir-ffi/tests/saxpy.c -Ltarget/debug -lkir_ffi -Wl,-rpath,"$PWD/target/debug" -o target/debug/kir-c-test
@@ -33,3 +41,33 @@ jobs:
       - name: Clippy (macOS live-iogpu feature check)
         if: runner.os == 'macOS'
         run: cargo clippy --workspace --features live-iogpu --all-targets -- -D warnings
+
+  cuda-coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: NVIDIA/cuda-samples
+          ref: 0ec046d5e99d7214cc8e9fbac2cc1e66f3019878
+          path: target/cuda-samples
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Rebuild PTX and check CUDA runner without a GPU
+        run: bash benchmarks/cuda/rebuild.sh
+      - name: Check entry coverage and simulate newly supported kernels
+        run: |
+          cargo build --release -p kir-eval --example ptx_coverage
+          cargo build --release -p fabimacptx-cli
+          python3 -B benchmarks/cuda/track_coverage.py target/cuda-corpus
+          set -o pipefail
+          cp target/cuda-coverage.jsonl target/m-current.jsonl
+          python3 -B benchmarks/cuda/check_samples.py target/cuda-corpus | tee target/m-current.log
+          python3 -B benchmarks/cuda/mitigations.py current --check
+          python3 -B benchmarks/cuda/probe_module.py
+          python3 -B benchmarks/cuda/run.py --samples target/cuda-corpus
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cuda-coverage
+          path: target/cuda-coverage.jsonl

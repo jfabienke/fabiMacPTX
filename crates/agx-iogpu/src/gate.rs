@@ -45,8 +45,8 @@ pub const ALLOWLIST: &[BuildProfile] = &[BuildProfile {
     agx_version: "362.5.1",
     agx_uuid: "575E0947-F306-3EBE-808F-9CD4ABBF37A3",
     gpu_gen: "G13",
-    // Mac13,2 matches these UUIDs but experienced a GPU recovery during HD luma.
-    compute_models: &["MacBookPro18,3"],
+    // Both models require the checked state layout for this driver build.
+    compute_models: &["MacBookPro18,3", "Mac13,2"],
 }];
 
 /// Errors returned by the direct IOGPU safety gate.
@@ -130,7 +130,9 @@ impl BuildProfile {
     /// # Errors
     /// Returns [`GateError::ComputeModelDenied`] for unqualified or suspended hosts.
     pub fn check_compute_model(&self, model: &str) -> Result<(), GateError> {
-        if self.compute_models.contains(&model) {
+        if self.compute_models.contains(&model)
+            && crate::wire::G13StateLayout::for_model(model).is_some()
+        {
             Ok(())
         } else {
             Err(GateError::ComputeModelDenied {

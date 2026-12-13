@@ -13,8 +13,8 @@ pub use case::{
     CaseSpec, CheckFormat, CheckSpec, CompareReport, Mismatch, compare_all_buffers, load_case,
 };
 use case::{pack_params_with_base, pack_uniform_template};
+use kir::interp::run_with_float_mode;
 pub use kir::interp::{FloatMode, Launch};
-use kir::interp::{run_with_float_mode, static_memory};
 use kir::ir::{Kernel, Module};
 use std::time::Instant;
 
@@ -52,6 +52,10 @@ pub fn select_kernel<'a>(module: &'a Module, name: Option<&str>) -> Result<&'a K
 
 #[derive(Clone, Debug)]
 pub struct CompileMetrics {
+    pub loads_reused: usize,
+    pub stores_forwarded: usize,
+    pub stores_removed: usize,
+    pub schedule_search: Option<agx_codegen::ScheduleSearch>,
     pub tier1_binary: AgxBinary,
     pub silicon: SiliconBinary,
     pub ntid_uniform_base: u8,
@@ -75,14 +79,36 @@ pub fn compile_for_g13(
     opt_level: OptLevel,
     tg_threads: u32,
 ) -> Result<CompileMetrics, String> {
+    compile_metrics(kernel, opt_level, tg_threads, false)
+}
+
+fn compile_metrics(
+    kernel: &Kernel,
+    opt_level: OptLevel,
+    tg_threads: u32,
+    isolated: bool,
+) -> Result<CompileMetrics, String> {
     let t0 = Instant::now();
-    let bundle = kir_runtime::g13::compile(kernel, opt_level)?;
+    let bundle = if isolated {
+        agx_codegen::lower_isolated_to_silicon_bundle(
+            kernel,
+            agx_codegen::LowerConfig {
+                opt_level,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| e.to_string())?
+    } else {
+        kir_runtime::g13::compile(kernel, opt_level)?
+    };
     let compile_us = t0.elapsed().as_micros() as u64;
 
     let cyc = estimate_binary_cycles(&bundle.tier1.binary).map_err(|e| e.to_string())?;
     let mix = classify_inst_mix(&bundle.tier1.binary).map_err(|e| e.to_string())?;
 
-    let shared_bytes = kernel.layout.shared as u32;
+    let shared_bytes = agx_codegen::UscDescriptor::decode(&bundle.silicon.usc_descriptor)
+        .map_err(|e| e.to_string())?
+        .shared_bytes;
     let occ = g13_occupancy(bundle.silicon.reg_groups, shared_bytes, tg_threads);
     let code_hash = fnv1a64(&bundle.silicon.code);
     let si_bytes = bundle.silicon.code.len();
@@ -93,6 +119,10 @@ pub fn compile_for_g13(
     let dce = bundle.tier1.opt_report.peephole.dead_insts_removed;
 
     Ok(CompileMetrics {
+        loads_reused: bundle.tier1.opt_report.loads_reused,
+        stores_forwarded: bundle.tier1.opt_report.stores_forwarded,
+        stores_removed: bundle.tier1.opt_report.stores_removed,
+        schedule_search: bundle.tier1.opt_report.search,
         tier1_binary: bundle.tier1.binary,
         silicon: bundle.silicon,
         ntid_uniform_base,
@@ -150,7 +180,19 @@ pub fn run_cpu_case(
     case: &CaseSpec,
     mode: FloatMode,
 ) -> Result<(Vec<u8>, u64), String> {
-    let mut mem = static_memory(module).map_err(|e| e.to_string())?;
+    let (bytes, time, _) = run_cpu_logged(module, kernel, case, mode)?;
+    Ok((bytes, time))
+}
+
+fn run_cpu_logged(
+    module: &Module,
+    kernel: &Kernel,
+    case: &CaseSpec,
+    mode: FloatMode,
+) -> Result<(Vec<u8>, u64, Vec<String>), String> {
+    let bound = case.bind_grid_sync(module, kernel)?;
+    let kernel = bound.as_ref();
+    let mut mem = case.static_memory(module)?;
     let dyn_base = mem.global.len().next_multiple_of(256);
     let params = pack_params_with_base(kernel, case, dyn_base as u64)?;
     mem.global.resize(dyn_base, 0);
@@ -166,12 +208,14 @@ pub fn run_cpu_case(
     )
     .map_err(|e| e.to_string())?;
     let int_us = t0.elapsed().as_micros() as u64;
+    case.verify_globals(module, &mem.global[..dyn_base])?;
+    let messages = kir::printf::messages(kernel, &mem.global).map_err(|e| e.to_string())?;
     let output = if dyn_base == 0 {
         mem.global
     } else {
         mem.global.split_off(dyn_base)
     };
-    Ok((output, int_us))
+    Ok((output, int_us, messages))
 }
 
 /// Stage names match the JSON CLI. Comparison failures retain their first mismatch.
@@ -224,11 +268,19 @@ impl std::error::Error for EvalError {}
 
 #[derive(Debug)]
 pub struct CpuResult {
+    pub messages: Vec<String>,
     pub output: Vec<u8>,
     pub int_us: u64,
     /// Absent for a seed without an expected output or supplied reference.
     pub check: Option<CompareReport>,
 }
+
+#[derive(Debug, Clone)]
+pub struct LaunchBindings(
+    pub Vec<u8>,
+    pub Vec<usize>,
+    pub Option<agx_iogpu::transport::ModuleArena>,
+);
 
 #[derive(Debug)]
 pub struct Evaluation {
@@ -236,7 +288,7 @@ pub struct Evaluation {
     pub cpu: CpuResult,
     pub simulation: CompareReport,
     /// Uniform bytes and relocation offsets used for the simulation.
-    pub uniforms: (Vec<u8>, Vec<usize>),
+    pub uniforms: LaunchBindings,
 }
 
 /// Interpret the selected entry and enforce any case expectation and baseline.
@@ -248,8 +300,8 @@ pub fn evaluate_cpu(
     mode: FloatMode,
     baseline: Option<&[u8]>,
 ) -> Result<CpuResult, EvalError> {
-    let (output, int_us) =
-        run_cpu_case(module, kernel, case, mode).map_err(|e| EvalError::new("interp", e))?;
+    let (output, int_us, messages) =
+        run_cpu_logged(module, kernel, case, mode).map_err(|e| EvalError::new("interp", e))?;
     let check = if case.check().is_some() || baseline.is_some() {
         let report = verify_output_against_case(case, &output, baseline)
             .map_err(|e| EvalError::new("check", e))?;
@@ -261,6 +313,7 @@ pub fn evaluate_cpu(
         None
     };
     Ok(CpuResult {
+        messages,
         output,
         int_us,
         check,
@@ -296,31 +349,113 @@ pub fn evaluate(
 ) -> Result<Evaluation, EvalError> {
     let kernel = select_kernel(module, entry).map_err(|e| EvalError::new("kernel", e))?;
     let cpu = evaluate_cpu(module, kernel, case, mode, baseline)?;
-    let metrics = compile_for_g13(kernel, opt, case_tg_threads(Some(case)))
+    let bound = case
+        .bind_grid_sync(module, kernel)
         .map_err(|e| EvalError::new("codegen", e))?;
-    let uniforms = pack_uniform_template(
-        kernel,
-        metrics.uniform_regs,
-        metrics.ntid_uniform_base,
-        case,
-    )
-    .map_err(|e| EvalError::new("sim_diff", e))?;
+    let kernel = bound.as_ref();
+    let metrics = compile_metrics(kernel, opt, case_tg_threads(Some(case)), true)
+        .map_err(|e| EvalError::new("codegen", e))?;
+    let binding_error = |e: String| EvalError::new("sim_diff", e);
+    let (mut uniforms, device, dynamic) = if !metrics.silicon.requires_module_arena {
+        let template = pack_uniform_template(
+            kernel,
+            metrics.uniform_regs,
+            metrics.ntid_uniform_base,
+            case,
+        )
+        .map_err(binding_error)?;
+        (
+            LaunchBindings(template.0, template.1, None),
+            case.initial_memory().to_vec(),
+            0,
+        )
+    } else {
+        // Mirror the interpreter's global layout. Bind constants behind the
+        // dynamic arena. Rebase only the arena and optional parameter pointers.
+        let mem = case.static_memory(module).map_err(binding_error)?;
+        let dynamic = mem.global.len().next_multiple_of(256);
+        let params = pack_params_with_base(kernel, case, dynamic as u64).map_err(binding_error)?;
+        let arena = agx_iogpu::transport::ModuleArena::pack(
+            mem.global,
+            &mem.constant,
+            case.initial_memory(),
+            params,
+            metrics.silicon.scratch_stride != 0 || agx_codegen::dispatch_indirect_params(kernel),
+        )
+        .with_scratch(
+            metrics.silicon.scratch_stride,
+            metrics.silicon.cta_stride,
+            case.launch.grid,
+            case.launch.block,
+        )
+        .map_err(binding_error)?;
+        let (fields, offsets) = arena.fields();
+        let bytes = kir_runtime::g13::uniforms_for_launch(
+            fields,
+            metrics.uniform_regs,
+            metrics.ntid_uniform_base,
+            case.launch,
+        )
+        .map_err(binding_error)?;
+        let device = arena.image().to_vec();
+        (
+            LaunchBindings(bytes, offsets.to_vec(), Some(arena)),
+            device,
+            dynamic,
+        )
+    };
+    let launched_shared = kernel
+        .shared_allocation(case.launch.dynamic_shared)
+        .ok_or_else(|| EvalError::new("sim_diff", "shared size overflow"))?;
+    let launched_shared = if metrics.silicon.cta_stride != 0 {
+        if launched_shared > metrics.silicon.cta_stride as usize {
+            return Err(EvalError::new("sim_diff", "launch exceeds CTA frame"));
+        }
+        metrics.shared_bytes as usize
+    } else {
+        launched_shared
+    };
+    if launched_shared > metrics.shared_bytes as usize
+        && metrics.tier1_binary.report.uses_shared_memory
+    {
+        return Err(EvalError::new(
+            "sim_diff",
+            "launch exceeds compiled shared allocation",
+        ));
+    }
     let simulated = kir_runtime::g13::simulate(
         &metrics.tier1_binary,
         case.launch,
-        metrics.shared_bytes as usize,
+        launched_shared,
         &uniforms.0,
         &uniforms.1,
-        case.initial_memory().to_vec(),
+        device,
     )
-    .map_err(|e| EvalError::new("sim_diff", e))?;
+    .map_err(binding_error)?;
+    case.verify_globals(module, &simulated[..dynamic])
+        .map_err(binding_error)?;
+    let mut messages =
+        kir::printf::messages(kernel, &simulated).map_err(|e| binding_error(e.to_string()))?;
+    if messages != cpu.messages {
+        // Device threads can reserve printf slots in a different order.
+        messages.sort();
+        let mut reference = cpu.messages.clone();
+        reference.sort();
+        if messages != reference {
+            return Err(binding_error("device printf messages differ".into()));
+        }
+    }
+    if let Some(arena) = &mut uniforms.2 {
+        arena.record_simulation(&simulated).map_err(binding_error)?;
+    }
+    let simulated = &simulated[dynamic..dynamic + case.initial_memory().len()];
     let simulation = if case.check().is_some() {
-        verify_output_against_case(case, &simulated, Some(&cpu.output))
+        verify_output_against_case(case, simulated, Some(&cpu.output))
     } else {
         compare_all_buffers(
             case,
             Some(&cpu.output),
-            &simulated,
+            simulated,
             u32::from(metrics.fma_fused > 0),
         )
     }

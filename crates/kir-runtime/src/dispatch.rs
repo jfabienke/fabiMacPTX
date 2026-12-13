@@ -182,11 +182,11 @@ impl Executable {
         };
         if let (Some(bundle), Some(initial)) = (self.binary(), original) {
             let tier = &bundle.tier1;
-            let template = g13::uniforms(
+            let template = g13::uniforms_for_launch(
                 &params,
                 tier.uniform_regs,
                 tier.ntid_uniform_base,
-                launch.block,
+                launch,
             )
             .map_err(InvalidBinding)?;
             #[cfg(feature = "live-iogpu")]
@@ -194,7 +194,10 @@ impl Executable {
             let sim = g13::simulate(
                 &tier.binary,
                 launch,
-                kernel.kernel().layout.shared,
+                kernel
+                    .kernel()
+                    .shared_allocation(launch.dynamic_shared)
+                    .ok_or_else(|| InvalidBinding("shared allocation overflow".into()))?,
                 &template,
                 &relocs,
                 initial,
@@ -210,6 +213,7 @@ impl Executable {
                     binary: bundle.silicon.clone(),
                     grid: launch.grid,
                     block: launch.block,
+                    module_arena: None,
                     uniform_template: template,
                     rebase_offsets: relocs,
                 };

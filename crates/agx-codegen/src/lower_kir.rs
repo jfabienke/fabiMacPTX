@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Clean-room `KIR -> VProgram -> G13 AgxBinary` lowering.
-//!
-//! Translates verified [`kir::ir::Kernel`] SSA IR into virtual-register [`VProgram`] MIR and
-//! runs the full [`crate::opt`] pipeline (loop unrolling, peephole/FMA-fusion/DCE, latency-aware
-//! list scheduling, Chaitin-Briggs graph-coloring register allocation, static hazard verification,
-//! and 23-byte USC descriptor packing).
+//! G13 lowering for verified KIR. Straight-line kernels use virtual-register
+//! MIR and the optimization pipeline. Complex kernels use masked regions
+//! with explicit SSA edge copies. Both paths verify Tier-1 code before
+//! silicon encoding.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,8 +14,8 @@ use kir::ir::{
 
 use crate::isa::{MemFormat, SysReg, UniformReg};
 use crate::mir::{VBase, VBlock, VInst, VProgram, VReg, VSrc, VTerm};
-use crate::opt::{OptLevel, OptReport, compile_vprogram};
-use crate::{AgxBinary, CodegenError};
+use crate::opt::{OptLevel, OptReport, compile_candidates};
+use crate::{AgxBinary, CodegenError, WordOp};
 
 /// Options for lowering a [`kir::ir::Kernel`] into a verified [`AgxBinary`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,6 +54,8 @@ pub struct LoweredKernel {
 /// Errors returned when a KIR kernel uses constructs outside the Tier-1 G13 lowerer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LowerError {
+    RequiresAddressPair,
+    RegisterPressure(&'static str),
     InvalidKir(kir::Error),
     UnsupportedOp(String),
     Codegen(CodegenError),
@@ -64,6 +64,8 @@ pub enum LowerError {
 impl fmt::Display for LowerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::RegisterPressure(msg) => write!(f, "G13 register pressure: {msg}"),
+            Self::RequiresAddressPair => write!(f, "indexed address requires a register pair"),
             Self::InvalidKir(e) => write!(f, "invalid KIR: {e}"),
             Self::UnsupportedOp(msg) => write!(f, "unsupported KIR op for G13 lowerer: {msg}"),
             Self::Codegen(e) => write!(f, "{e}"),
@@ -79,7 +81,7 @@ impl From<CodegenError> for LowerError {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TrackedVal {
     Reg(VReg),
     Const(u64),
@@ -103,18 +105,17 @@ enum TrackedVal {
     },
 }
 
-/// Explicit G13 Tier-1 capability and CFG-shape validator run before MIR construction.
-///
-/// Rejects every unsupported operation, type width, floating-point attribute (`sat`, `ftz`,
-/// non-`rne` rounding), comparison signedness/kind, SSA block argument join, or non-early-exit
-/// branch shape instead of silently discarding semantics.
+/// Validate KIR and check support in the selected G13 lowering path.
+/// Region lowering also checks register demand and control-flow structure.
 ///
 /// # Errors
-/// Returns [`LowerError::InvalidKir`] on malformed IR or [`LowerError::UnsupportedOp`]
-/// if any instruction or control-flow edge falls outside
-/// the exact semantics preserved by the Apple G13 lowerer and silicon encoder.
+/// Returns a lowering error for malformed IR, unsupported instructions
+/// or resource limits. Silicon encoding is a separate check.
 pub fn validate_g13_capabilities(kernel: &Kernel) -> Result<(), LowerError> {
     kernel.verify().map_err(LowerError::InvalidKir)?;
+    if crate::regions::needs_regions(kernel) {
+        return crate::regions::compile(kernel, LowerConfig::default()).map(|_| ());
+    }
     check_target_support(kernel)
 }
 
@@ -323,7 +324,7 @@ fn check_target_support(kernel: &Kernel) -> Result<(), LowerError> {
                 }
                 Op::Alu { kind, float, .. } => match res_ty {
                     Some(KirType::Scalar(Scalar::F32)) => {
-                        if !matches!(kind, Alu::Add | Alu::Mul | Alu::Fma) {
+                        if !matches!(kind, Alu::Add | Alu::Mul | Alu::Fma | Alu::Neg) {
                             return Err(LowerError::UnsupportedOp(format!(
                                 "unsupported f32 alu {kind:?}"
                             )));
@@ -335,11 +336,37 @@ fn check_target_support(kernel: &Kernel) -> Result<(), LowerError> {
                             )));
                         }
                     }
+                    Some(KirType::PRED)
+                        if matches!(kind, Alu::Not | Alu::And | Alu::Or | Alu::Xor) => {}
                     Some(KirType::Scalar(Scalar::I32)) => {
-                        if !matches!(kind, Alu::Add | Alu::Mul | Alu::Mad | Alu::Shl) {
+                        if !matches!(
+                            kind,
+                            Alu::Add
+                                | Alu::Sub
+                                | Alu::Neg
+                                | Alu::Mul
+                                | Alu::Mad
+                                | Alu::Shl
+                                | Alu::Shr
+                                | Alu::And
+                                | Alu::Or
+                                | Alu::Xor
+                                | Alu::Not
+                                | Alu::Min
+                                | Alu::Max
+                                | Alu::Popc
+                                | Alu::Brev
+                        ) {
                             return Err(LowerError::UnsupportedOp(format!(
                                 "unsupported i32 alu {kind:?}"
                             )));
+                        }
+                        if matches!(kind, Alu::Popc | Alu::Brev)
+                            && val_types.get(&inst.args[0]) != Some(&KirType::I32)
+                        {
+                            return Err(LowerError::UnsupportedOp(
+                                "bit operations require i32 input".into(),
+                            ));
                         }
                         if float.sat {
                             return Err(LowerError::UnsupportedOp(
@@ -360,17 +387,20 @@ fn check_target_support(kernel: &Kernel) -> Result<(), LowerError> {
                         )));
                     }
                 },
+                Op::Select
+                    if matches!(
+                        res_ty,
+                        Some(KirType::Scalar(Scalar::I32 | Scalar::F32 | Scalar::Pred))
+                    ) => {}
                 Op::Cmp { kind, signed, ftz } => {
                     let a_ty = inst.args.first().and_then(|id| val_types.get(id).copied());
                     let b_ty = inst.args.get(1).and_then(|id| val_types.get(id).copied());
-                    if *kind != Cmp::Ge
-                        || !*signed
-                        || *ftz
+                    if *ftz
                         || a_ty != Some(KirType::Scalar(Scalar::I32))
                         || b_ty != Some(KirType::Scalar(Scalar::I32))
                     {
                         return Err(LowerError::UnsupportedOp(format!(
-                            "cmp only supports signed i32 `ge` without ftz (got kind={kind:?}, signed={signed}, ftz={ftz}, types={a_ty:?}/{b_ty:?})"
+                            "cmp only supports i32 without ftz (got kind={kind:?}, signed={signed}, ftz={ftz}, types={a_ty:?}/{b_ty:?})"
                         )));
                     }
                 }
@@ -394,12 +424,86 @@ fn check_target_support(kernel: &Kernel) -> Result<(), LowerError> {
     Ok(())
 }
 
+/// Block-local value numbering for the checked, relaxed G13 word accesses.
+/// Use exact SSA indices. No algebraic assumptions about overflow or alignment.
+#[derive(Clone, Copy)]
+struct Word {
+    ptr: TrackedVal,
+    memory: kir::ir::Memory,
+    reg: VReg,
+    store_at: Option<usize>,
+}
+
+#[derive(Default)]
+struct MemoryFacts {
+    words: Vec<Word>,
+    disjoint_bindings: bool,
+    reused: usize,
+    forwarded: usize,
+    removed: usize,
+}
+
+impl MemoryFacts {
+    fn lookup(&mut self, ptr: TrackedVal, memory: kir::ir::Memory) -> Option<VReg> {
+        let word = self
+            .words
+            .iter()
+            .rev()
+            .find(|w| w.ptr == ptr && w.memory == memory)?;
+        if word.store_at.is_some() {
+            self.forwarded += 1;
+        } else {
+            self.reused += 1;
+        }
+        Some(word.reg)
+    }
+
+    fn record(&mut self, word: Word, insts: &mut [VInst]) {
+        let different_plane = |prior: &Word| {
+            matches!(
+                (prior.ptr, word.ptr),
+                (TrackedVal::IndexedPtr {base:a,..}, TrackedVal::IndexedPtr {base:b,..}) if a != b
+            )
+        };
+        if word.store_at.is_some() {
+            if !self.disjoint_bindings {
+                // Raw arguments can overlap even when their uniform slots differ.
+                self.words.clear();
+            } else {
+                if let Some(at) = self
+                    .words
+                    .iter()
+                    .find(|w| w.ptr == word.ptr && w.memory == word.memory)
+                    .and_then(|w| w.store_at)
+                {
+                    // In a pointwise program, every intervening read of this word
+                    // was forwarded. Other lanes cannot observe this write.
+                    insts[at] = VInst::Nop;
+                    self.removed += 1;
+                }
+                self.words.retain(different_plane);
+            }
+        } else if self.disjoint_bindings {
+            // A load miss may use a different SSA index for the same binding.
+            // Retire that binding's store before recording an actual read.
+            self.words
+                .retain(|prior| prior.store_at.is_none() || different_plane(prior));
+        }
+        // Bound both lookup work and storage even for large unrolled blocks.
+        if self.words.len() == 16 {
+            self.words.remove(0);
+        }
+        self.words.push(word);
+    }
+}
+
 struct KirToMir<'a> {
     kernel: &'a Kernel,
     prog: VProgram,
     vals: BTreeMap<ValueId, TrackedVal>,
     ntid_uniform_base: u8,
     cur_insts: Vec<VInst>,
+    memory: Option<MemoryFacts>,
 }
 
 impl<'a> KirToMir<'a> {
@@ -410,6 +514,7 @@ impl<'a> KirToMir<'a> {
             vals: BTreeMap::new(),
             ntid_uniform_base: ntid_base,
             cur_insts: Vec::new(),
+            memory: None,
         }
     }
 
@@ -421,15 +526,49 @@ impl<'a> KirToMir<'a> {
         self.cur_insts.push(inst);
     }
 
+    fn immediate(&mut self, imm: u32) -> VReg {
+        let dst = self.fresh();
+        self.emit(VInst::MovImm32 { dst, imm });
+        dst
+    }
+
+    // Wrapping addition of 2^31 toggles exactly the high bit.
+    fn flip_sign_bit(&mut self, src: VReg, mask: VReg) -> VReg {
+        let dst = self.fresh();
+        self.emit(VInst::IAdd {
+            dst,
+            a: VSrc::Reg(src),
+            b: VSrc::Reg(mask),
+        });
+        dst
+    }
+
+    fn word(&mut self, op: WordOp, a: VReg, b: VReg) -> VReg {
+        let dst = self.fresh();
+        self.emit(VInst::Word {
+            op,
+            dst,
+            a,
+            b,
+            c: a,
+        });
+        dst
+    }
+
     fn materialize_vreg(&mut self, id: ValueId) -> Result<VReg, LowerError> {
         match self.vals.get(&id).copied() {
             Some(TrackedVal::Reg(r)) | Some(TrackedVal::ScaledIndex { reg: r, .. }) => Ok(r),
-            Some(TrackedVal::Const(v)) => {
-                let dst = self.fresh();
-                self.emit(VInst::MovImm32 { dst, imm: v as u32 });
+            Some(TrackedVal::CmpGe { a, b }) => {
+                let dst = self.word(WordOp::Sge, a, b);
                 self.vals.insert(id, TrackedVal::Reg(dst));
                 Ok(dst)
             }
+            Some(TrackedVal::Const(v)) => {
+                let dst = self.immediate(v as u32);
+                self.vals.insert(id, TrackedVal::Reg(dst));
+                Ok(dst)
+            }
+            Some(TrackedVal::IndexedPtr { .. }) => Err(LowerError::RequiresAddressPair),
             other => Err(LowerError::UnsupportedOp(format!(
                 "cannot materialize value {id:?} ({other:?}) as vreg"
             ))),
@@ -468,9 +607,12 @@ impl<'a> KirToMir<'a> {
         }
     }
 
-    fn lower(mut self) -> Result<VProgram, LowerError> {
+    fn lower(mut self) -> Result<(VProgram, Option<MemoryFacts>), LowerError> {
         for block in &self.kernel.blocks {
             self.cur_insts.clear();
+            if let Some(facts) = &mut self.memory {
+                facts.words.clear();
+            }
             for inst in &block.insts {
                 self.lower_inst(inst)?;
             }
@@ -483,18 +625,15 @@ impl<'a> KirToMir<'a> {
                 kir::ir::Terminator::Cond { pred, yes, no } => {
                     self.bind_edge_args(yes);
                     self.bind_edge_args(no);
-                    match self.vals.get(pred).copied() {
-                        Some(TrackedVal::CmpGe { a, b }) => VTerm::BranchGe {
-                            a,
-                            b,
-                            yes: yes.target.0,
-                            no: no.target.0,
-                        },
-                        other => {
-                            return Err(LowerError::UnsupportedOp(format!(
-                                "conditional branch predicate {pred:?} ({other:?})"
-                            )));
-                        }
+                    let (a, b) = match self.vals.get(pred).copied() {
+                        Some(TrackedVal::CmpGe { a, b }) => (a, b),
+                        _ => (self.materialize_vreg(*pred)?, self.immediate(1)),
+                    };
+                    VTerm::BranchGe {
+                        a,
+                        b,
+                        yes: yes.target.0,
+                        no: no.target.0,
                     }
                 }
                 other => {
@@ -504,7 +643,7 @@ impl<'a> KirToMir<'a> {
             let insts = std::mem::take(&mut self.cur_insts);
             self.prog.blocks.push(VBlock { insts, term });
         }
-        Ok(self.prog)
+        Ok((self.prog, self.memory))
     }
 
     fn lower_inst(&mut self, inst: &kir::ir::Inst) -> Result<(), LowerError> {
@@ -620,7 +759,7 @@ impl<'a> KirToMir<'a> {
                     )));
                 }
             }
-            Op::Load(_) => {
+            Op::Load(memory) => {
                 let id = res_id
                     .ok_or_else(|| LowerError::UnsupportedOp("load without result".into()))?;
                 let ty = res_ty.ok_or_else(|| LowerError::UnsupportedOp("load type".into()))?;
@@ -646,8 +785,26 @@ impl<'a> KirToMir<'a> {
                         }
                     }
                 } else {
+                    if let Some(facts) = &mut self.memory
+                        && let Some(&ptr) = self.vals.get(&ptr_id)
+                        && let Some(reg) = facts.lookup(ptr, *memory)
+                    {
+                        self.vals.insert(id, TrackedVal::Reg(reg));
+                        return Ok(());
+                    }
                     let (base, index, shift) = self.resolve_ptr(ptr_id)?;
                     let dst = self.fresh();
+                    if let Some(facts) = &mut self.memory {
+                        facts.record(
+                            Word {
+                                ptr: self.vals[&ptr_id],
+                                memory: *memory,
+                                reg: dst,
+                                store_at: None,
+                            },
+                            &mut self.cur_insts,
+                        );
+                    }
                     self.emit(VInst::DeviceLoad {
                         dst,
                         base,
@@ -658,9 +815,20 @@ impl<'a> KirToMir<'a> {
                     self.vals.insert(id, TrackedVal::Reg(dst));
                 }
             }
-            Op::Store(_) => {
+            Op::Store(memory) => {
                 let (base, index, shift) = self.resolve_ptr(inst.args[0])?;
                 let src = self.materialize_vreg(inst.args[1])?;
+                if let Some(facts) = &mut self.memory {
+                    facts.record(
+                        Word {
+                            ptr: self.vals[&inst.args[0]],
+                            memory: *memory,
+                            reg: src,
+                            store_at: Some(self.cur_insts.len()),
+                        },
+                        &mut self.cur_insts,
+                    );
+                }
                 self.emit(VInst::DeviceStore {
                     src,
                     base,
@@ -669,25 +837,63 @@ impl<'a> KirToMir<'a> {
                     format: MemFormat::U32,
                 });
             }
-            Op::Alu { kind, .. } => {
+            Op::Alu { kind, signed, .. } => {
                 let id =
                     res_id.ok_or_else(|| LowerError::UnsupportedOp("alu without result".into()))?;
                 let ty = res_ty.ok_or_else(|| LowerError::UnsupportedOp("alu type".into()))?;
-                self.lower_alu(id, ty, *kind, &inst.args)?;
+                self.lower_alu(id, ty, *kind, *signed, &inst.args)?;
             }
-            Op::Cmp { kind, signed, ftz } => {
-                if *kind != Cmp::Ge || !*signed || *ftz {
-                    return Err(LowerError::UnsupportedOp(format!(
-                        "cmp only supports signed i32 ge without ftz (got {kind:?}, signed={signed}, ftz={ftz})"
-                    )));
-                }
+            Op::Select => {
+                let id = res_id
+                    .ok_or_else(|| LowerError::UnsupportedOp("select without result".into()))?;
+                let a = self.materialize_vreg(inst.args[0])?;
+                let b = self.materialize_vreg(inst.args[1])?;
+                let c = self.materialize_vreg(inst.args[2])?;
+                let dst = self.fresh();
+                self.emit(VInst::Word {
+                    op: WordOp::Select,
+                    dst,
+                    a,
+                    b,
+                    c,
+                });
+                self.vals.insert(id, TrackedVal::Reg(dst));
+            }
+            Op::Cmp { kind, signed, .. } => {
                 let id =
                     res_id.ok_or_else(|| LowerError::UnsupportedOp("cmp without result".into()))?;
                 let a = self.materialize_vreg(inst.args[0])?;
                 let b = self.materialize_vreg(inst.args[1])?;
+                if *kind != Cmp::Ge {
+                    let (op, a, b) = match kind {
+                        Cmp::Eq => (WordOp::Eq, a, b),
+                        Cmp::Ne => (WordOp::Ne, a, b),
+                        Cmp::Lt => (if *signed { WordOp::Slt } else { WordOp::Ult }, a, b),
+                        Cmp::Gt => (if *signed { WordOp::Slt } else { WordOp::Ult }, b, a),
+                        Cmp::Le => (if *signed { WordOp::Sge } else { WordOp::Uge }, b, a),
+                        _ => {
+                            return Err(LowerError::UnsupportedOp(format!(
+                                "unsupported integer comparison {kind:?}"
+                            )));
+                        }
+                    };
+                    let dst = self.word(op, a, b);
+                    self.vals.insert(id, TrackedVal::Reg(dst));
+                    return Ok(());
+                }
+                // Map unsigned order to signed order for the existing signed branch.
+                let (a, b) = if *signed {
+                    (a, b)
+                } else {
+                    let mask = self.immediate(1 << 31);
+                    (self.flip_sign_bit(a, mask), self.flip_sign_bit(b, mask))
+                };
                 self.vals.insert(id, TrackedVal::CmpGe { a, b });
             }
             Op::Barrier { .. } => {
+                if let Some(facts) = &mut self.memory {
+                    facts.words.clear();
+                }
                 self.emit(VInst::ThreadgroupBarrier);
             }
             other => {
@@ -697,15 +903,67 @@ impl<'a> KirToMir<'a> {
         Ok(())
     }
 
+    fn shift_count(&mut self, id: ValueId) -> Result<VReg, LowerError> {
+        // KIR saturates oversized counts. G13 only reads seven bits.
+        if let Some(TrackedVal::Const(count)) = self.vals.get(&id) {
+            return Ok(self.immediate((*count).min(32) as u32));
+        }
+        let count = self.materialize_vreg(id)?;
+        let limit = self.immediate(32);
+        Ok(self.word(WordOp::MinU, count, limit))
+    }
+
     fn lower_alu(
         &mut self,
         id: ValueId,
         ty: KirType,
         kind: Alu,
+        signed: bool,
         args: &[ValueId],
     ) -> Result<(), LowerError> {
         let is_float = matches!(ty, KirType::Scalar(Scalar::F32));
         match kind {
+            Alu::Not if ty == KirType::PRED => {
+                let a = self.materialize_vreg(args[0])?;
+                let one = self.immediate(1);
+                let dst = self.word(WordOp::Xor, a, one);
+                self.vals.insert(id, TrackedVal::Reg(dst));
+            }
+            Alu::And
+            | Alu::Or
+            | Alu::Xor
+            | Alu::Not
+            | Alu::Min
+            | Alu::Max
+            | Alu::Shr
+            | Alu::Popc
+            | Alu::Brev => {
+                let op = match kind {
+                    Alu::And => WordOp::And,
+                    Alu::Or => WordOp::Or,
+                    Alu::Xor => WordOp::Xor,
+                    Alu::Not => WordOp::Not,
+                    Alu::Brev => WordOp::Reverse,
+                    Alu::Popc => WordOp::Popcount,
+                    Alu::Min if signed => WordOp::MinS,
+                    Alu::Min => WordOp::MinU,
+                    Alu::Max if signed => WordOp::MaxS,
+                    Alu::Max => WordOp::MaxU,
+                    Alu::Shr if signed => WordOp::Asr,
+                    Alu::Shr => WordOp::Shr,
+                    _ => unreachable!(),
+                };
+                let a = self.materialize_vreg(args[0])?;
+                let b = if kind == Alu::Shr {
+                    self.shift_count(args[1])?
+                } else if let Some(&v) = args.get(1) {
+                    self.materialize_vreg(v)?
+                } else {
+                    a
+                };
+                let dst = self.word(op, a, b);
+                self.vals.insert(id, TrackedVal::Reg(dst));
+            }
             Alu::Add if is_float => {
                 let a = self.materialize_vreg(args[0])?;
                 let b = self.materialize_vreg(args[1])?;
@@ -726,6 +984,26 @@ impl<'a> KirToMir<'a> {
                 let c = self.materialize_vreg(args[2])?;
                 let dst = self.fresh();
                 self.emit(VInst::FFma { dst, a, b, c });
+                self.vals.insert(id, TrackedVal::Reg(dst));
+            }
+            Alu::Neg if is_float => {
+                // KIR negation preserves NaN payloads, signed zero and subnormals.
+                let src = self.materialize_vreg(args[0])?;
+                let mask = self.immediate(1 << 31);
+                let dst = self.flip_sign_bit(src, mask);
+                self.vals.insert(id, TrackedVal::Reg(dst));
+            }
+            Alu::Sub | Alu::Neg => {
+                // Low 32 bits of (-1 * b + a) implement wrapping subtraction.
+                let c = if kind == Alu::Neg {
+                    self.immediate(0)
+                } else {
+                    self.materialize_vreg(args[0])?
+                };
+                let a = self.materialize_vreg(args[args.len() - 1])?;
+                let b = self.immediate(u32::MAX);
+                let dst = self.fresh();
+                self.emit(VInst::IMad { dst, a, b, c });
                 self.vals.insert(id, TrackedVal::Reg(dst));
             }
             Alu::Add => {
@@ -817,7 +1095,13 @@ impl<'a> KirToMir<'a> {
                     );
                     return Ok(());
                 }
-                return Err(LowerError::UnsupportedOp("non-const shift".into()));
+                if ty != KirType::I32 {
+                    return Err(LowerError::UnsupportedOp("unsupported wide shift".into()));
+                }
+                let a = self.materialize_vreg(args[0])?;
+                let b = self.shift_count(args[1])?;
+                let dst = self.word(WordOp::Shl, a, b);
+                self.vals.insert(id, TrackedVal::Reg(dst));
             }
             Alu::Mad => {
                 let a = self.materialize_vreg(args[0])?;
@@ -844,13 +1128,17 @@ impl<'a> KirToMir<'a> {
 /// Returns [`LowerError`] if the kernel contains unsupported ops or fails verification.
 pub fn lower_kir_kernel(kernel: &Kernel, config: LowerConfig) -> Result<LoweredKernel, LowerError> {
     kernel.verify().map_err(LowerError::InvalidKir)?;
-    lower_verified_kernel(kernel, config)
+    Ok(lower_verified_kernel(kernel, config, false)?.0)
 }
 
 fn lower_verified_kernel(
     kernel: &Kernel,
     config: LowerConfig,
-) -> Result<LoweredKernel, LowerError> {
+    disjoint_bindings: bool,
+) -> Result<(LoweredKernel, Option<crate::SiliconBinary>), LowerError> {
+    if crate::regions::needs_regions(kernel) {
+        return Ok((crate::regions::compile(kernel, config)?, None));
+    }
     check_target_support(kernel)?;
     let param_u32s = kernel.layout.param.div_ceil(4);
     let total_uniforms_usize = param_u32s.saturating_add(3);
@@ -866,21 +1154,41 @@ fn lower_verified_kernel(
     let shared_bytes = u32::try_from(kernel.layout.shared)
         .map_err(|_| LowerError::UnsupportedOp("shared layout > u32".into()))?;
 
-    let vprog = KirToMir::new(kernel, total_uniforms, shared_bytes, ntid_uniform_base).lower()?;
-    let (binary, opt_report) = compile_vprogram(
+    let mut lowerer = KirToMir::new(kernel, total_uniforms, shared_bytes, ntid_uniform_base);
+    if matches!(config.opt_level, OptLevel::O3 { .. }) {
+        lowerer.memory = Some(MemoryFacts {
+            disjoint_bindings,
+            ..Default::default()
+        });
+    }
+    let (vprog, memory) = match lowerer.lower() {
+        Err(LowerError::RequiresAddressPair) => {
+            return Ok((crate::regions::compile(kernel, config)?, None));
+        }
+        result => result?,
+    };
+    let mut compiled = compile_candidates(
         &vprog,
         config.opt_level,
         config.uniform_gpu_va,
         config.shader_pc_offset,
     )?;
 
-    Ok(LoweredKernel {
-        binary,
-        opt_report,
-        param_offsets: kernel.params.iter().map(|p| p.offset).collect(),
-        uniform_regs: total_uniforms,
-        ntid_uniform_base,
-    })
+    if let Some(facts) = memory {
+        compiled.report.loads_reused = facts.reused;
+        compiled.report.stores_forwarded = facts.forwarded;
+        compiled.report.stores_removed = facts.removed;
+    }
+    Ok((
+        LoweredKernel {
+            binary: compiled.binary,
+            opt_report: compiled.report,
+            param_offsets: kernel.params.iter().map(|p| p.offset).collect(),
+            uniform_regs: total_uniforms,
+            ntid_uniform_base,
+        },
+        compiled.silicon,
+    ))
 }
 
 /// Single-pass compilation output retaining BOTH the verified Tier-1 intermediate [`LoweredKernel`]
@@ -916,11 +1224,51 @@ pub fn lower_kir_to_silicon_bundle(
     kernel: &Kernel,
     config: LowerConfig,
 ) -> Result<LoweredSiliconKernel, LowerError> {
-    encode_bundle(lower_kir_kernel(kernel, config)?)
+    kernel.verify().map_err(LowerError::InvalidKir)?;
+    encode_bundle(lower_verified_kernel(kernel, config, false)?, kernel)
+}
+
+/// Compile for a private, host-checked dispatch. A fault retires the lane
+/// and poisons the module status word. The caller must validate the entire
+/// arena before exposing any output or recording timing samples. All
+/// storage must be private to this dispatch, with no concurrent CPU or
+/// peer-device access. System scope relies on that guarantee.
+pub fn lower_isolated_to_silicon_bundle(
+    kernel: &Kernel,
+    config: LowerConfig,
+) -> Result<LoweredSiliconKernel, LowerError> {
+    let spill = |kernel: &Kernel| {
+        let (lowered, stride) = crate::regions::compile_frame(kernel, config, true, true)?;
+        let mut bundle = encode_bundle((lowered, None), kernel)?;
+        bundle.silicon.requires_module_arena = true;
+        bundle.silicon.scratch_stride = stride;
+        bundle.silicon.cta_stride = crate::regions::cta_stride(kernel)?;
+        Ok(bundle)
+    };
+    if crate::regions::cta_stride(kernel)? != 0 {
+        kernel.verify().map_err(LowerError::InvalidKir)?;
+        return spill(kernel);
+    }
+    let attempt = if crate::regions::needs_isolation(kernel) {
+        kernel.verify().map_err(LowerError::InvalidKir)?;
+        crate::regions::compile_with_abi(kernel, config, true).and_then(|lowered| {
+            let mut bundle = encode_bundle((lowered, None), kernel)?;
+            bundle.silicon.requires_module_arena = true;
+            Ok(bundle)
+        })
+    } else {
+        lower_kir_to_silicon_bundle(kernel, config)
+    };
+    match attempt {
+        Err(LowerError::RegisterPressure(_)) => spill(kernel),
+        other => other,
+    }
 }
 
 /// Compile immutable KIR without repeating structural verification. Target
-/// capability checks and both encoding passes still apply.
+/// capability checks and both encoding passes still apply. Pointwise builder
+/// programs require non-overlapping writable bindings, as provided by the
+/// native runtime. Use the raw kernel entry point for arbitrary aliasing.
 ///
 /// # Errors
 /// Returns [`LowerError`] for unsupported operations or compilation failures.
@@ -928,27 +1276,51 @@ pub fn lower_verified_to_silicon_bundle(
     program: &kir::builder::VerifiedKernel,
     config: LowerConfig,
 ) -> Result<LoweredSiliconKernel, LowerError> {
-    encode_bundle(lower_verified_kernel(program.kernel(), config)?)
+    encode_bundle(
+        lower_verified_kernel(program.kernel(), config, program.is_pointwise())?,
+        program.kernel(),
+    )
 }
 
-fn encode_bundle(tier1: LoweredKernel) -> Result<LoweredSiliconKernel, LowerError> {
-    let insts = crate::decode::decode_program(&tier1.binary.code).map_err(CodegenError::Codec)?;
-    let (silicon_code, reg_groups) =
-        crate::hw_g13::encode_silicon_g13(&insts).map_err(CodegenError::Codec)?;
+fn encode_bundle(
+    (tier1, encoded): (LoweredKernel, Option<crate::SiliconBinary>),
+    kernel: &Kernel,
+) -> Result<LoweredSiliconKernel, LowerError> {
+    let mut silicon = match encoded {
+        Some(winner) => winner,
+        None => encode_silicon(
+            &tier1.binary,
+            &crate::decode::decode_program(&tier1.binary.code).map_err(CodegenError::Codec)?,
+        )?,
+    };
+    silicon.requires_module_arena = crate::requires_arena(kernel);
+    Ok(LoweredSiliconKernel { tier1, silicon })
+}
 
-    let mut usc = crate::usc::UscDescriptor::decode(&tier1.binary.usc_descriptor)
-        .map_err(CodegenError::Usc)?;
+pub(crate) fn encode_silicon(
+    binary: &AgxBinary,
+    insts: &[crate::AgxInst],
+) -> Result<crate::SiliconBinary, CodegenError> {
+    let (silicon_code, reg_groups) =
+        crate::hw_g13::encode_silicon_g13(insts).map_err(CodegenError::Codec)?;
+
+    let mut usc =
+        crate::usc::UscDescriptor::decode(&binary.usc_descriptor).map_err(CodegenError::Usc)?;
     usc.register_count = reg_groups;
     let usc_descriptor = usc.encode().map_err(CodegenError::Usc)?;
 
     let silicon = crate::SiliconBinary {
-        name: tier1.binary.name.clone(),
+        requires_module_arena: false,
+        scratch_stride: 0,
+        cta_stride: 0,
+        contains_trap: insts.contains(&crate::AgxInst::Trap),
+        name: binary.name.clone(),
         code: silicon_code,
         usc_descriptor,
         reg_groups,
-        gpr_count: tier1.binary.report.gpr_count,
+        gpr_count: binary.report.gpr_count,
     };
-    Ok(LoweredSiliconKernel { tier1, silicon })
+    Ok(silicon)
 }
 
 /// Lowers a verified [`kir::ir::Kernel`] through the optimizer pipeline AND encodes the resulting

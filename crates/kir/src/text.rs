@@ -130,6 +130,8 @@ impl fmt::Display for Op {
             Self::EnvReg(index) => write!(out, "envreg {index}"),
             Self::Trap => write!(out, "trap"),
             Self::NanoSleep => write!(out, "nanosleep"),
+            Self::SurfaceAddress(n) => write!(out, "surface_address {n}"),
+            Self::Sample(kind) => write!(out, "sample {kind}"),
             Self::OpaqueTexture(opcode) => write!(out, "texture {opcode}"),
             Self::Alu {
                 kind,
@@ -180,6 +182,7 @@ impl fmt::Display for Op {
             } => {
                 write!(out, "barrier {kind} {counted} {aligned}")
             }
+            Self::Matrix(op, m) => write!(out, "matrix {op} {m}"),
             Self::MovMatrix => write!(out, "movmatrix"),
             Self::WarpBarrier => out.write_str("warpbarrier"),
             Self::Shuffle(mode) => write!(out, "shuffle {mode}"),
@@ -481,6 +484,8 @@ fn parse_inst(defs: &str, body: &str) -> Result<Inst, Error> {
         "envreg" => Op::EnvReg(tokens.get()?),
         "trap" => Op::Trap,
         "nanosleep" => Op::NanoSleep,
+        "surface_address" => Op::SurfaceAddress(tokens.get()?),
+        "sample" => Op::Sample(tokens.get()?),
         "texture" => Op::OpaqueTexture(tokens.get()?),
         "alu" => Op::Alu {
             kind: tokens.get()?,
@@ -533,6 +538,7 @@ fn parse_inst(defs: &str, body: &str) -> Result<Inst, Error> {
             aligned: tokens.get()?,
         },
         "warpbarrier" => Op::WarpBarrier,
+        "matrix" => Op::Matrix(tokens.get()?, tokens.get()?),
         "movmatrix" => Op::MovMatrix,
         "shuffle" => Op::Shuffle(tokens.get()?),
         "vote" => Op::Vote(tokens.get()?),

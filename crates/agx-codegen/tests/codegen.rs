@@ -435,27 +435,29 @@ EXIT:
 }
 
 #[test]
-fn serial_simulation_rejects_barriers_before_any_thread_writes() {
-    use agx_codegen::{SimError, SimMemory, simulate_binary};
+fn simulator_rejoins_cta_and_orders_device_writes() {
+    use agx_codegen::{SimMemory, simulate_binary};
     let mut binary = build_write_magic(42, 0x15_0000_0000, 0).expect("assemble");
     let mut insts = decode_program(&binary.code).expect("decode");
     let pos = insts.len() - 1;
     insts.insert(pos, AgxInst::ThreadgroupBarrier);
-    for barrier in [
-        AgxInst::ThreadgroupBarrier,
-        AgxInst::MemoryBarrier {
-            scope: BarrierScope::Device,
-        },
-    ] {
-        insts[pos] = barrier;
-        binary.code = encode_program(&insts).expect("encode");
-        let mut mem = SimMemory::new(0, 4, vec![0, 0], 0);
-        assert_eq!(
-            simulate_binary(&binary, [1; 3], [64, 1, 1], &mut mem, 100),
-            Err(SimError::UnsupportedSynchronization)
-        );
-        assert_eq!(mem.read_u32(0), Some(0));
-    }
+    binary.code = encode_program(&insts).expect("barrier");
+    let mut mem = SimMemory::new(0, 4, vec![0, 0], 0);
+    simulate_binary(&binary, [1; 3], [64, 1, 1], &mut mem, 100).expect("two warps rejoin");
+    assert_eq!(mem.read_u32(0), Some(42));
+    insts[pos] = AgxInst::MemoryBarrier {
+        scope: BarrierScope::Device,
+    };
+    binary.code = encode_program(&insts).expect("device fence");
+    let mut mem = SimMemory::new(0, 4, vec![0, 0], 0);
+    simulate_binary(&binary, [2, 1, 1], [64, 1, 1], &mut mem, 100).expect("device visibility");
+    assert_eq!(mem.read_u32(0), Some(42));
+    let (bytes, _) =
+        agx_codegen::hw_g13::encode_silicon_g13(&insts).expect("device scope encoding");
+    assert!(bytes.windows(14).any(|w| w
+        == [
+            0xf5, 0x96, 0xf5, 0x33, 0xf5, 0x9a, 0xf5, 0x9e, 0xf5, 3, 0xf5, 0x99, 0xf5, 0x9d
+        ]));
 }
 
 #[test]
@@ -487,4 +489,74 @@ fn raw_lowering_rejects_malformed_kir_and_full_parameter_overlaps() {
         lower_kir_to_silicon_bundle(&kernel, LowerConfig::default()),
         Err(LowerError::InvalidKir(_))
     ));
+}
+
+#[test]
+fn scoreboard_policies_bound_each_encoded_group_and_drain_at_exit() {
+    use agx_codegen::{
+        ScoreboardPolicy, VBase, VBlock, VInst, VProgram, VTerm,
+        opt::allocate_and_emit_with_options,
+    };
+    let mut p = VProgram::new("stores", 2, 0);
+    let r = p.fresh_vreg();
+    let mut insts = vec![VInst::MovImm32 { dst: r, imm: 0 }];
+    insts.extend(
+        [VInst::DeviceStore {
+            src: r,
+            index: r,
+            base: VBase::UniformPair(UniformReg(0)),
+            shift: 2,
+            format: MemFormat::U32,
+        }; 19],
+    );
+    p.blocks.push(VBlock {
+        insts,
+        term: VTerm::Stop,
+    });
+    for policy in [
+        ScoreboardPolicy::RoundRobin,
+        ScoreboardPolicy::DualSlot,
+        ScoreboardPolicy::BatchSlotZero,
+    ] {
+        let (program, _) = allocate_and_emit_with_options(&p, false, policy).expect("allocation");
+        let mut pending = [0; 2];
+        for inst in program {
+            match inst {
+                AgxInst::DeviceStore { scoreboard, .. } => {
+                    pending[usize::from(scoreboard & 1)] += 1
+                }
+                AgxInst::Wait { slot } => pending[usize::from(slot & 1)] = 0,
+                AgxInst::Stop => assert_eq!(pending, [0, 0]),
+                _ => {}
+            }
+            assert!(pending.iter().all(|&count| count <= 8));
+        }
+    }
+}
+
+#[test]
+fn silicon_epilogue_waits_after_mask_and_does_not_duplicate_wait() {
+    use agx_codegen::hw_g13::encode_silicon_g13;
+    let stop = AgxInst::Stop;
+    assert_eq!(
+        encode_silicon_g13(&[stop]).expect("empty").0,
+        [0x38, 0, 0x88, 0]
+    );
+    assert_eq!(
+        encode_silicon_g13(&[AgxInst::Wait { slot: 7 }, stop])
+            .expect("waited")
+            .0,
+        [0x38, 1, 0x88, 0]
+    );
+    let test = Reg::r32(2);
+    let code = encode_silicon_g13(&[
+        AgxInst::MovImm32 { dst: test, imm: 1 },
+        AgxInst::Mask { test, zero: false },
+        AgxInst::Nop,
+        AgxInst::EndMask,
+        stop,
+    ])
+    .expect("masked")
+    .0;
+    assert!(code.ends_with(&[0x38, 0, 0x88, 0]));
 }

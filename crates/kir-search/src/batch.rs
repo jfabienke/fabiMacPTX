@@ -33,7 +33,7 @@ pub struct EvalSuccess {
     pub int_us: u64,
     pub max_ulp: u32,
     pub metrics: CompileMetrics,
-    pub uniform_template: Option<(Vec<u8>, Vec<usize>)>,
+    pub uniform_template: Option<kir_eval::LaunchBindings>,
     pub cpu_global: Option<Vec<u8>>,
     pub dup_count: usize,
     pub pareto: bool,

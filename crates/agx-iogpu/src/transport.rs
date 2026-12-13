@@ -37,6 +37,7 @@ pub struct HostSnapshot {
 /// Results from an `S1` read-only user-client probe (`sel 0`, `sel 1`, `sel 5`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct S1Report {
+    pub hw_model: String,
     pub config_bytes: [u8; 64],
     pub device_name: String,
     pub device_info_bytes: [u8; 32],
@@ -156,10 +157,185 @@ pub struct D2Report {
 
 /// Maximum distinct compiled silicon kernels evaluated in one live IOGPU session.
 pub const MAX_LIVE_BATCH_KERNELS: usize = 16;
+/// Pool 1 shader PCs are 32-bit byte offsets. Pack a batch on 256-byte
+/// boundaries and allocate whole 16 KiB pages, including the final slot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ShaderHeap {
+    pub offsets: Vec<u32>,
+    pub bytes: u32,
+}
+impl ShaderHeap {
+    pub fn plan(lengths: impl IntoIterator<Item = usize>) -> Result<Self, TransportError> {
+        let invalid = || {
+            TransportError::PreSubmitRejected(
+                "invalid shader count, alignment or heap extent".into(),
+            )
+        };
+        let mut offsets = Vec::new();
+        let mut end = 0u32;
+        for len in lengths {
+            if len == 0 || !len.is_multiple_of(2) || offsets.len() >= MAX_LIVE_BATCH_KERNELS {
+                return Err(invalid());
+            }
+            let start = end.checked_next_multiple_of(256).ok_or_else(invalid)?;
+            offsets.push(start);
+            end = start
+                .checked_add(u32::try_from(len).map_err(|_| invalid())?)
+                .ok_or_else(invalid)?;
+        }
+        if offsets.is_empty() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            offsets,
+            bytes: end.checked_next_multiple_of(0x4000).ok_or_else(invalid)?,
+        })
+    }
+    pub fn check_base(&self, base: u32) -> Result<(), TransportError> {
+        if self.bytes == 0
+            || !base.is_multiple_of(256)
+            || base.checked_add(self.bytes - 1).is_none()
+        {
+            return Err(TransportError::PreSubmitRejected(
+                "invalid Pool 1 code range".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Complete device image for module-backed kernels. Keep the lock and
+/// constants outside the user-visible range, including on timed replays.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ModuleArena {
+    image: Vec<u8>,
+    dynamic: std::ops::Range<usize>,
+    expected_globals: Vec<u8>,
+    protected_end: usize,
+    scratch: Option<([u32; 2], [u32; 3], [u32; 3])>,
+    fault: usize,
+    params: Vec<u8>,
+    offsets: Vec<usize>,
+}
+impl ModuleArena {
+    pub fn pack(
+        mut globals: Vec<u8>,
+        constants: &[u8],
+        data: &[u8],
+        mut params: Vec<u8>,
+        indirect: bool,
+    ) -> Self {
+        let start = globals.len().next_multiple_of(256);
+        globals.resize(start, 0);
+        let expected_globals = globals.clone();
+        let mut image = globals;
+        image.extend_from_slice(data);
+        let dynamic = start..image.len();
+        // SC token, sticky fault word, then the wide-atomic lock.
+        let constant = (image.len() + 12).next_multiple_of(256);
+        image.resize(constant, 0);
+        image.extend_from_slice(constants);
+        image.resize(image.len().max(constant + 4).next_multiple_of(4), 0);
+        let mut offsets = Vec::new();
+        if indirect {
+            let at = image.len().next_multiple_of(256);
+            image.resize(at, 0);
+            image.extend_from_slice(&params);
+            image.resize(image.len().next_multiple_of(4), 0);
+            params = (at as u64).to_le_bytes().to_vec();
+            offsets.push(0);
+        }
+        let base = params.len().next_multiple_of(4);
+        offsets.extend([base, base + 8]);
+        params.resize(base + 8, 0);
+        params.extend_from_slice(&(constant as u64).to_le_bytes());
+        Self {
+            protected_end: image.len(),
+            image,
+            dynamic,
+            expected_globals,
+            scratch: None,
+            fault: constant - 8,
+            params,
+            offsets,
+        }
+    }
+    /// Append private frames after protected module bytes. The allocation
+    /// and the linear thread index must both fit in 32 bits.
+    pub fn with_scratch(
+        mut self,
+        stride: u32,
+        cta_stride: u32,
+        grid: [u32; 3],
+        block: [u32; 3],
+    ) -> Result<Self, String> {
+        if stride == 0 && cta_stride == 0 {
+            return Ok(self);
+        }
+        let size = block
+            .into_iter()
+            .try_fold(stride, u32::checked_mul)
+            .and_then(|n| n.checked_add(cta_stride))
+            .and_then(|n| grid.into_iter().try_fold(n, u32::checked_mul))
+            .ok_or("dispatch scratch overflow")?;
+        if self.scratch.is_some()
+            || self.offsets.len() != 3
+            || stride == 0
+            || grid.contains(&0)
+            || block.contains(&0)
+            || !stride.is_multiple_of(4)
+            || !cta_stride.is_multiple_of(4)
+            || size == 0
+            || size > 256 * 1024 * 1024
+        {
+            return Err("invalid or excessive private frame allocation".into());
+        }
+        let at = self.image.len().next_multiple_of(256);
+        self.image.resize(at + size as usize, 0);
+        self.protected_end = at;
+        self.offsets.push(self.params.len());
+        self.params.extend_from_slice(&(at as u64).to_le_bytes());
+        self.scratch = Some(([stride, cta_stride], grid, block));
+        Ok(self)
+    }
+    pub fn fields(&self) -> (&[u8], &[usize]) {
+        (&self.params, &self.offsets)
+    }
+    pub fn image(&self) -> &[u8] {
+        &self.image
+    }
+    pub fn record_simulation(&mut self, output: &[u8]) -> Result<(), String> {
+        if output.get(self.fault..self.fault + 4) != Some(&[0; 4]) {
+            return Err("isolated dispatch reported a device trap".into());
+        }
+        if output.len() != self.image.len()
+            || output[self.dynamic.end..self.protected_end]
+                != self.image[self.dynamic.end..self.protected_end]
+        {
+            return Err("module lock, constants or parameter storage changed".into());
+        }
+        self.expected_globals
+            .copy_from_slice(&output[..self.dynamic.start]);
+        Ok(())
+    }
+    pub fn output<'a>(&self, bytes: &'a [u8]) -> Result<&'a [u8], TransportError> {
+        if bytes.len() != self.image.len()
+            || bytes[..self.dynamic.start] != self.expected_globals
+            || bytes[self.dynamic.end..self.protected_end]
+                != self.image[self.dynamic.end..self.protected_end]
+        {
+            return Err(TransportError::VerificationFailed(
+                "module globals or protected storage mismatch".into(),
+            ));
+        }
+        Ok(&bytes[self.dynamic.clone()])
+    }
+}
 
 /// One compiled silicon G13 binary plus launch geometry and uniform buffer template.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiveKernelInput {
+    pub module_arena: Option<ModuleArena>,
     pub id: String,
     pub binary: agx_codegen::SiliconBinary,
     /// Workgroup counts (`[gx, gy, gz]`, CUDA-style).
@@ -182,6 +358,7 @@ pub struct LiveKernelMetrics {
     pub gpu_min_ns: u64,
     pub gpu_p50_ns: u64,
     pub gpu_p90_ns: u64,
+    pub gpu_p99_ns: u64,
     pub wall_med_us: u64,
     pub output_global: Vec<u8>,
     pub guards_ok: bool,
@@ -192,6 +369,10 @@ pub struct LiveKernelMetrics {
 /// Results from a multi-kernel live Apple Silicon batch session (`run_live_kir_batch`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiveBatchReport {
+    /// One past the last nonzero byte in the initially cleared preemption area.
+    pub state_nonzero_end: usize,
+    /// Whether the cache line starting at the historical fault offset changed.
+    pub state_fault_line_changed: bool,
     pub device_name: String,
     pub timed_iters: u32,
     pub results: Vec<LiveKernelMetrics>,
@@ -220,6 +401,96 @@ pub fn prepare_live_kernel_slot(
     ),
     TransportError,
 > {
+    prepare_slot(
+        binary,
+        uniform_gpu_va,
+        shader_pc_offset,
+        pipeline_offset,
+        grid,
+        block,
+        false,
+    )
+}
+
+impl LiveKernelInput {
+    pub fn prepare_slot(
+        &self,
+        uniform_gpu_va: u64,
+        shader_pc_offset: u32,
+        pipeline_offset: u32,
+    ) -> Result<
+        (
+            agx_codegen::SiliconBinary,
+            [u8; crate::cdm::SILICON_CDM_PADDED_BYTES],
+        ),
+        TransportError,
+    > {
+        if let Some(arena) = &self.module_arena {
+            let descriptor = agx_codegen::UscDescriptor::decode(&self.binary.usc_descriptor)
+                .map_err(|e| TransportError::PreSubmitRejected(e.to_string()))?;
+            let dimensions = self
+                .block
+                .into_iter()
+                .chain(self.grid)
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>();
+            let tail = self.uniform_template.strip_prefix(arena.params.as_slice());
+            if !matches!(tail, Some(bytes) if matches!(bytes.len(),12|24) && dimensions.starts_with(bytes))
+                || self.uniform_template.len() != usize::from(descriptor.uniform_half_regs) * 2
+                || arena.scratch
+                    != (self.binary.scratch_stride != 0).then_some((
+                        [self.binary.scratch_stride, self.binary.cta_stride],
+                        self.grid,
+                        self.block,
+                    ))
+                || self.rebase_offsets != arena.offsets
+            {
+                return Err(TransportError::PreSubmitRejected(
+                    "module ABI or relocation mismatch".into(),
+                ));
+            }
+            validate_uniform_offsets(
+                &self.uniform_template,
+                &self.rebase_offsets,
+                arena.image.len(),
+            )?;
+        }
+        prepare_slot(
+            &self.binary,
+            uniform_gpu_va,
+            shader_pc_offset,
+            pipeline_offset,
+            self.grid,
+            self.block,
+            self.module_arena.is_some(),
+        )
+    }
+}
+fn prepare_slot(
+    binary: &agx_codegen::SiliconBinary,
+    uniform_gpu_va: u64,
+    shader_pc_offset: u32,
+    pipeline_offset: u32,
+    grid: [u32; 3],
+    block: [u32; 3],
+    bound: bool,
+) -> Result<
+    (
+        agx_codegen::SiliconBinary,
+        [u8; crate::cdm::SILICON_CDM_PADDED_BYTES],
+    ),
+    TransportError,
+> {
+    if binary.contains_trap {
+        return Err(TransportError::PreSubmitRejected(
+            "device traps are offline only".into(),
+        ));
+    }
+    if binary.requires_module_arena != bound {
+        return Err(TransportError::PreSubmitRejected(
+            "missing or unexpected module arena".into(),
+        ));
+    }
     let mut usc = agx_codegen::UscDescriptor::decode(&binary.usc_descriptor)
         .map_err(|e| TransportError::PreSubmitRejected(e.to_string()))?;
     usc.uniform_gpu_va = uniform_gpu_va;
@@ -568,6 +839,9 @@ mod iokit {
         AGX_USER_CLIENT_TYPE, S1Report, Stage, TransportError, read_gpu_health, verify_host,
     };
 
+    #[cfg(feature = "live-iogpu-s3")]
+    use crate::wire::{G13_STATE_BYTES, G13StateLayout};
+
     type MachPort = u32;
     type IoObject = u32;
     type IoService = u32;
@@ -740,6 +1014,7 @@ mod iokit {
             });
         }
         Ok(S1Report {
+            hw_model: pre.hw_model,
             config_bytes,
             device_name,
             device_info_bytes,
@@ -944,7 +1219,9 @@ mod iokit {
     }
 
     #[cfg(feature = "live-iogpu-s2b")]
-    pub(super) fn run_s2b_inner() -> Result<super::S2bReport, TransportError> {
+    pub(super) fn run_s2b_inner(
+        hd_state_bytes: Option<u64>,
+    ) -> Result<(super::S2bReport, Vec<super::ResourceAllocReport>), TransportError> {
         use crate::wire::{
             DeviceShmemData, GidGroupOut, NewCommandQueueArgs, NewCommandQueueOut, NewResourceArgs,
             NewResourceReturnData, NotificationQueueData, SEL_CREATE_NOTIFICATION_QUEUE,
@@ -954,8 +1231,10 @@ mod iokit {
         };
 
         const PROBE_RES_BYTES: u64 = 0x4000;
+        let hd = hd_state_bytes.is_some();
 
         let s1 = run_s1_inner(Stage::S2)?;
+        let mut controls = Vec::new();
         let (
             gid_start,
             gid_end,
@@ -1009,7 +1288,14 @@ mod iokit {
             ]);
             let nq_id = u32::from_le_bytes([nq_raw[8], nq_raw[9], nq_raw[10], nq_raw[11]]);
 
-            let q_args = NewCommandQueueArgs::new("fabiMacPTX-s2b-probe", 2);
+            let q_args = NewCommandQueueArgs::new(
+                if hd {
+                    "fabiMacPTX-live-kir"
+                } else {
+                    "fabiMacPTX-s2b-probe"
+                },
+                2,
+            );
             let mut q_in = [0u8; core::mem::size_of::<NewCommandQueueArgs>()];
             q_in[..1024].copy_from_slice(&q_args.name);
             q_in[0x400..0x404].copy_from_slice(&q_args.priority_or_qos.to_le_bytes());
@@ -1091,33 +1377,63 @@ mod iokit {
                 })
             };
 
-            let data_res = if set_res.is_ok() && shmem_res.is_ok() {
-                Some(alloc_res(
+            // Match the incident's four segment slots and command mapping without
+            // ever encoding a command, touching the mappings or submitting work.
+            let mut extra_shmem = Vec::new();
+            let mut resources = Vec::new();
+            let allocated = (|| -> Result<(), TransportError> {
+                if set_res.is_err() || shmem_res.is_err() {
+                    return Ok(());
+                }
+                if hd {
+                    for ty in [0, 0, 0, 1] {
+                        let mut raw = [0; core::mem::size_of::<DeviceShmemData>()];
+                        client.call_method(
+                            SEL_CREATE_SHMEM,
+                            "sel 14 HD shmem",
+                            &[PROBE_RES_BYTES, ty],
+                            &[],
+                            &mut raw,
+                        )?;
+                        extra_shmem.push(u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]));
+                    }
+                }
+                let data_bytes = if hd {
+                    // Four 1080p FP32 planes, followed by four guard words.
+                    (1920_u64 * 1080 * 4 * 4 + 16).next_multiple_of(PROBE_RES_BYTES)
+                } else {
+                    PROBE_RES_BYTES
+                };
+                resources.push(alloc_res(
                     "data_buffer",
                     "sel 9 s_new_resource(data)",
-                    NewResourceArgs::data_buffer(PROBE_RES_BYTES),
-                ))
-            } else {
-                None
-            };
-            let code_res = if data_res.as_ref().is_some_and(Result::is_ok) {
-                Some(alloc_res(
+                    NewResourceArgs::data_buffer(data_bytes),
+                )?);
+                if let Some(state_bytes) = hd_state_bytes {
+                    for (label, bytes) in [
+                        ("uniform", PROBE_RES_BYTES),
+                        ("cdm", PROBE_RES_BYTES),
+                        ("aux", state_bytes),
+                    ] {
+                        resources.push(alloc_res(
+                            label,
+                            "sel 9 HD control",
+                            NewResourceArgs::data_buffer(bytes),
+                        )?);
+                    }
+                }
+                resources.push(alloc_res(
                     "usc_code_heap",
                     "sel 9 s_new_resource(usc_code)",
                     NewResourceArgs::usc_code_heap(PROBE_RES_BYTES),
-                ))
-            } else {
-                None
-            };
-            let pipe_res = if code_res.as_ref().is_some_and(Result::is_ok) {
-                Some(alloc_res(
+                )?);
+                resources.push(alloc_res(
                     "pipeline_heap",
                     "sel 9 s_new_resource(pipeline)",
                     NewResourceArgs::pipeline_heap(PROBE_RES_BYTES),
-                ))
-            } else {
-                None
-            };
+                )?);
+                Ok(())
+            })();
 
             // Strict kernel close order: queue -> NQ -> shmem -> resources (first-allocated last).
             let del_queue_res = client.call_method(
@@ -1134,52 +1450,38 @@ mod iokit {
                 &[],
                 &mut [],
             );
-            let destroy_shmem_res = if shmem_res.is_ok() && shmem_id != 0 {
-                client.call_method(
-                    SEL_DESTROY_SHMEM,
-                    "sel 15 s_destroy_shmem",
-                    &[u64::from(shmem_id)],
-                    &[],
-                    &mut [],
-                )
-            } else {
-                Ok(0)
-            };
-
-            let mut del_res_err: Option<TransportError> = None;
-            for r in [&pipe_res, &code_res, &data_res] {
-                if let Some(Ok(rep)) = r
-                    && rep.resource_id != 0
-                    && let Err(e) = client.call_method(
-                        SEL_DELETE_RESOURCE,
-                        "sel 10 s_delete_resource",
-                        &[u64::from(rep.resource_id)],
-                        &[],
-                        &mut [],
-                    )
-                    && del_res_err.is_none()
+            let mut del_res_err = None;
+            let mut release = |selector, op, id| {
+                if id != 0
+                    && let Err(e) = client.call_method(selector, op, &[u64::from(id)], &[], &mut [])
                 {
-                    del_res_err = Some(e);
+                    del_res_err.get_or_insert(e);
                 }
+            };
+            for id in extra_shmem.into_iter().rev() {
+                release(SEL_DESTROY_SHMEM, "sel 15 HD shmem", id);
             }
-
+            if shmem_res.is_ok() {
+                release(SEL_DESTROY_SHMEM, "sel 15 s_destroy_shmem", shmem_id);
+            }
+            for rep in resources.iter().rev() {
+                release(
+                    SEL_DELETE_RESOURCE,
+                    "sel 10 s_delete_resource",
+                    rep.resource_id,
+                );
+            }
             set_res?;
-            let _ = shmem_res?;
-            let data_buffer = match data_res {
-                Some(r) => r?,
-                None => return Err(TransportError::CommandFailed("data_res unreachable")),
-            };
-            let usc_code_heap = match code_res {
-                Some(r) => r?,
-                None => return Err(TransportError::CommandFailed("code_res unreachable")),
-            };
-            let pipeline_heap = match pipe_res {
-                Some(r) => r?,
-                None => return Err(TransportError::CommandFailed("pipe_res unreachable")),
-            };
+            shmem_res?;
+            allocated?;
+            let missing = || TransportError::CommandFailed("missing S2b resource");
+            let pipeline_heap = resources.pop().ok_or_else(missing)?;
+            let usc_code_heap = resources.pop().ok_or_else(missing)?;
+            let mut remaining = resources.into_iter();
+            let data_buffer = remaining.next().ok_or_else(missing)?;
+            controls.extend(remaining);
             let _ = del_queue_res?;
             let _ = del_nq_res?;
-            let _ = destroy_shmem_res?;
             if let Some(e) = del_res_err {
                 return Err(e);
             }
@@ -1220,13 +1522,35 @@ mod iokit {
             shmem_cpu_va,
             post_recovery_count: post_rc,
         };
-        Ok(super::S2bReport {
-            s2,
-            data_buffer,
-            usc_code_heap,
-            pipeline_heap,
-            post_recovery_count: post_rc,
-        })
+        Ok((
+            super::S2bReport {
+                s2,
+                data_buffer,
+                usc_code_heap,
+                pipeline_heap,
+                post_recovery_count: post_rc,
+            },
+            controls,
+        ))
+    }
+
+    #[cfg(feature = "live-iogpu-s3")]
+    fn compute_command(
+        host: &S1Report,
+        cdm: u64,
+        state: u64,
+    ) -> Result<crate::wire::ComputeHardwareKernelCommand, TransportError> {
+        let layout = G13StateLayout::for_model(&host.hw_model)
+            .ok_or_else(|| TransportError::PreSubmitRejected("unknown G13 state layout".into()))?;
+        crate::wire::ComputeHardwareKernelCommand {
+            cdm_stream_start_va: cdm,
+            cdm_stream_end_va: cdm
+                .checked_add(crate::SILICON_CDM_ACTIVE_BYTES as u64)
+                .ok_or_else(|| TransportError::PreSubmitRejected("CDM overflow".into()))?,
+            ..Default::default()
+        }
+        .with_state(layout, state)
+        .ok_or_else(|| TransportError::PreSubmitRejected("state overflow".into()))
     }
 
     #[cfg(feature = "live-iogpu-s3")]
@@ -1455,16 +1779,15 @@ mod iokit {
         use crate::builder::{
             BuiltSegmentList, MemoryRange, ResourceBinding, verify_silicon_compute_submission,
         };
-        use crate::cdm::{SILICON_CDM_ACTIVE_BYTES, encode_silicon_single_dispatch};
+        use crate::cdm::encode_silicon_single_dispatch;
         use crate::wire::{
-            ComputeHardwareKernelCommand, DeviceShmemData, GidGroupOut,
-            HardwareKernelCommandHeader, KernelCommandHeader, NewCommandQueueArgs,
-            NewCommandQueueOut, NewResourceArgs, NewResourceReturnData, NotificationQueueData,
-            POOL1_USC_EXEC_BASE, SEG_CMD_TYPE_AGX_HW, SEL_CREATE_NOTIFICATION_QUEUE,
-            SEL_CREATE_SHMEM, SEL_DELETE_COMMAND_QUEUE, SEL_DELETE_RESOURCE,
-            SEL_DESTROY_NOTIFICATION_QUEUE, SEL_DESTROY_SHMEM, SEL_GET_NEXT_GID_GROUP,
-            SEL_NEW_COMMAND_QUEUE, SEL_NEW_RESOURCE, SEL_SET_NOTIFICATION_QUEUE,
-            SubmitCommandBufferArgs, TRAP_SUBMIT_COMMAND_BUFFER,
+            DeviceShmemData, GidGroupOut, HardwareKernelCommandHeader, KernelCommandHeader,
+            NewCommandQueueArgs, NewCommandQueueOut, NewResourceArgs, NewResourceReturnData,
+            NotificationQueueData, POOL1_USC_EXEC_BASE, SEG_CMD_TYPE_AGX_HW,
+            SEL_CREATE_NOTIFICATION_QUEUE, SEL_CREATE_SHMEM, SEL_DELETE_COMMAND_QUEUE,
+            SEL_DELETE_RESOURCE, SEL_DESTROY_NOTIFICATION_QUEUE, SEL_DESTROY_SHMEM,
+            SEL_GET_NEXT_GID_GROUP, SEL_NEW_COMMAND_QUEUE, SEL_NEW_RESOURCE,
+            SEL_SET_NOTIFICATION_QUEUE, SubmitCommandBufferArgs, TRAP_SUBMIT_COMMAND_BUFFER,
         };
 
         const BUF_BYTES: u64 = 0x4000;
@@ -1542,7 +1865,7 @@ mod iokit {
         let seg_shmem = create_shmem(0, "sel 14 seg_list shmem")?;
         let cmd_shmem = create_shmem(1, "sel 14 cmd_buf shmem")?;
 
-        // 3. Six 16 KiB GPU resources: out, uniform, cdm, aux (Pool 5 RW) + code, pipeline (Pool
+        // 3. Six GPU resources: out, uniform, cdm, aux (Pool 5 RW) + code, pipeline (Pool
         //    1).
         let alloc = |op: &'static str,
                      args: NewResourceArgs|
@@ -1550,12 +1873,17 @@ mod iokit {
             let in_bytes = args.to_bytes();
             let mut out_bytes = [0u8; core::mem::size_of::<NewResourceReturnData>()];
             let _ = client.call_method(SEL_NEW_RESOURCE, op, &[], &in_bytes, &mut out_bytes)?;
-            Ok(NewResourceReturnData::from_bytes(&out_bytes))
+            let res = NewResourceReturnData::from_bytes(&out_bytes);
+            super::check_resource_extent(op, args.allocation_size, &res)?;
+            Ok(res)
         };
         let res_out = alloc("sel 9 out_buf", NewResourceArgs::data_buffer(BUF_BYTES))?;
         let res_uniform = alloc("sel 9 uniform", NewResourceArgs::data_buffer(BUF_BYTES))?;
         let res_cdm = alloc("sel 9 cdm_stream", NewResourceArgs::data_buffer(BUF_BYTES))?;
-        let res_aux = alloc("sel 9 aux_buf", NewResourceArgs::data_buffer(BUF_BYTES))?;
+        let res_aux = alloc(
+            "sel 9 aux_buf",
+            NewResourceArgs::data_buffer(G13_STATE_BYTES),
+        )?;
         let res_code = alloc("sel 9 usc_code", NewResourceArgs::usc_code_heap(BUF_BYTES))?;
         let res_pipeline = alloc("sel 9 pipeline", NewResourceArgs::pipeline_heap(BUF_BYTES))?;
 
@@ -1607,13 +1935,7 @@ mod iokit {
         .map_err(|e| TransportError::PreSubmitRejected(e.to_string()))?;
 
         let hw_hdr = HardwareKernelCommandHeader::default();
-        let compute_cmd = ComputeHardwareKernelCommand {
-            cdm_stream_start_va: res_cdm.gpu_va,
-            aux_buf_va: res_aux.gpu_va,
-            cdm_stream_end_va: res_cdm.gpu_va + SILICON_CDM_ACTIVE_BYTES as u64,
-            uniform_table_base_va: res_uniform.gpu_va,
-            ..ComputeHardwareKernelCommand::default()
-        };
+        let compute_cmd = compute_command(&s1, res_cdm.gpu_va, res_aux.gpu_va)?;
 
         let owned = [
             MemoryRange {
@@ -1637,7 +1959,7 @@ mod iokit {
             MemoryRange {
                 res_id: res_aux.resource_id,
                 gpu_va: res_aux.gpu_va,
-                size: BUF_BYTES,
+                size: G13_STATE_BYTES,
                 is_code_heap: false,
             },
             MemoryRange {
@@ -1700,9 +2022,14 @@ mod iokit {
             (cmd_shmem.shmem_cpu_va, &cmd_buf),
         ];
         for (va, data) in writes {
-            // SAFETY: Each `va` is a fresh `BUF_LEN`-byte writable mapping owned by `client`.
+            let cap = if va == res_aux.cpu_va {
+                G13_STATE_BYTES as usize
+            } else {
+                BUF_LEN
+            };
+            // SAFETY: Each owned writable mapping covers its checked allocation.
             unsafe {
-                zero_and_write_mapped(va, BUF_LEN, data)?;
+                zero_and_write_mapped(va, cap, data)?;
             }
         }
 
@@ -1908,17 +2235,16 @@ mod iokit {
         use crate::builder::{
             BuiltSegmentList, MemoryRange, ResourceBinding, verify_silicon_compute_submission,
         };
-        use crate::cdm::{SILICON_CDM_ACTIVE_BYTES, encode_silicon_single_dispatch};
+        use crate::cdm::encode_silicon_single_dispatch;
         use crate::wire::{
-            ComputeHardwareKernelCommand, DeviceShmemData, GidGroupOut,
-            HardwareKernelCommandHeader, KernelCommandHeader, NewCommandQueueArgs,
-            NewCommandQueueOut, NewResourceArgs, NewResourceReturnData, NotificationQueueData,
-            POOL1_USC_EXEC_BASE, RESOURCE_FLAG_COMPUTE_RO, RESOURCE_FLAG_COMPUTE_RW,
-            SEG_CMD_TYPE_AGX_HW, SEL_CREATE_NOTIFICATION_QUEUE, SEL_CREATE_SHMEM,
-            SEL_DELETE_COMMAND_QUEUE, SEL_DELETE_RESOURCE, SEL_DESTROY_NOTIFICATION_QUEUE,
-            SEL_DESTROY_SHMEM, SEL_GET_NEXT_GID_GROUP, SEL_INVALIDATE_ICACHE,
-            SEL_NEW_COMMAND_QUEUE, SEL_NEW_RESOURCE, SEL_SET_NOTIFICATION_QUEUE,
-            SubmitCommandBufferArgs, TRAP_SUBMIT_COMMAND_BUFFER,
+            DeviceShmemData, GidGroupOut, HardwareKernelCommandHeader, KernelCommandHeader,
+            NewCommandQueueArgs, NewCommandQueueOut, NewResourceArgs, NewResourceReturnData,
+            NotificationQueueData, POOL1_USC_EXEC_BASE, RESOURCE_FLAG_COMPUTE_RO,
+            RESOURCE_FLAG_COMPUTE_RW, SEG_CMD_TYPE_AGX_HW, SEL_CREATE_NOTIFICATION_QUEUE,
+            SEL_CREATE_SHMEM, SEL_DELETE_COMMAND_QUEUE, SEL_DELETE_RESOURCE,
+            SEL_DESTROY_NOTIFICATION_QUEUE, SEL_DESTROY_SHMEM, SEL_GET_NEXT_GID_GROUP,
+            SEL_INVALIDATE_ICACHE, SEL_NEW_COMMAND_QUEUE, SEL_NEW_RESOURCE,
+            SEL_SET_NOTIFICATION_QUEUE, SubmitCommandBufferArgs, TRAP_SUBMIT_COMMAND_BUFFER,
         };
 
         const BUF_BYTES: u64 = 0x4000;
@@ -2023,7 +2349,7 @@ mod iokit {
         let seg_shmem = create_shmem(0, "sel 14 seg_list shmem")?;
         let cmd_shmem = create_shmem(1, "sel 14 cmd_buf shmem")?;
 
-        // 3. Eight 16 KiB GPU resources: A, B, C, uniform, cdm, aux (Pool 5) + code, pipeline (Pool
+        // 3. Eight GPU resources: A, B, C, uniform, cdm, aux (Pool 5) + code, pipeline (Pool
         //    1).
         let alloc = |op: &'static str,
                      args: NewResourceArgs|
@@ -2031,14 +2357,19 @@ mod iokit {
             let in_bytes = args.to_bytes();
             let mut out_bytes = [0u8; core::mem::size_of::<NewResourceReturnData>()];
             let _ = client.call_method(SEL_NEW_RESOURCE, op, &[], &in_bytes, &mut out_bytes)?;
-            Ok(NewResourceReturnData::from_bytes(&out_bytes))
+            let res = NewResourceReturnData::from_bytes(&out_bytes);
+            super::check_resource_extent(op, args.allocation_size, &res)?;
+            Ok(res)
         };
         let res_a = alloc("sel 9 buf_a", NewResourceArgs::data_buffer(BUF_BYTES))?;
         let res_b = alloc("sel 9 buf_b", NewResourceArgs::data_buffer(BUF_BYTES))?;
         let res_c = alloc("sel 9 buf_c", NewResourceArgs::data_buffer(BUF_BYTES))?;
         let res_uniform = alloc("sel 9 uniform", NewResourceArgs::data_buffer(BUF_BYTES))?;
         let res_cdm = alloc("sel 9 cdm_stream", NewResourceArgs::data_buffer(BUF_BYTES))?;
-        let res_aux = alloc("sel 9 aux_buf", NewResourceArgs::data_buffer(BUF_BYTES))?;
+        let res_aux = alloc(
+            "sel 9 aux_buf",
+            NewResourceArgs::data_buffer(G13_STATE_BYTES),
+        )?;
         let res_code = alloc("sel 9 usc_code", NewResourceArgs::usc_code_heap(BUF_BYTES))?;
         let res_pipeline = alloc("sel 9 pipeline", NewResourceArgs::pipeline_heap(BUF_BYTES))?;
 
@@ -2094,13 +2425,7 @@ mod iokit {
         ];
 
         let hw_hdr = HardwareKernelCommandHeader::default();
-        let compute_cmd = ComputeHardwareKernelCommand {
-            cdm_stream_start_va: res_cdm.gpu_va,
-            aux_buf_va: res_aux.gpu_va,
-            cdm_stream_end_va: res_cdm.gpu_va + SILICON_CDM_ACTIVE_BYTES as u64,
-            uniform_table_base_va: res_uniform.gpu_va,
-            ..ComputeHardwareKernelCommand::default()
-        };
+        let compute_cmd = compute_command(&s1, res_cdm.gpu_va, res_aux.gpu_va)?;
 
         let owned = [
             MemoryRange {
@@ -2136,7 +2461,7 @@ mod iokit {
             MemoryRange {
                 res_id: res_aux.resource_id,
                 gpu_va: res_aux.gpu_va,
-                size: BUF_BYTES,
+                size: G13_STATE_BYTES,
                 is_code_heap: false,
             },
             MemoryRange {
@@ -2225,9 +2550,14 @@ mod iokit {
             (res_pipeline.cpu_va, &shader_add.usc_descriptor),
         ];
         for (va, data) in init_writes {
-            // SAFETY: Each `va` is a fresh `BUF_LEN`-byte writable mapping owned by `client`.
+            let cap = if va == res_aux.cpu_va {
+                G13_STATE_BYTES as usize
+            } else {
+                BUF_LEN
+            };
+            // SAFETY: Each owned writable mapping covers its checked allocation.
             unsafe {
-                zero_and_write_mapped(va, BUF_LEN, data)?;
+                zero_and_write_mapped(va, cap, data)?;
             }
         }
         // SAFETY: `cmd_shmem.shmem_cpu_va` is a live `BUF_LEN`-byte writable mapping.
@@ -2534,16 +2864,16 @@ mod iokit {
         use crate::builder::{
             BuiltSegmentList, MemoryRange, ResourceBinding, verify_silicon_compute_submission,
         };
-        use crate::cdm::{SILICON_CDM_ACTIVE_BYTES, encode_silicon_single_dispatch};
+        use crate::cdm::encode_silicon_single_dispatch;
         use crate::wire::{
-            ComputeHardwareKernelCommand, DeviceShmemData, GidGroupOut,
-            HardwareKernelCommandHeader, KernelCommandHeader, NewCommandQueueArgs,
-            NewCommandQueueOut, NewResourceArgs, NewResourceReturnData, NotificationQueueData,
-            POOL1_USC_EXEC_BASE, RESOURCE_FLAG_COMPUTE_RO, RESOURCE_FLAG_COMPUTE_RW,
-            SEG_CMD_TYPE_AGX_HW, SEL_CREATE_NOTIFICATION_QUEUE, SEL_CREATE_SHMEM,
-            SEL_DELETE_COMMAND_QUEUE, SEL_DELETE_RESOURCE, SEL_DESTROY_NOTIFICATION_QUEUE,
-            SEL_DESTROY_SHMEM, SEL_GET_NEXT_GID_GROUP, SEL_NEW_COMMAND_QUEUE, SEL_NEW_RESOURCE,
-            SEL_SET_NOTIFICATION_QUEUE, SubmitCommandBufferArgs, TRAP_SUBMIT_COMMAND_BUFFER,
+            DeviceShmemData, GidGroupOut, HardwareKernelCommandHeader, KernelCommandHeader,
+            NewCommandQueueArgs, NewCommandQueueOut, NewResourceArgs, NewResourceReturnData,
+            NotificationQueueData, POOL1_USC_EXEC_BASE, RESOURCE_FLAG_COMPUTE_RO,
+            RESOURCE_FLAG_COMPUTE_RW, SEG_CMD_TYPE_AGX_HW, SEL_CREATE_NOTIFICATION_QUEUE,
+            SEL_CREATE_SHMEM, SEL_DELETE_COMMAND_QUEUE, SEL_DELETE_RESOURCE,
+            SEL_DESTROY_NOTIFICATION_QUEUE, SEL_DESTROY_SHMEM, SEL_GET_NEXT_GID_GROUP,
+            SEL_NEW_COMMAND_QUEUE, SEL_NEW_RESOURCE, SEL_SET_NOTIFICATION_QUEUE,
+            SubmitCommandBufferArgs, TRAP_SUBMIT_COMMAND_BUFFER,
         };
 
         const SAXPY_PTX: &str = r#"
@@ -2687,7 +3017,7 @@ EXIT:
         ];
         let cmd_shmem = create_shmem(1, "sel 14 cmd_buf shmem")?;
 
-        // 2. Seven GPU resources: X, Y (272 KiB Pool 5), uniform, cdm, aux (16 KiB Pool 5) + code,
+        // 2. Seven GPU resources: X, Y (272 KiB Pool 5), uniform, cdm, aux (Pool 5) + code,
         //    pipeline (16 KiB Pool 1).
         let alloc = |op: &'static str,
                      args: NewResourceArgs|
@@ -2695,13 +3025,18 @@ EXIT:
             let in_bytes = args.to_bytes();
             let mut out_bytes = [0u8; core::mem::size_of::<NewResourceReturnData>()];
             let _ = client.call_method(SEL_NEW_RESOURCE, op, &[], &in_bytes, &mut out_bytes)?;
-            Ok(NewResourceReturnData::from_bytes(&out_bytes))
+            let res = NewResourceReturnData::from_bytes(&out_bytes);
+            super::check_resource_extent(op, args.allocation_size, &res)?;
+            Ok(res)
         };
         let res_x = alloc("sel 9 buf_x", NewResourceArgs::data_buffer(DATA_BYTES))?;
         let res_y = alloc("sel 9 buf_y", NewResourceArgs::data_buffer(DATA_BYTES))?;
         let res_uniform = alloc("sel 9 uniform", NewResourceArgs::data_buffer(CTRL_BYTES))?;
         let res_cdm = alloc("sel 9 cdm_stream", NewResourceArgs::data_buffer(CTRL_BYTES))?;
-        let res_aux = alloc("sel 9 aux_buf", NewResourceArgs::data_buffer(CTRL_BYTES))?;
+        let res_aux = alloc(
+            "sel 9 aux_buf",
+            NewResourceArgs::data_buffer(G13_STATE_BYTES),
+        )?;
         let res_code = alloc("sel 9 usc_code", NewResourceArgs::usc_code_heap(CTRL_BYTES))?;
         let res_pipeline = alloc("sel 9 pipeline", NewResourceArgs::pipeline_heap(CTRL_BYTES))?;
 
@@ -2777,13 +3112,7 @@ EXIT:
         ];
 
         let hw_hdr = HardwareKernelCommandHeader::default();
-        let compute_cmd = ComputeHardwareKernelCommand {
-            cdm_stream_start_va: res_cdm.gpu_va,
-            aux_buf_va: res_aux.gpu_va,
-            cdm_stream_end_va: res_cdm.gpu_va + SILICON_CDM_ACTIVE_BYTES as u64,
-            uniform_table_base_va: res_uniform.gpu_va,
-            ..ComputeHardwareKernelCommand::default()
-        };
+        let compute_cmd = compute_command(&s1, res_cdm.gpu_va, res_aux.gpu_va)?;
 
         let owned = [
             MemoryRange {
@@ -2813,7 +3142,7 @@ EXIT:
             MemoryRange {
                 res_id: res_aux.resource_id,
                 gpu_va: res_aux.gpu_va,
-                size: CTRL_BYTES,
+                size: G13_STATE_BYTES,
                 is_code_heap: false,
             },
             MemoryRange {
@@ -2872,9 +3201,9 @@ EXIT:
             (seg_shmems[1].shmem_cpu_va, CTRL_LEN, &[][..]),
             (seg_shmems[2].shmem_cpu_va, CTRL_LEN, &[][..]),
             (seg_shmems[3].shmem_cpu_va, CTRL_LEN, &[][..]),
-            (res_aux.cpu_va, CTRL_LEN, &[][..]),
+            (res_aux.cpu_va, G13_STATE_BYTES as usize, &[][..]),
         ] {
-            // SAFETY: Each `(va, cap)` is a live writable `CTRL_LEN`-byte mapping owned by
+            // SAFETY: Each `(va, cap)` is a live writable mapping owned by
             // `client`.
             unsafe {
                 zero_and_write_mapped(va, cap, data)?;
@@ -3318,21 +3647,21 @@ EXIT:
         use crate::builder::{
             BuiltSegmentList, MemoryRange, ResourceBinding, verify_silicon_binary_submission,
         };
-        use crate::cdm::SILICON_CDM_ACTIVE_BYTES;
         use crate::wire::{
-            ComputeHardwareKernelCommand, DeviceShmemData, GidGroupOut,
-            HardwareKernelCommandHeader, KernelCommandHeader, NewCommandQueueArgs,
-            NewCommandQueueOut, NewResourceArgs, NewResourceReturnData, NotificationQueueData,
-            POOL1_USC_EXEC_BASE, RESOURCE_FLAG_COMPUTE_RO, RESOURCE_FLAG_COMPUTE_RW,
-            SEG_CMD_TYPE_AGX_HW, SEL_CREATE_NOTIFICATION_QUEUE, SEL_CREATE_SHMEM,
-            SEL_DELETE_COMMAND_QUEUE, SEL_DELETE_RESOURCE, SEL_DESTROY_NOTIFICATION_QUEUE,
-            SEL_DESTROY_SHMEM, SEL_GET_NEXT_GID_GROUP, SEL_NEW_COMMAND_QUEUE, SEL_NEW_RESOURCE,
-            SEL_SET_NOTIFICATION_QUEUE, SubmitCommandBufferArgs, TRAP_SUBMIT_COMMAND_BUFFER,
+            DeviceShmemData, GidGroupOut, HardwareKernelCommandHeader, KernelCommandHeader,
+            NewCommandQueueArgs, NewCommandQueueOut, NewResourceArgs, NewResourceReturnData,
+            NotificationQueueData, POOL1_USC_EXEC_BASE, RESOURCE_FLAG_COMPUTE_RO,
+            RESOURCE_FLAG_COMPUTE_RW, SEG_CMD_TYPE_AGX_HW, SEL_CREATE_NOTIFICATION_QUEUE,
+            SEL_CREATE_SHMEM, SEL_DELETE_COMMAND_QUEUE, SEL_DELETE_RESOURCE,
+            SEL_DESTROY_NOTIFICATION_QUEUE, SEL_DESTROY_SHMEM, SEL_GET_NEXT_GID_GROUP,
+            SEL_NEW_COMMAND_QUEUE, SEL_NEW_RESOURCE, SEL_SET_NOTIFICATION_QUEUE,
+            SubmitCommandBufferArgs, TRAP_SUBMIT_COMMAND_BUFFER,
         };
 
         const CTRL_BYTES: u64 = 0x4000;
         const CTRL_LEN: usize = 0x4000;
-        const CODE_STRIDE: u32 = 0x400;
+        let heap = super::ShaderHeap::plan(kernels.iter().map(|k| k.binary.code.len()))?;
+        let code_bytes = u64::from(heap.bytes);
         const PIPE_STRIDE: u32 = 0x100;
         const CMD_TOTAL_BYTES: u32 = 0x08 + 0xc0 + 0x270; // 0x338
         const GUARD_WORD: u32 = 0x5566_7788;
@@ -3351,14 +3680,6 @@ EXIT:
                 &k.rebase_offsets,
                 global_init.len(),
             )?;
-            if k.binary.code.len() > CODE_STRIDE as usize {
-                return Err(TransportError::PreSubmitRejected(format!(
-                    "kernel `{}` code {} B exceeds slot stride {} B",
-                    k.id,
-                    k.binary.code.len(),
-                    CODE_STRIDE
-                )));
-            }
             if k.uniform_template.len() > CTRL_LEN {
                 return Err(TransportError::PreSubmitRejected(format!(
                     "kernel `{}` uniform {} B exceeds {CTRL_LEN} B",
@@ -3498,12 +3819,16 @@ EXIT:
         let res_global = alloc("sel 9 global", NewResourceArgs::data_buffer(data_bytes))?;
         let res_uniform = alloc("sel 9 uniform", NewResourceArgs::data_buffer(CTRL_BYTES))?;
         let res_cdm = alloc("sel 9 cdm_stream", NewResourceArgs::data_buffer(CTRL_BYTES))?;
-        let res_aux = alloc("sel 9 aux_buf", NewResourceArgs::data_buffer(CTRL_BYTES))?;
-        let res_code = alloc("sel 9 usc_code", NewResourceArgs::usc_code_heap(CTRL_BYTES))?;
+        let res_aux = alloc(
+            "sel 9 aux_buf",
+            NewResourceArgs::data_buffer(G13_STATE_BYTES),
+        )?;
+        let res_code = alloc("sel 9 usc_code", NewResourceArgs::usc_code_heap(code_bytes))?;
         let res_pipeline = alloc("sel 9 pipeline", NewResourceArgs::pipeline_heap(CTRL_BYTES))?;
 
         let base_code_off = u32::try_from(res_code.gpu_va)
             .map_err(|_| TransportError::PreSubmitRejected("code offset > u32".to_owned()))?;
+        heap.check_base(base_code_off)?;
         let base_pipe_off = u32::try_from(res_pipeline.gpu_va)
             .map_err(|_| TransportError::PreSubmitRejected("pipeline offset > u32".to_owned()))?;
 
@@ -3534,13 +3859,7 @@ EXIT:
             },
         ];
         let hw_hdr = HardwareKernelCommandHeader::default();
-        let compute_cmd = ComputeHardwareKernelCommand {
-            cdm_stream_start_va: res_cdm.gpu_va,
-            aux_buf_va: res_aux.gpu_va,
-            cdm_stream_end_va: res_cdm.gpu_va + SILICON_CDM_ACTIVE_BYTES as u64,
-            uniform_table_base_va: res_uniform.gpu_va,
-            ..ComputeHardwareKernelCommand::default()
-        };
+        let compute_cmd = compute_command(&s1, res_cdm.gpu_va, res_aux.gpu_va)?;
         let owned = [
             MemoryRange {
                 res_id: res_global.resource_id,
@@ -3563,13 +3882,13 @@ EXIT:
             MemoryRange {
                 res_id: res_aux.resource_id,
                 gpu_va: res_aux.gpu_va,
-                size: CTRL_BYTES,
+                size: G13_STATE_BYTES,
                 is_code_heap: false,
             },
             MemoryRange {
                 res_id: res_code.resource_id,
                 gpu_va: POOL1_USC_EXEC_BASE + res_code.gpu_va,
-                size: CTRL_BYTES,
+                size: code_bytes,
                 is_code_heap: true,
             },
             MemoryRange {
@@ -3591,15 +3910,14 @@ EXIT:
         )
         .map_err(|e| TransportError::PreSubmitRejected(e.to_string()))?;
 
-        let mut code_blob = vec![0u8; kernels.len() * (CODE_STRIDE as usize)];
+        let mut code_blob = vec![0u8; heap.bytes as usize];
         let mut pipe_blob = vec![0u8; kernels.len() * (PIPE_STRIDE as usize)];
         let mut prepared = Vec::with_capacity(kernels.len());
 
         for (slot, k) in kernels.iter().enumerate() {
-            let code_slot_off = (slot as u32) * CODE_STRIDE;
+            let code_slot_off = heap.offsets[slot];
             let pipe_slot_off = (slot as u32) * PIPE_STRIDE;
-            let (patched_bin, cdm) = super::prepare_live_kernel_slot(
-                &k.binary,
+            let (patched_bin, cdm) = k.prepare_slot(
                 res_uniform.gpu_va,
                 base_code_off.checked_add(code_slot_off).ok_or_else(|| {
                     TransportError::PreSubmitRejected("code slot overflow".into())
@@ -3607,8 +3925,6 @@ EXIT:
                 base_pipe_off.checked_add(pipe_slot_off).ok_or_else(|| {
                     TransportError::PreSubmitRejected("pipeline slot overflow".into())
                 })?,
-                k.grid,
-                k.block,
             )?;
             let rebased_u = super::rebase_uniform_buffer(
                 &k.uniform_template,
@@ -3650,8 +3966,8 @@ EXIT:
             (seg_shmems[1].shmem_cpu_va, CTRL_LEN, &[][..]),
             (seg_shmems[2].shmem_cpu_va, CTRL_LEN, &[][..]),
             (seg_shmems[3].shmem_cpu_va, CTRL_LEN, &[][..]),
-            (res_aux.cpu_va, CTRL_LEN, &[][..]),
-            (res_code.cpu_va, CTRL_LEN, code_blob.as_slice()),
+            (res_aux.cpu_va, G13_STATE_BYTES as usize, &[][..]),
+            (res_code.cpu_va, heap.bytes as usize, code_blob.as_slice()),
             (res_pipeline.cpu_va, CTRL_LEN, pipe_blob.as_slice()),
         ] {
             // SAFETY: Each `(va, cap)` is a live writable mapping owned by `client`.
@@ -3890,6 +4206,10 @@ EXIT:
                 gpu_min_ns: gpu_samples.first().copied().unwrap_or(0),
                 gpu_p50_ns: gpu_samples.get(p50_idx).copied().unwrap_or(0),
                 gpu_p90_ns: gpu_samples.get(p90_idx).copied().unwrap_or(0),
+                gpu_p99_ns: gpu_samples
+                    .get(gpu_samples.len() * 99 / 100)
+                    .copied()
+                    .unwrap_or(0),
                 wall_med_us: wall_samples
                     .get(wall_samples.len() / 2)
                     .copied()
@@ -3898,6 +4218,25 @@ EXIT:
                 guards_ok: guards_after_verify,
                 timed_samples,
             });
+        }
+
+        // Read only after completion, outside timing. Never export state contents.
+        let mut state = vec![0; G13_STATE_BYTES as usize];
+        // SAFETY: The extent was checked on allocation, the queue is idle and the
+        // client still owns the entire mapping.
+        unsafe {
+            read_mapped_bytes(res_aux.cpu_va, &mut state)?;
+        }
+        let prefix = (compute_cmd.uniform_table_base_va - res_aux.gpu_va) as usize;
+        let state_nonzero_end = state[..prefix]
+            .iter()
+            .rposition(|&b| b != 0)
+            .map_or(0, |i| i + 1);
+        let state_fault_line_changed = state[0x7f80..0x8000].iter().any(|&b| b != 0);
+        if state[prefix + 32..].iter().any(|&b| b != 0) {
+            return Err(TransportError::VerificationFailed(
+                "GPU wrote beyond compute state".into(),
+            ));
         }
 
         // 6. Strict reverse-order teardown.
@@ -3974,6 +4313,8 @@ EXIT:
         }
 
         Ok(super::LiveBatchReport {
+            state_nonzero_end,
+            state_fault_line_changed,
             device_name: s1.device_name,
             timed_iters: iters,
             results,
@@ -4027,10 +4368,32 @@ pub fn run_s2_objects_only() -> Result<S2Report, TransportError> {
 pub fn run_s2b_resources_only() -> Result<S2bReport, TransportError> {
     #[cfg(all(target_os = "macos", feature = "live-iogpu-s2b"))]
     {
-        iokit::run_s2b_inner()
+        iokit::run_s2b_inner(None).map(|(report, _)| report)
     }
     #[cfg(not(all(target_os = "macos", feature = "live-iogpu-s2b")))]
     {
+        Err(TransportError::DisarmedBuild)
+    }
+}
+
+/// Reconstruct the HD allocation order at S2b only. `legacy` selects the
+/// historical one-page allocation for comparison. No command is constructed.
+/// The returned addresses belong to this probe, never to the historical dispatch.
+/// All resources have been released before returning.
+pub fn run_s2b_hd_layout(
+    legacy: bool,
+) -> Result<(S2bReport, Vec<ResourceAllocReport>), TransportError> {
+    #[cfg(all(target_os = "macos", feature = "live-iogpu-s2b"))]
+    {
+        iokit::run_s2b_inner(Some(if legacy {
+            0x4000
+        } else {
+            crate::wire::G13_STATE_BYTES
+        }))
+    }
+    #[cfg(not(all(target_os = "macos", feature = "live-iogpu-s2b")))]
+    {
+        let _ = legacy;
         Err(TransportError::DisarmedBuild)
     }
 }
@@ -4104,7 +4467,51 @@ pub fn run_live_kir_batch(
 ) -> Result<LiveBatchReport, TransportError> {
     #[cfg(all(target_os = "macos", feature = "live-iogpu-s3"))]
     {
-        iokit::run_live_kir_batch_inner(global_init, kernels, timed_iters, None, &verify)
+        let Some(arena) = kernels.iter().find_map(|k| k.module_arena.as_ref()) else {
+            return iokit::run_live_kir_batch_inner(
+                global_init,
+                kernels,
+                timed_iters,
+                None,
+                &verify,
+            );
+        };
+        // One allocation is restored for every slot. Never reuse an image
+        // across candidates with different module data or indirect arguments.
+        if &arena.image[arena.dynamic.clone()] != global_init
+            || kernels.iter().any(|k| {
+                k.module_arena
+                    .as_ref()
+                    .is_none_or(|a| a.image != arena.image || a.dynamic != arena.dynamic)
+            })
+        {
+            return Err(TransportError::PreSubmitRejected(
+                "incompatible batch module images".into(),
+            ));
+        }
+        let mut report = iokit::run_live_kir_batch_inner(
+            &arena.image,
+            kernels,
+            timed_iters,
+            None,
+            &|i, out| {
+                kernels[i]
+                    .module_arena
+                    .as_ref()
+                    .is_some_and(|a| a.output(out).is_ok_and(|data| verify(i, data)))
+            },
+        )?;
+        for (k, result) in kernels.iter().zip(&mut report.results) {
+            if let Some(a) = &k.module_arena {
+                result.guards_ok &= a.output(&result.output_global).is_ok();
+                result.output_global = result
+                    .output_global
+                    .get(a.dynamic.clone())
+                    .unwrap_or_default()
+                    .to_vec();
+            }
+        }
+        Ok(report)
     }
     #[cfg(not(all(target_os = "macos", feature = "live-iogpu-s3")))]
     {
@@ -4119,6 +4526,11 @@ pub(crate) fn run_session(
     kernels: &[LiveKernelInput],
     stream: &crate::session::Stream,
 ) -> Result<(), TransportError> {
+    if kernels.iter().any(|k| k.module_arena.is_some()) {
+        return Err(TransportError::PreSubmitRejected(
+            "persistent sessions require flat storage".into(),
+        ));
+    }
     iokit::run_live_kir_batch_inner(data, kernels, 0, Some(stream), &|_, _| false).map(|_| ())
 }
 
@@ -4240,4 +4652,49 @@ mod tests {
             assert!(check_resource_extent("global", requested, &bad).is_err());
         }
     }
+}
+
+#[test]
+fn bound_arena_protects_lock_constants_params_and_static_outputs() {
+    let mut arena = ModuleArena::pack(vec![8; 5], &[7; 3], &[1; 16], vec![6; 180], true);
+    let (params, offsets) = arena.fields();
+    assert_eq!(offsets, [0, 8, 16]);
+    assert_eq!(uniform_offset(params, 0).expect("params"), 768);
+    assert_eq!(uniform_offset(params, 8).expect("globals"), 0);
+    assert_eq!(uniform_offset(params, 16).expect("constants"), 512);
+    let mut output = arena.image().to_vec();
+    output[0] = 42;
+    output[256] = 2;
+    assert!(arena.output(&output).is_err());
+    arena.record_simulation(&output).expect("valid output");
+    assert_eq!(arena.output(&output).expect("user data")[0], 2);
+    for off in [272, 508, 512, 768] {
+        output[off] ^= 1;
+        assert!(arena.record_simulation(&output).is_err());
+        assert!(arena.output(&output).is_err());
+        output[off] ^= 1;
+    }
+}
+
+#[test]
+fn frame_bounds_exclude_constants_and_reject_overflow() {
+    let arena = || ModuleArena::pack(vec![], &[2; 16], &[7; 16], vec![8; 8], true);
+    assert!(
+        arena()
+            .with_scratch(u32::MAX - 3, 0, [2, 1, 1], [32, 1, 1])
+            .is_err()
+    );
+    assert!(arena().with_scratch(4, 4, [1; 3], [0, 1, 1]).is_err());
+    let mut image = arena()
+        .with_scratch(16, 128, [2, 1, 1], [32, 1, 1])
+        .expect("frames");
+    let start = image.protected_end;
+    assert_eq!(image.image.len() - start, 2 * (128 + 32 * 16));
+    let mut output = image.image().to_vec();
+    output[start..].fill(42);
+    image.record_simulation(&output).expect("scratch writes");
+    assert_eq!(image.output(&output).expect("public data"), &[7; 16]);
+    output[start - 1] = 1;
+    assert!(image.record_simulation(&output).is_err());
+    assert!(image.output(&output).is_err());
 }

@@ -5,7 +5,7 @@
 //! - ReEvo / EoH: `thought`+code pairs and contrastive winner-vs-loser verbal-gradient packets
 //! - CodeEvolve / Promptbreeder: per-island stagnation tracking (`"mode":"refine"|"explore"`)
 
-use agx_codegen::OptLevel;
+use crate::LevelArg;
 use agx_iogpu::transport::{LiveKernelInput, MAX_LIVE_BATCH_KERNELS};
 use kir::interp::FloatMode;
 use std::fmt::Write as _;
@@ -33,7 +33,7 @@ fn cmd_archive_init(args: &[String]) -> ExitCode {
     let mut kernel_name: Option<&str> = None;
     let mut islands: usize = 3;
     let mut g13_mode = true;
-    let mut opt_level = OptLevel::O2 { unroll_factor: 4 };
+    let mut level = LevelArg::default();
 
     let mut i = 0;
     while i < args.len() {
@@ -64,8 +64,11 @@ fn cmd_archive_init(args: &[String]) -> ExitCode {
             }
             "--g13" => g13_mode = true,
             "--ptx" => g13_mode = false,
-            "--O0" => opt_level = OptLevel::O0,
-            "--O2" => opt_level = OptLevel::O2 { unroll_factor: 4 },
+            flag if flag.starts_with("--O") => {
+                if !level.set(flag) {
+                    return ExitCode::FAILURE;
+                }
+            }
             other if dir.is_none() && !other.starts_with('-') => dir = Some(other),
             other => {
                 println!("{}", err_json("args", &format!("unknown flag `{other}`")));
@@ -134,7 +137,7 @@ fn cmd_archive_init(args: &[String]) -> ExitCode {
         Ok(seed) => seed,
         Err(e) => return fail(e),
     };
-    let entry = match archive::initialize(archive_dir, &seed, &case, mode, opt_level, islands) {
+    let entry = match archive::initialize(archive_dir, &seed, &case, mode, level.level(), islands) {
         Ok(entry) => entry,
         Err(e) => return fail(e),
     };
@@ -153,7 +156,7 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
     let mut kernel_name: Option<&str> = None;
     let mut island_opt: Option<usize> = None;
     let mut g13_mode = true;
-    let mut opt_level = OptLevel::O2 { unroll_factor: 4 };
+    let mut level = LevelArg::default();
     let mut live_run = false;
     let mut live_iters: u32 = 16;
 
@@ -182,8 +185,11 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
             }
             "--g13" => g13_mode = true,
             "--ptx" => g13_mode = false,
-            "--O0" => opt_level = OptLevel::O0,
-            "--O2" => opt_level = OptLevel::O2 { unroll_factor: 4 },
+            flag if flag.starts_with("--O") => {
+                if !level.set(flag) {
+                    return ExitCode::FAILURE;
+                }
+            }
             "--live" => live_run = true,
             "--iters" => {
                 i += 1;
@@ -254,7 +260,7 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
     let total = candidates.len();
 
     let measure = if live_run { MAX_LIVE_BATCH_KERNELS } else { 0 };
-    let round = match archive.prepare(candidates, kernel_name, opt_level, island_opt, measure) {
+    let round = match archive.prepare(candidates, kernel_name, level.level(), island_opt, measure) {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
@@ -265,12 +271,13 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
         let c = round.case();
         let mut live_inputs = Vec::with_capacity(novel_valid.len());
         for ev in novel_valid {
-            let (tmpl, rebase) = &ev.uniform_template;
+            let kir_eval::LaunchBindings(tmpl, rebase, arena) = &ev.uniform_template;
             live_inputs.push(LiveKernelInput {
                 id: ev.id.clone(),
                 binary: ev.metrics.silicon.clone(),
                 grid: c.launch().grid,
                 block: c.launch().block,
+                module_arena: arena.clone(),
                 uniform_template: tmpl.clone(),
                 rebase_offsets: rebase.clone(),
             });

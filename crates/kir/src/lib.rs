@@ -4,12 +4,23 @@ pub mod builder;
 pub mod interp;
 pub mod ir;
 mod opt;
+pub mod printf;
 pub mod ptx;
 mod softfloat;
 mod text;
+pub mod texture;
 mod verify;
 
 use std::fmt;
+
+/// Compiler effort, independent of arithmetic permissions and launch mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum OptimizationTier {
+    O1,
+    #[default]
+    O2,
+    O3,
+}
 
 /// An IR, lowering, or execution error.
 #[derive(Clone, Debug, Eq, PartialEq)]

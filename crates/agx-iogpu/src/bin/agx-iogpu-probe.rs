@@ -12,7 +12,7 @@ use std::{env, thread};
 
 use agx_iogpu::transport::{
     ResourceAllocReport, run_d1_vecadd_soak, run_d2_ptx_and_shared, run_s1_readonly,
-    run_s2_objects_only, run_s2b_resources_only, run_s3_write_magic,
+    run_s2_objects_only, run_s2b_hd_layout, run_s2b_resources_only, run_s3_write_magic,
 };
 
 fn print_resource(r: &ResourceAllocReport) {
@@ -81,8 +81,12 @@ fn run_worker(stage: &str) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        "s2b" => match run_s2b_resources_only() {
-            Ok(rep) => {
+        "s2b" | "s2b-hd" | "s2b-hd-legacy" => match if stage != "s2b" {
+            run_s2b_hd_layout(stage == "s2b-hd-legacy")
+        } else {
+            run_s2b_resources_only().map(|rep| (rep, vec![]))
+        } {
+            Ok((rep, controls)) => {
                 println!(
                     "S2b PASS (sel 9/10 resources + full kernel-order teardown, zero GPU work):"
                 );
@@ -104,6 +108,9 @@ fn run_worker(stage: &str) -> ExitCode {
                     rep.s2.shmem_id, rep.s2.shmem_length, rep.s2.shmem_cpu_va
                 );
                 print_resource(&rep.data_buffer);
+                for control in &controls {
+                    print_resource(control);
+                }
                 print_resource(&rep.usc_code_heap);
                 print_resource(&rep.pipeline_heap);
                 println!(
@@ -240,7 +247,9 @@ fn run_worker(stage: &str) -> ExitCode {
             }
         },
         other => {
-            eprintln!("usage: agx-iogpu-probe <s1|s2|s2b|s3|d1|d2> (unknown stage `{other}`)");
+            eprintln!(
+                "usage: agx-iogpu-probe <s1|s2|s2b|s2b-hd|s2b-hd-legacy|s3|d1|d2> (unknown stage `{other}`)"
+            );
             ExitCode::FAILURE
         }
     }

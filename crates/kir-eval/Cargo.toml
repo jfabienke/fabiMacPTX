@@ -11,6 +11,7 @@ description = "Offline KIR case evaluation, equivalence and G13 differential sim
 kir = { path = "../kir" }
 kir-runtime = { path = "../kir-runtime" }
 agx-codegen = { path = "../agx-codegen" }
+agx-iogpu = { path = "../agx-iogpu" }
 
 [lints]
 workspace = true

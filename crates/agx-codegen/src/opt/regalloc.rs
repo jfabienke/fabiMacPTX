@@ -335,16 +335,18 @@ pub fn allocate_and_emit_with_options(
     let mut items: Vec<EmitItem> = Vec::new();
     let mut block_starts: Vec<usize> = Vec::with_capacity(prog.blocks.len());
     let mut pending_reg_slot: [Option<u8>; 128] = [None; 128];
-    let mut pending_mask: u8 = 0;
+    // rr8 waits before reusing a logical slot (at most four per physical
+    // group). Batch and dual policies use one logical slot per physical group.
+    let mut pending_count = [0u8; 8];
     let mut next_slot: u8 = 0;
 
     let wait_slot = |slot: u8,
                      items: &mut Vec<EmitItem>,
                      pending_reg_slot: &mut [Option<u8>; 128],
-                     pending_mask: &mut u8| {
-        if (*pending_mask & (1u8 << slot)) != 0 {
+                     pending_count: &mut [u8; 8]| {
+        if pending_count[usize::from(slot)] != 0 {
             items.push(EmitItem::Real(AgxInst::Wait { slot }));
-            *pending_mask &= !(1u8 << slot);
+            pending_count[usize::from(slot)] = 0;
             for e in pending_reg_slot.iter_mut() {
                 if *e == Some(slot) {
                     *e = None;
@@ -355,19 +357,36 @@ pub fn allocate_and_emit_with_options(
 
     let wait_all = |items: &mut Vec<EmitItem>,
                     pending_reg_slot: &mut [Option<u8>; 128],
-                    pending_mask: &mut u8| {
+                    pending_count: &mut [u8; 8]| {
         for s in 0..8u8 {
-            wait_slot(s, items, pending_reg_slot, pending_mask);
+            wait_slot(s, items, pending_reg_slot, pending_count);
         }
     };
 
     let ensure_reg = |r: Reg,
                       items: &mut Vec<EmitItem>,
                       pending_reg_slot: &mut [Option<u8>; 128],
-                      pending_mask: &mut u8| {
+                      pending_count: &mut [u8; 8]| {
         if let Some(s) = pending_reg_slot[usize::from(r.index)] {
-            wait_slot(s, items, pending_reg_slot, pending_mask);
+            wait_slot(s, items, pending_reg_slot, pending_count);
         }
+    };
+
+    let mut issue = |items: &mut Vec<EmitItem>,
+                     pending_reg_slot: &mut [Option<u8>; 128],
+                     pending_count: &mut [u8; 8]| {
+        let (mask, limit) = match scoreboard_policy {
+            ScoreboardPolicy::RoundRobin => (7, 1),
+            ScoreboardPolicy::BatchSlotZero => (0, 8),
+            ScoreboardPolicy::DualSlot => (1, 8),
+        };
+        let slot = next_slot & mask;
+        next_slot = next_slot.wrapping_add(1);
+        if pending_count[usize::from(slot)] >= limit {
+            wait_slot(slot, items, pending_reg_slot, pending_count);
+        }
+        pending_count[usize::from(slot)] += 1;
+        slot
     };
 
     let mut uses = Vec::with_capacity(3);
@@ -393,7 +412,7 @@ pub fn allocate_and_emit_with_options(
                     map_r(vr),
                     &mut items,
                     &mut pending_reg_slot,
-                    &mut pending_mask,
+                    &mut pending_count,
                 );
             }
             if let Some(d) = vinst.def() {
@@ -401,18 +420,18 @@ pub fn allocate_and_emit_with_options(
                     map_r(d),
                     &mut items,
                     &mut pending_reg_slot,
-                    &mut pending_mask,
+                    &mut pending_count,
                 );
             }
 
             match vinst {
                 VInst::Nop => {}
                 VInst::ThreadgroupBarrier => {
-                    wait_all(&mut items, &mut pending_reg_slot, &mut pending_mask);
+                    wait_all(&mut items, &mut pending_reg_slot, &mut pending_count);
                     items.push(EmitItem::Real(AgxInst::ThreadgroupBarrier));
                 }
                 VInst::MemoryBarrier { scope } => {
-                    wait_all(&mut items, &mut pending_reg_slot, &mut pending_mask);
+                    wait_all(&mut items, &mut pending_reg_slot, &mut pending_count);
                     items.push(EmitItem::Real(AgxInst::MemoryBarrier { scope }));
                 }
                 VInst::MovImm32 { dst, imm } => {
@@ -445,6 +464,15 @@ pub fn allocate_and_emit_with_options(
                         dst: map_r(dst),
                         a: map_r(a),
                         shift,
+                    }));
+                }
+                VInst::Word { op, dst, a, b, c } => {
+                    items.push(EmitItem::Real(AgxInst::Word {
+                        op,
+                        dst: map_r(dst),
+                        a: map_r(a),
+                        b: map_r(b),
+                        c: map_r(c),
                     }));
                 }
                 VInst::IMad { dst, a, b, c } => {
@@ -485,28 +513,7 @@ pub fn allocate_and_emit_with_options(
                     format,
                 } => {
                     let phys_dst = map_r(dst);
-                    let slot = match scoreboard_policy {
-                        ScoreboardPolicy::RoundRobin => {
-                            let s = next_slot & 7;
-                            next_slot = next_slot.wrapping_add(1) & 7;
-                            wait_slot(s, &mut items, &mut pending_reg_slot, &mut pending_mask);
-                            s
-                        }
-                        ScoreboardPolicy::BatchSlotZero => {
-                            if let Some(s) = pending_reg_slot[usize::from(phys_dst.index)] {
-                                wait_slot(s, &mut items, &mut pending_reg_slot, &mut pending_mask);
-                            }
-                            0
-                        }
-                        ScoreboardPolicy::DualSlot => {
-                            if let Some(s) = pending_reg_slot[usize::from(phys_dst.index)] {
-                                wait_slot(s, &mut items, &mut pending_reg_slot, &mut pending_mask);
-                            }
-                            let s = next_slot & 1;
-                            next_slot = next_slot.wrapping_add(1) & 1;
-                            s
-                        }
-                    };
+                    let slot = issue(&mut items, &mut pending_reg_slot, &mut pending_count);
                     items.push(EmitItem::Real(AgxInst::DeviceLoad {
                         dst: phys_dst,
                         base: map_base(base),
@@ -516,7 +523,6 @@ pub fn allocate_and_emit_with_options(
                         scoreboard: slot,
                     }));
                     pending_reg_slot[usize::from(phys_dst.index)] = Some(slot);
-                    pending_mask |= 1u8 << slot;
                 }
                 VInst::DeviceStore {
                     src,
@@ -525,20 +531,7 @@ pub fn allocate_and_emit_with_options(
                     shift,
                     format,
                 } => {
-                    let slot = match scoreboard_policy {
-                        ScoreboardPolicy::RoundRobin => {
-                            let s = next_slot & 7;
-                            next_slot = next_slot.wrapping_add(1) & 7;
-                            wait_slot(s, &mut items, &mut pending_reg_slot, &mut pending_mask);
-                            s
-                        }
-                        ScoreboardPolicy::BatchSlotZero => 0,
-                        ScoreboardPolicy::DualSlot => {
-                            let s = next_slot & 1;
-                            next_slot = next_slot.wrapping_add(1) & 1;
-                            s
-                        }
-                    };
+                    let slot = issue(&mut items, &mut pending_reg_slot, &mut pending_count);
                     items.push(EmitItem::Real(AgxInst::DeviceStore {
                         src: map_r(src),
                         base: map_base(base),
@@ -547,7 +540,6 @@ pub fn allocate_and_emit_with_options(
                         format,
                         scoreboard: slot,
                     }));
-                    pending_mask |= 1u8 << slot;
                 }
                 VInst::LocalLoad {
                     dst,
@@ -575,7 +567,7 @@ pub fn allocate_and_emit_with_options(
         }
 
         // Wait on all pending scoreboard slots at block exit before branching or stopping.
-        wait_all(&mut items, &mut pending_reg_slot, &mut pending_mask);
+        wait_all(&mut items, &mut pending_reg_slot, &mut pending_count);
 
         match block.term {
             VTerm::Stop => items.push(EmitItem::Real(AgxInst::Stop)),

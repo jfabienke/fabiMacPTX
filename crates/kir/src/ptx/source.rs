@@ -1,3 +1,4 @@
+mod link;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ pub struct TextEntry<'a> {
     params: Vec<&'a str>,
     body: Vec<&'a str>,
     objects: Vec<Object>,
+    functions: Arc<Vec<Vec<&'a str>>>,
 }
 
 impl TextEntry<'_> {
@@ -21,10 +23,18 @@ impl TextEntry<'_> {
     ///
     /// Returns an error for an invalid declaration or unsupported source syntax.
     pub fn parse(&self) -> Result<Entry, Error> {
+        let mut entry = self.parse_body()?;
+        // Reserve storage once, including calls inside inlined destructors.
+        link::heap::lower(&mut entry)?;
+        Ok(entry)
+    }
+
+    fn parse_body(&self) -> Result<Entry, Error> {
         let params = split(&self.params, ",")
             .into_iter()
             .map(|param| object(param, Space::Param))
             .collect::<Result<Vec<_>, _>>()?;
+        let mut prototypes = HashMap::new();
         let mut objects = self.objects.clone();
         let mut registers = Vec::new();
         let mut body = Vec::new();
@@ -65,7 +75,17 @@ impl TextEntry<'_> {
                     if stmt.is_empty() {
                         continue;
                     }
-                    if stmt[0] == ".reg" {
+                    if stmt[0] == ".callprototype" {
+                        let Some(Item::Label(name)) = body.pop() else {
+                            return Err(error("missing call prototype label"));
+                        };
+                        if prototypes
+                            .insert(name, link::signature(&stmt[1..])?)
+                            .is_some()
+                        {
+                            return Err(error("duplicate call prototype"));
+                        }
+                    } else if stmt[0] == ".reg" {
                         for mut reg in parse_registers(&stmt[1..])? {
                             reg.name = names.declare(&reg.name)?;
                             registers.push(reg);
@@ -80,14 +100,18 @@ impl TextEntry<'_> {
                 }
             }
         }
-        Ok(Entry {
+        let mut entry = Entry {
             name: self.name.to_owned(),
             address_bits: self.address_bits,
             params,
             objects,
             registers,
             body,
-        })
+        };
+        if !self.functions.is_empty() {
+            link::resolve(&mut entry, &self.functions, &prototypes)?;
+        }
+        Ok(entry)
     }
 }
 
@@ -103,6 +127,7 @@ pub fn text_entries(source: &str) -> Result<Vec<TextEntry<'_>>, Error> {
         .find(|pair| pair[0] == ".address_size")
         .map_or(Ok(64), |pair| number(pair[1]))?;
     let mut entries = Vec::new();
+    let mut functions = Vec::new();
     let mut objects = Vec::new();
     let mut cursor = 0;
     while let Some(&token) = tokens.get(cursor) {
@@ -126,6 +151,7 @@ pub fn text_entries(source: &str) -> Result<Vec<TextEntry<'_>>, Error> {
                 params: tokens[start + 1..params_end].to_vec(),
                 body: tokens[body_start + 1..end].to_vec(),
                 objects: Vec::new(),
+                functions: Arc::default(),
             });
             cursor = end + 1;
         } else if token == ".func" {
@@ -133,9 +159,11 @@ pub fn text_entries(source: &str) -> Result<Vec<TextEntry<'_>>, Error> {
                 .iter()
                 .position(|&s| matches!(s, "{" | ";"))
             {
+                let begin = cursor + 1;
                 cursor += offset;
                 if tokens[cursor] == "{" {
                     cursor = closing(&tokens, cursor, "{", "}")?;
+                    functions.push(tokens[begin..=cursor].to_vec());
                 }
             }
             cursor += 1;
@@ -157,8 +185,10 @@ pub fn text_entries(source: &str) -> Result<Vec<TextEntry<'_>>, Error> {
             cursor += 1;
         }
     }
+    let functions = Arc::new(functions);
     for entry in &mut entries {
         entry.objects = objects.clone();
+        entry.functions = Arc::clone(&functions);
     }
     Ok(entries)
 }

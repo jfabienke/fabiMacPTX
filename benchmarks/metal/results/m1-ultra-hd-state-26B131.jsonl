@@ -1,0 +1,2 @@
+{"tier":"O2","path":"kir","dispatches":1,"workload":"luma","n":2073600,"first_ns":135291,"compile_ns":40709,"bytes":112,"gprs":8,"hash":"320d3a836e8ca12f","verified":true}
+{"path":"iogpu","tier":"O2","guards":true,"rc_before":1,"state_nonzero_end":218205,"state_fault_line_changed":true,"workload":"luma","n":2073600,"reps":128,"gpu_ns":53459,"gpu_p90_ns":120833,"wall_ns":329000,"verified":true,"rc":1}

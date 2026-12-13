@@ -15,7 +15,7 @@ if not 1 <= args.rounds <= 100 or not 1 <= args.iters <= 128:
     parser.error("expected 1..100 rounds and 1..128 iterations")
 
 if args.live and args.workload is None:
-    parser.error("select one workload for live testing to avoid replaying the failed matrix")
+    parser.error("select one live workload or use direct.py for the matched suite")
 if args.workload:
     names = [args.workload]
 for i in range(args.rounds):

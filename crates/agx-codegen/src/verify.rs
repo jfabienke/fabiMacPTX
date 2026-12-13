@@ -79,6 +79,7 @@ pub enum VerifyError {
         pc: usize,
         pending_mask: u8,
     },
+    InvalidRegion,
     /// Branch target is out of bounds or does not land on an instruction boundary.
     InvalidBranchTarget {
         pc: usize,
@@ -120,6 +121,10 @@ impl fmt::Display for VerifyError {
             Self::PendingMemoryAtStop { pc, pending_mask } => write!(
                 f,
                 "at +{pc:#x}: `stop` reached with pending scoreboard mask {pending_mask:#04x}"
+            ),
+            Self::InvalidRegion => write!(
+                f,
+                "unbalanced execution mask, invalid loop, or outstanding memory at region boundary"
             ),
             Self::InvalidBranchTarget { pc, target } => {
                 write!(f, "at +{pc:#x}: invalid branch target {target:#x}")
@@ -230,6 +235,7 @@ pub fn verify_program(
         return Err(VerifyError::MissingStopTerminator);
     }
 
+    crate::flow::links(insts).map_err(|_| VerifyError::InvalidRegion)?;
     // Pass 2: scoreboard hazard tracking, bounds checking, and branch target validation.
     let mut pending_reg_slot: [Option<u8>; 128] = [None; 128];
     let mut pending_slot_mask: u8 = 0;
@@ -240,8 +246,19 @@ pub fn verify_program(
     pc = 0;
     for &inst in insts {
         let len = inst.byte_len();
+        if inst.is_region() && pending_slot_mask != 0 {
+            return Err(VerifyError::InvalidRegion);
+        }
         match inst {
-            AgxInst::Nop | AgxInst::ThreadgroupBarrier | AgxInst::MemoryBarrier { .. } => {}
+            AgxInst::LoopHead | AgxInst::EndMask => {}
+            AgxInst::Mask { test, .. } | AgxInst::Repeat { test } => {
+                check_reg_use(pc, test, &pending_reg_slot, &mut max_gpr)?
+            }
+            AgxInst::WarpSync { mask } => check_reg_use(pc, mask, &pending_reg_slot, &mut max_gpr)?,
+            AgxInst::Trap
+            | AgxInst::Nop
+            | AgxInst::ThreadgroupBarrier
+            | AgxInst::MemoryBarrier { .. } => {}
             AgxInst::Stop => {
                 if pending_slot_mask != 0 {
                     return Err(VerifyError::PendingMemoryAtStop {
@@ -275,7 +292,9 @@ pub fn verify_program(
                 )?;
                 check_reg_use(pc, dst, &pending_reg_slot, &mut max_gpr)?;
             }
-            AgxInst::IShl { dst, a, .. } => {
+            AgxInst::FUnary { dst, src: a, .. }
+            | AgxInst::Warp { dst, src: a, .. }
+            | AgxInst::IShl { dst, a, .. } => {
                 check_reg_use(pc, a, &pending_reg_slot, &mut max_gpr)?;
                 check_reg_use(pc, dst, &pending_reg_slot, &mut max_gpr)?;
             }
@@ -303,7 +322,9 @@ pub fn verify_program(
                 check_reg_use(pc, b, &pending_reg_slot, &mut max_gpr)?;
                 check_reg_use(pc, dst, &pending_reg_slot, &mut max_gpr)?;
             }
-            AgxInst::IMad { dst, a, b, c } | AgxInst::FFma { dst, a, b, c } => {
+            AgxInst::Word { dst, a, b, c, .. }
+            | AgxInst::IMad { dst, a, b, c }
+            | AgxInst::FFma { dst, a, b, c } => {
                 check_reg_use(pc, a, &pending_reg_slot, &mut max_gpr)?;
                 check_reg_use(pc, b, &pending_reg_slot, &mut max_gpr)?;
                 check_reg_use(pc, c, &pending_reg_slot, &mut max_gpr)?;
@@ -370,6 +391,21 @@ pub fn verify_program(
                 )?;
                 check_reg_use(pc, index, &pending_reg_slot, &mut max_gpr)?;
                 pending_slot_mask |= 1u8 << scoreboard;
+            }
+            AgxInst::Atomic {
+                dst, address, src, ..
+            } => {
+                if address.size == crate::RegSize::Bits32 {
+                    if limits.shared_memory_bytes == 0 {
+                        return Err(VerifyError::SharedMemoryNotDeclared { pc });
+                    }
+                    uses_shared = true;
+                }
+                for reg in [address, src, dst] {
+                    check_reg_use(pc, reg, &pending_reg_slot, &mut max_gpr)?;
+                }
+                pending_reg_slot[usize::from(dst.index)] = Some(0);
+                pending_slot_mask |= 1;
             }
             AgxInst::LocalLoad { dst, offset, .. } => {
                 if limits.shared_memory_bytes == 0 {

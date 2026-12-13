@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Compact JSON test-case loader, buffer packer, and ULP comparator for KIR kernels.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kir::interp::Launch;
-use kir::ir::{Kernel, Space, Type};
+use kir::ir::{Kernel, Op, Space, Type};
 
 use crate::json::{self, Val};
 
@@ -35,12 +36,111 @@ struct CaseData {
     buffers: BTreeMap<String, (u64, usize)>,
     buffer_formats: BTreeMap<String, CheckFormat>,
     global_init: Vec<u8>,
+    globals: BTreeMap<String, Vec<u8>>,
+    check_globals: BTreeMap<String, Vec<u8>>,
+    grid_sync: Option<String>,
     params_raw: Vec<Val>,
     check: Option<CheckSpec>,
     raw_json: String,
 }
 
 impl CaseSpec {
+    /// Specialize the two CUDA environment words from the same arena layout
+    /// used by the interpreter and compiled program. A serial simulator cannot
+    /// guarantee progress for a cooperative grid containing multiple CTAs.
+    pub(crate) fn bind_grid_sync<'a>(
+        &self,
+        module: &kir::ir::Module,
+        kernel: &'a Kernel,
+    ) -> Result<Cow<'a, Kernel>, String> {
+        let Some(name) = &self.data.grid_sync else {
+            return Ok(Cow::Borrowed(kernel));
+        };
+        if self.launch.grid != [1, 1, 1] {
+            return Err("grid_sync requires a single CTA".into());
+        }
+        let &(offset, 8) = self.buffers().get(name).ok_or("unknown grid_sync buffer")? else {
+            return Err("grid_sync requires eight bytes".into());
+        };
+        if self.initial_memory()[offset as usize..][..8] != [0; 8] {
+            return Err("grid_sync must be zero initialized".into());
+        }
+        let mem = kir::interp::static_memory(module).map_err(|e| e.to_string())?;
+        let ptr = (mem.global.len().next_multiple_of(256) as u64)
+            .checked_add(offset)
+            .ok_or("grid_sync pointer overflow")?;
+        if ptr == 0 {
+            return Err("grid_sync must have a nonzero arena offset".into());
+        }
+        let mut bound = kernel.clone();
+        let mut seen = [false; 2];
+        for inst in bound.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+            if let Op::EnvReg(i @ (1 | 2)) = inst.op {
+                seen[usize::from(i - 1)] = true;
+                inst.op = Op::Const(if i == 1 { ptr >> 32 } else { ptr & 0xffff_ffff });
+            }
+        }
+        if seen != [true; 2] {
+            return Err("grid_sync requires envreg1 and envreg2".into());
+        }
+        Ok(Cow::Owned(bound))
+    }
+
+    // A linked function can access a symbol through a pointer even when
+    // the selected kernel has no direct reference to the declaration.
+    fn global_range(
+        module: &kir::ir::Module,
+        name: &str,
+        size: usize,
+    ) -> Result<std::ops::Range<usize>, String> {
+        let mut matches = module
+            .kernels
+            .iter()
+            .flat_map(|k| &k.data)
+            .filter(|d| d.space == Space::Global && d.name == name);
+        let sym = matches
+            .next()
+            .ok_or_else(|| format!("unknown global: {name}"))?;
+        if sym.size != size || matches.any(|d| d.offset != sym.offset || d.size != size) {
+            return Err(format!("ambiguous global or invalid binding size: {name}"));
+        }
+        let start = sym.offset as usize;
+        Ok(start..start.checked_add(size).ok_or("global offset overflow")?)
+    }
+
+    pub(crate) fn static_memory(
+        &self,
+        module: &kir::ir::Module,
+    ) -> Result<kir::interp::StaticMemory, String> {
+        let mut mem = kir::interp::static_memory(module).map_err(|e| e.to_string())?;
+        for (name, bytes) in &self.data.globals {
+            let range = Self::global_range(module, name, bytes.len())?;
+            mem.global
+                .get_mut(range)
+                .ok_or("global outside static memory")?
+                .copy_from_slice(bytes);
+        }
+        Ok(mem)
+    }
+
+    pub(crate) fn verify_globals(
+        &self,
+        module: &kir::ir::Module,
+        image: &[u8],
+    ) -> Result<(), String> {
+        for (name, expected) in &self.data.check_globals {
+            let range = Self::global_range(module, name, expected.len())?;
+            let got = image.get(range).ok_or("missing global in output")?;
+            if let Some(i) = expected.iter().zip(got).position(|(a, b)| a != b) {
+                return Err(format!(
+                    "global {name} byte {i}: expected {}, got {}",
+                    expected[i], got[i]
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn launch(&self) -> Launch {
         self.launch
     }
@@ -82,8 +182,115 @@ pub struct CompareReport {
     pub first: Option<Mismatch>,
 }
 
+fn encode_texture(spec: &Val) -> Result<Vec<u8>, String> {
+    use kir::texture::{LINEAR, NORMALIZED, UINT, header};
+    let spec = spec.as_obj()?;
+    let shape = spec
+        .get("shape")
+        .ok_or("texture requires shape")?
+        .as_arr()?
+        .iter()
+        .map(Val::as_u32)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut flags = match spec
+        .get("filter")
+        .map(Val::as_str)
+        .transpose()?
+        .unwrap_or("point")
+    {
+        "point" => 0,
+        "linear" => LINEAR,
+        _ => return Err("unknown texture filter".into()),
+    };
+    match spec
+        .get("coordinates")
+        .map(Val::as_str)
+        .transpose()?
+        .unwrap_or("texel")
+    {
+        "texel" => (),
+        "normalized" => flags |= NORMALIZED,
+        _ => return Err("unknown texture coordinates".into()),
+    }
+    let values = match (spec.get("rgba_f32"), spec.get("rgba_u32")) {
+        (Some(arr), None) => arr.as_arr()?,
+        (None, Some(arr)) => {
+            flags |= UINT;
+            arr.as_arr()?
+        }
+        _ => return Err("texture requires exactly one of rgba_f32 or rgba_u32".into()),
+    };
+    let h = header(&shape, flags, values.len()).map_err(|e| e.to_string())?;
+    let mut out: Vec<u8> = h.into_iter().flat_map(u32::to_le_bytes).collect();
+    for value in values {
+        let bits = if flags & UINT != 0 {
+            value.as_u32()?
+        } else {
+            (value.as_f64()? as f32).to_bits()
+        };
+        out.extend_from_slice(&bits.to_le_bytes());
+    }
+    Ok(out)
+}
+
 fn decode_buf_spec(val: &Val) -> Result<(Vec<u8>, CheckFormat), String> {
     let obj = val.as_obj()?;
+    if let Some(spec) = obj.get("surface") {
+        let spec = spec.as_obj()?;
+        let shape = spec
+            .get("shape")
+            .ok_or("surface requires shape")?
+            .as_arr()?
+            .iter()
+            .map(Val::as_u32)
+            .collect::<Result<Vec<_>, _>>()?;
+        let data = spec
+            .get("bytes")
+            .ok_or("surface requires bytes")?
+            .as_arr()?;
+        let h = kir::texture::surface_header(&shape, data.len()).map_err(|e| e.to_string())?;
+        let mut bytes = h.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+        for b in data {
+            bytes.push(u8::try_from(b.as_u32()?).map_err(|_| "invalid surface byte")?);
+        }
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        return Ok((bytes, CheckFormat::U32));
+    }
+    if let Some(spec) = obj.get("texture") {
+        return Ok((encode_texture(spec)?, CheckFormat::U32));
+    }
+    if let Some(levels) = obj.get("mipmap") {
+        let levels = levels.as_arr()?;
+        if !(1..=25).contains(&levels.len()) {
+            return Err("invalid mipmap level count".into());
+        }
+        let mut bytes = [levels.len() as u32, 0, 0, kir::texture::MIP_TAG]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        bytes.resize(16 + 4 * levels.len(), 0);
+        let mut next = None;
+        for (i, spec) in levels.iter().enumerate() {
+            let level = encode_texture(spec)?;
+            let mut shape = [0u32; 4];
+            for (dst, word) in shape.iter_mut().zip(level.as_chunks::<4>().0) {
+                *dst = u32::from_le_bytes(*word);
+            }
+            if shape[3] >> 8 & 255 != 2
+                || shape[3] & kir::texture::UINT != 0
+                || next.is_some_and(|x| x != shape)
+            {
+                return Err(
+                    "mipmap requires matching 2D float levels with halved dimensions".into(),
+                );
+            }
+            next = Some([(shape[0] / 2).max(1), (shape[1] / 2).max(1), 1, shape[3]]);
+            let off = u32::try_from(bytes.len()).map_err(|_| "mipmap too large")?;
+            bytes[16 + 4 * i..20 + 4 * i].copy_from_slice(&off.to_le_bytes());
+            bytes.extend_from_slice(&level);
+        }
+        return Ok((bytes, CheckFormat::U32));
+    }
     if let Some(arr) = obj.get("f32") {
         let items = arr.as_arr()?;
         let mut out = Vec::with_capacity(items.len() * 4);
@@ -159,7 +366,22 @@ fn decode_buf_spec(val: &Val) -> Result<(Vec<u8>, CheckFormat), String> {
     }
     if let Some(z) = obj.get("zeros") {
         let n = usize::try_from(z.as_u64()?).map_err(|_| "zeros overflow".to_owned())?;
-        return Ok((vec![0u8; n], CheckFormat::U32));
+        let mut bytes = vec![0u8; n];
+        if let Some(patches) = obj.get("u32_at") {
+            for (index, value) in patches.as_obj()? {
+                let pos = index
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| i.checked_mul(4))
+                    .ok_or("invalid word index")?;
+                bytes
+                    .get_mut(pos..)
+                    .and_then(|b| b.get_mut(..4))
+                    .ok_or("word index outside buffer")?
+                    .copy_from_slice(&value.as_u32()?.to_le_bytes());
+            }
+        }
+        return Ok((bytes, CheckFormat::U32));
     }
     Err(
         "buffer spec requires one of f32, u32, f32_fill, f32_lin, u32_fill, u32_lin, zeros"
@@ -194,6 +416,17 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
         None => Launch::default().step_limit,
     };
 
+    let read_globals = |field: &str| -> Result<BTreeMap<String, Vec<u8>>, String> {
+        let mut globals = BTreeMap::new();
+        if let Some(data) = obj.get(field) {
+            for (name, value) in data.as_obj()? {
+                globals.insert(name.clone(), decode_buf_spec(value)?.0);
+            }
+        }
+        Ok(globals)
+    };
+    let globals = read_globals("globals")?;
+    let check_globals = read_globals("check_globals")?;
     let mut buffers = BTreeMap::new();
     let mut buffer_formats = BTreeMap::new();
     let mut global_init = Vec::new();
@@ -258,6 +491,13 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
             buffers,
             buffer_formats,
             global_init,
+            globals,
+            check_globals,
+            grid_sync: obj
+                .get("grid_sync")
+                .map(Val::as_str)
+                .transpose()?
+                .map(str::to_owned),
             params_raw,
             check,
             raw_json: json_text.to_owned(),
@@ -289,7 +529,21 @@ fn pack_params_inner(
             ));
         }
         let mut is_buf = false;
-        let bytes: Vec<u8> = if let Some(v) = obj.get("u32") {
+        let bytes: Vec<u8> = if let Some(v) = obj.get("bytes") {
+            v.as_arr()?
+                .iter()
+                .map(|b| {
+                    u8::try_from(b.as_u64()?).map_err(|_| "parameter byte out of range".to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        } else if let Some(v) = obj.get("u8") {
+            vec![u8::try_from(v.as_u64()?).map_err(|_| "parameter out of u8 range")?]
+        } else if let Some(v) = obj.get("u16") {
+            u16::try_from(v.as_u64()?)
+                .map_err(|_| "parameter out of u16 range")?
+                .to_le_bytes()
+                .to_vec()
+        } else if let Some(v) = obj.get("u32") {
             v.as_u32()?.to_le_bytes().to_vec()
         } else if let Some(v) = obj.get("i32") {
             v.as_i32()?.to_le_bytes().to_vec()
@@ -317,7 +571,7 @@ fn pack_params_inner(
                 .to_vec()
         } else {
             return Err(format!(
-                "param `{}` requires one of u32, i32, f32, u64, buf",
+                "param `{}` requires one of u8, u16, u32, i32, f32, u64, bytes, buf",
                 desc.name
             ));
         };
@@ -356,12 +610,15 @@ pub fn pack_uniform_template(
     ntid_uniform_base: u8,
     case: &CaseSpec,
 ) -> Result<(Vec<u8>, Vec<usize>), String> {
+    if agx_codegen::requires_arena(kernel) {
+        return Err("module memory requires static bindings".into());
+    }
     let (param_bytes, rebase_offsets) = pack_params_inner(kernel, case, 0)?;
-    let out = kir_runtime::g13::uniforms(
+    let out = kir_runtime::g13::uniforms_for_launch(
         &param_bytes,
         uniform_regs,
         ntid_uniform_base,
-        case.launch.block,
+        case.launch,
     )?;
     Ok((out, rebase_offsets))
 }

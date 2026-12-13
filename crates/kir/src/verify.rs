@@ -454,6 +454,30 @@ pub(crate) fn signature(inst: &Inst, args: &[Type]) -> bool {
             args == expected && results == out.as_slice()
         }
         (Op::WarpBarrier, [Type::I32], []) => true,
+        (Op::Matrix(op, m), inputs, outputs) => {
+            use crate::ir::MatrixOp;
+            let ptr = matches!(
+                inputs.first(),
+                Some(Type::Ptr(Space::Global | Space::Shared | Space::Generic))
+            );
+            match op {
+                MatrixOp::Mma => {
+                    inputs == [m.input(), m.input(), m.output()] && outputs == [m.output()]
+                }
+                MatrixOp::StoreD => {
+                    ptr && inputs[1..] == [m.output(), Type::I32] && outputs.is_empty()
+                }
+                _ => {
+                    ptr && inputs[1..] == [Type::I32]
+                        && outputs
+                            == [if *op == MatrixOp::LoadC {
+                                m.output()
+                            } else {
+                                m.input()
+                            }]
+                }
+            }
+        }
         (Op::MovMatrix, [Type::I32], [Type::I32]) => true,
         (Op::Shuffle(_), [Type::I32, Type::I32, Type::I32, Type::I32], [Type::I32, Type::PRED]) => {
             true
@@ -478,6 +502,37 @@ pub(crate) fn signature(inst: &Inst, args: &[Type]) -> bool {
             [Type::Scalar(Scalar::F32), Type::I32],
             [Type::Scalar(Scalar::F32)],
         ) => matches!(kind, Alu::Min | Alu::Max | Alu::MinNan | Alu::MaxNan),
+        (
+            Op::SurfaceAddress(1 | 4 | 16),
+            [Type::I64, Type::I32, Type::I32, Type::I32],
+            [Type::Ptr(Space::Global)],
+        ) => true,
+        (Op::Sample(kind), [Type::I64, coords @ ..], [Type::Vector(4, out)]) => {
+            if *kind == crate::ir::Sample::Layered2 {
+                return *out == Scalar::F32
+                    && coords
+                        == [
+                            Type::Scalar(Scalar::F32),
+                            Type::Scalar(Scalar::F32),
+                            Type::I32,
+                        ];
+            }
+            let input = if kind.integer_coordinates() {
+                Scalar::I32
+            } else {
+                Scalar::F32
+            };
+            let result = if kind.integer_channels() {
+                Scalar::I32
+            } else {
+                Scalar::F32
+            };
+            *out == result
+                && coords.len()
+                    == kind.dimensions().next_power_of_two()
+                        + usize::from(*kind == crate::ir::Sample::Level2)
+                && coords.iter().all(|t| *t == Type::Scalar(input))
+        }
         (Op::OpaqueTexture(opcode), [Type::I64, inputs @ ..], [Type::Vector(4, out)]) => {
             if !opcode.starts_with("tex.")
                 || opcode.chars().any(char::is_whitespace)

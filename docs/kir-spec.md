@@ -139,7 +139,10 @@ Memory attributes are printed as `<scope> <order>`:
 | `activemask` | Bitmask of currently active warp lanes |
 | `match <all>` | Warp value match (`match.any` / `match.all`) |
 | `redux <kind> <signed>` | Warp synchronous reduction (`redux.sync`) |
+| `matrix <op> <format>` | Cooperative warp tile load, multiply-accumulate or store (see §6.1) |
 | `movmatrix` | Warp matrix transpose (`movmatrix.sync`) |
+| `sample <opcode>` | Typed read from a bound RGBA32 texture |
+| `surface_address <bytes>` | Bounds-checked global pointer for a 1, 4 or 16 byte surface access |
 | `texture <opcode>` | Opaque bindless texture lookup preserving full PTX opcode |
 | `opaque <opcode> <space\|->` | Opaque target-specific instruction (e.g., MMA/WMMA/LDMATRIX) |
 
@@ -162,6 +165,57 @@ Every lowered or parsed KIR module must pass the verifier before interpretation 
 - **Warp & CTA synchronization:** `warpbarrier` follows PTX `sm_70+` independent-thread-scheduling semantics (matching member masks rendezvous across divergent program points). CTA `barrier` tracks barrier IDs, participant counts, and predicate reductions (`popc`, `and`, `or`).
 - **IEEE-754 Softfloat (default):** `kir::softfloat` computes exact binary significands with a single rounding step after FMA for `f16`, `bf16`, `f32`, and `f64`, supporting `rne`/`rz`/`rm`/`rp`/`rna`, signed zero, gradual underflow, `ftz`, and `sat`.
 - **Opt-in Apple G13 Numeric Mode:** `kir` provides an opt-in G13 arithmetic mode matching Apple G13 hardware behavior (single-precision subnormal flush-before-rounding, half-precision subnormal preservation, canonical quiet NaNs, and G13 saturation/signed-zero rules) so `agx-codegen` silicon outputs can be verified bit-for-bit against the interpreter.
+
+### 6.1 Standalone G13 bindings
+
+These provisional conventions apply to standalone PTX evaluation and
+checked Direct IOGPU batches. See the [sample fixtures](../benchmarks/cuda/check_samples.py)
+for complete launch cases.
+
+- **Parameters.** Use `{"buf":"name"}` for a global buffer or `{"bytes":[...]}` for an exact by-value payload. Launch dimensions follow the parameter words. Region kernels that exceed 31 uniform words use an indirect parameter block.
+- **Module arena.** The CLI binds initialized globals, 256-byte-aligned dynamic data, protected status words, constants, optional indirect parameters and optional scratch. Pointers are byte offsets from the corresponding 64-bit base. The transport validates relocations and geometry, checks globals against simulation and rejects changes to protected bytes. Batched candidates share an initial image. Persistent Native KIR sessions still require flat storage.
+- **Isolated dispatch.** The allocation belongs exclusively to a single device until synchronized readback. Under this restriction the compiler can map system scope to device scope. Three words at constant base minus 12, 8 and 4 bytes provide a sequential consistency token, sticky fault flag and wide-atomic lock respectively. A trap retires the lane and sets the flag. The host rejects the dispatch before exposing output or timings. Raw binaries containing traps remain ineligible.
+- **Storage.** Small private arrays occupy lane registers. Excess register pressure uses indirect parameters and private frames indexed by the full 3D grid and block coordinates. Large shared arrays and shared matrix kernels use a separate device-backed region per CTA, with device fences at synchronization. The runner caps combined scratch at 256 MiB per dispatch. Native CTA reductions reserve a word below the cooperative-groups runtime’s top KiB of shared storage. Launches that overlap reserved data fail.
+- **Time.** In isolated G13 code, clock and global timer reads count KIR operations on the lane’s path, including terminators. The interpreter counts issued steps across the launch. Compare elapsed ticks only for a single converged warp. These values cannot measure hardware time.
+- **Synchronization.** Uncounted block reductions and sync use barrier zero. Async copies complete eagerly. The simulator checks warp rendezvous at a common instruction. Divergent-site rendezvous and cross-workgroup progress need separate qualification. Shared `mbarrier` uses an expected count N and a counter modulo 2N. Arrival returns the previous phase. Waits test that phase against the current one. Sleep hints use bounded backoff.
+- **Cooperative grid.** Environment registers default to zero. For one CTA, `"grid_sync":"sync"` binds `envreg1` and `envreg2` to the high and low words of a dedicated zeroed eight-byte buffer named `sync` at a nonzero arena offset. The evaluator specializes both execution paths with this address. Multi-CTA bindings are rejected.
+- **Arithmetic.** Masked G13 code expands binary64 arithmetic into integer operations, including single-rounding FMA and directed addition, subtraction, multiplication and division. Binary32 sine and cosine use fixed-point range reduction and FMA polynomials. They can differ from the CPU reference by a few ULP. Global relaxed f32 atomic adds retry compare-exchange with flushed subnormals. Round-toward-zero f32 addition preserves gradual underflow. Measure hardware error separately.
+- **Device calls.** Static UTF-8 `vprintf` formats accept up to three `%d` fields. The runner compares message multisets and rejects overflow beyond 1,024 records. Bind a graph condition handle to a writable global `u32`. The host consumes the value and schedules graph nodes.
+- **Linked calls.** The PTX frontend inlines device calls from the entry. Indirect calls select definitions matching the declared prototype. Handles start at one in module definition order, excluding declarations. Unknown or incompatible handles trap. A void scalar function with a single unconditional self-call can suspend 128 frames. Deeper recursion traps.
+- **Device heap.** The 64-bit standalone ABI reserves `__kir_heap` for kernels that allocate or free. Sixteen atomic occupancy words guard sixteen 64 KiB slots. Oversize requests, exhaustion, misaligned frees, foreign pointers and double frees trap. Freeing zero is a no-op. Each evaluation starts with a fresh image.
+- **Case globals.** Use `globals` to initialize a module symbol and `check_globals` to require its complete final contents on both execution paths. Sizes must match. For example, `{"zeros":64,"u32_at":{"3":9}}` places 9 at byte offset 12 in an otherwise zeroed buffer.
+
+The `matrix` operations are `load.a`, `load.b`, `load.c`, `mma` and `store.d`.
+All 32 lanes must participate. Memory operations use a uniform pointer and
+leading dimension in elements. A, C and D are row-major and B is column-major.
+The software implementation partitions rows and columns across lanes, then
+uses warp exchanges to accumulate in increasing K order. Fragment layout is
+internal to KIR. The arithmetic order can differ from a hardware tensor core.
+
+| Inputs | M × N × K | Accumulator |
+| --- | --- | --- |
+| `f16`, `bf16` | 16 × 16 × 16 | f32 |
+| `tf32` | 16 × 16 × 8 | f32 |
+| `u8` | 16 × 16 × 16 | wrapping i32 |
+| `f64` | 8 × 8 × 4 | f64 |
+
+A texture buffer starts with four little-endian words for width, height,
+depth and flags. Missing dimensions are one. The [sampler](../crates/kir/src/texture.rs)
+uses tightly packed, x-major RGBA32 texels and clamp-to-edge addressing.
+The case format accepts `texture.shape`, `rgba_f32` or `rgba_u32`, and optional
+`coordinates` (`texel` or `normalized`) and `filter` (`point` or `linear`).
+Integer channels require point filtering. Layered 2D reads use a third
+integer coordinate and interpolate only within that layer. Cubemaps use
+six normalized square faces ordered +X, −X, +Y, −Y, +Z, −Z with per-face
+clamping. For explicit LOD, bind `mipmap` to an array of 2D float texture
+specifications with successively halved dimensions. The sampler selects
+the nearest level and clamps to the available range. Bindless lookup tables
+store 64-bit arena offsets in the first two unsigned channels.
+
+A writable surface uses `{"surface":{"shape":[4,1],"bytes":[1,2,3,4]}}`.
+Shape counts bytes per row, rows per plane and planes. The header stores
+these three words and tag `0x4b530001`. Coordinates are byte x, row y and
+plane z. Misalignment or crossing a row or plane boundary traps.
 
 ---
 

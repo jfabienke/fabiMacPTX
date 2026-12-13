@@ -3,6 +3,7 @@ pub mod cross;
 mod dispatch;
 pub mod g13;
 pub use dispatch::{Argument, Buffer, Report};
+pub use kir::OptimizationTier;
 pub use kir::builder::{Binding, Dtype, Element, KernelBuilder, VerifiedKernel};
 pub use kir::interp::{FloatMode, Launch};
 
@@ -56,6 +57,12 @@ pub struct CompileOptions {
     /// Explicitly allow a single-use multiply and add to become one rounded FMA.
     pub contract: bool,
 }
+/// Explicit permission for rounding changes, independent of compilation effort.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NumericalOptions {
+    pub contract: bool,
+}
+
 impl Default for CompileOptions {
     fn default() -> Self {
         Self {
@@ -95,6 +102,7 @@ pub trait Backend {
 
 struct Compiled {
     source: VerifiedKernel,
+    tier: Option<OptimizationTier>,
     options: CompileOptions,
     program: VerifiedKernel,
     g13: Option<LoweredSiliconKernel>,
@@ -166,6 +174,44 @@ impl Backend for Device {
         kernel: &VerifiedKernel,
         options: CompileOptions,
     ) -> Result<Executable, Error> {
+        self.compile_inner(
+            kernel,
+            options.optimize.then_some(OptimizationTier::O2),
+            options,
+        )
+    }
+}
+
+impl Device {
+    /// Compile for the selected tier, preserving strict arithmetic by default.
+    pub fn compile_with_tier(
+        &self,
+        kernel: &VerifiedKernel,
+        tier: OptimizationTier,
+        options: NumericalOptions,
+    ) -> Result<Executable, Error> {
+        self.compile_inner(
+            kernel,
+            Some(tier),
+            CompileOptions {
+                optimize: true,
+                contract: options.contract,
+            },
+        )
+    }
+
+    fn compile_inner(
+        &self,
+        kernel: &VerifiedKernel,
+        tier: Option<OptimizationTier>,
+        options: CompileOptions,
+    ) -> Result<Executable, Error> {
+        if matches!(self.target, Target::Cpu(_)) && tier.is_some_and(|t| t != OptimizationTier::O2)
+        {
+            return Err(Error::Unsupported(
+                "the CPU interpreter supports only the default tier".into(),
+            ));
+        }
         let executable = |compiled| Executable {
             target: self.target,
             owner: self.owner.clone(),
@@ -176,7 +222,7 @@ impl Backend for Device {
         let mut cache = self.cache.borrow_mut();
         if let Some(i) = cache
             .iter()
-            .position(|v| v.options == options && v.source == *kernel)
+            .position(|v| v.tier == tier && v.options == options && v.source == *kernel)
             && let Some(hit) = cache.remove(i)
         {
             cache.push_front(hit.clone());
@@ -194,22 +240,32 @@ impl Backend for Device {
         {
             return Err(Error::Unsupported("G13 parameters exceed 112 bytes".into()));
         }
-        let program = options.prepare(kernel)?;
+        let program = if tier == Some(OptimizationTier::O1) && !options.contract {
+            kernel.clone()
+        } else {
+            options.prepare(kernel)?
+        };
         let g13 = if matches!(self.target, Target::Cpu(_)) {
             None
         } else {
-            if program.module().kernels.iter().any(|k| !k.data.is_empty()) {
+            if program
+                .module()
+                .kernels
+                .iter()
+                .any(agx_codegen::requires_arena)
+            {
                 return Err(Error::Unsupported("G13 static module data".into()));
             }
             // Only the portable pass may contract. The simulator and the CPU
             // reference must execute the same arithmetic policy.
-            let opt = if options.optimize {
-                OptLevel::Custom(OptTune {
+            let opt = match tier {
+                None => OptLevel::O0,
+                Some(OptimizationTier::O3) => OptLevel::O3 {
+                    schedule: None,
                     fp_policy: FpPolicy::Strict,
-                    ..Default::default()
-                })
-            } else {
-                OptLevel::O0
+                    scoreboard: Default::default(),
+                },
+                Some(tier) => OptLevel::Custom(OptTune::for_tier(tier, FpPolicy::Strict)),
             };
             Some(
                 agx_codegen::lower_verified_to_silicon_bundle(
@@ -224,6 +280,7 @@ impl Backend for Device {
         };
         let compiled = Rc::new(Compiled {
             source: kernel.clone(),
+            tier,
             program,
             options,
             g13,

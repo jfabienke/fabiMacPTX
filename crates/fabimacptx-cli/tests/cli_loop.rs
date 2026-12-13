@@ -77,7 +77,7 @@ fn eval_examples_check_interp_and_g13_compile() {
     assert!(out.contains("\"ok\":true"), "{out}");
     assert!(out.contains("\"max_ulp\":0"), "{out}");
 
-    // 3. shared_reverse.kir: CPU interp with CTA shared memory + barrier
+    // 3. shared_reverse.kir: CPU and Tier-1 with CTA shared memory + barrier
     let (ok, out, _) = run_cli(
         &[
             "eval",
@@ -85,11 +85,13 @@ fn eval_examples_check_interp_and_g13_compile() {
             "--case",
             ex.join("shared_reverse.case.json").to_str().expect("path"),
             "--g13",
-            "--interp-only",
         ],
         None,
     );
-    assert!(ok, "shared_reverse eval failed: {out}");
+    assert!(
+        ok && out.contains(r#""sim_ok":true"#),
+        "shared_reverse eval failed: {out}"
+    );
     assert!(out.contains("\"ok\":true"), "{out}");
     assert!(out.contains("\"max_ulp\":0"), "{out}");
 }
@@ -580,26 +582,30 @@ fn p0_and_p1_regressions_reject_unsound_lowering_and_enforce_equivalence() {
     assert!(sat_out.contains("\"stage\":\"codegen\""), "{sat_out}");
     assert!(sat_out.contains("sat=true"), "{sat_out}");
 
-    // P0.1b: `cmp lt` (`n < i`) must be rejected instead of miscompiling as `i >= n`.
+    // P0.1b: A strict guard leaves i == n active, so lane 12 writes 25.
     let lt_saxpy = saxpy_src.replace(
         "%16:pred = cmp ge true false %15 %2",
         "%16:pred = cmp lt true false %2 %15",
     );
-    let (ok, lt_out, _) = run_cli(&["eval", "-"], Some(&lt_saxpy));
-    assert!(!ok, "cmp lt must be rejected: {lt_out}");
-    assert!(lt_out.contains("\"stage\":\"codegen\""), "{lt_out}");
-    assert!(lt_out.contains("Lt"), "{lt_out}");
+    let lt_case = std::fs::read_to_string(&saxpy_case)
+        .expect("read saxpy case")
+        .replace("23.0,1.0,", "23.0,25.0,");
+    let (ok, lt_out, _) = run_cli(
+        &["eval", "-", "--case-json", &lt_case, "--g13"],
+        Some(&lt_saxpy),
+    );
+    assert!(ok && lt_out.contains("\"sim_ok\":true"), "{lt_out}");
 
-    // P0.2: Non-early-exit forward conditional branch must be rejected rather than patched to Stop.
+    // P0.2: Both paths must reach the post-dominating store.
     let non_exit_branch = r#"kir 1
-kernel bad_cf 0 0 12
+kernel joined_store 0 0 16
 param n i32 0 4
-param out_ptr i64 4 8
+param out_ptr i64 8 8
 block ^0
   %0:i64 = const 0x0
   %1:ptr.param = address %0
   %2:i32 = load gpu relaxed %1
-  %3:i64 = const 0x4
+  %3:i64 = const 0x8
   %4:ptr.param = address %3
   %5:i64 = load gpu relaxed %4
   %6:i32 = special tid.x
@@ -625,10 +631,12 @@ block ^2
   ret
 end
 "#;
-    let (ok, cf_out, _) = run_cli(&["eval", "-"], Some(non_exit_branch));
-    assert!(!ok, "non-early-exit branch must be rejected: {cf_out}");
-    assert!(cf_out.contains("\"stage\":\"codegen\""), "{cf_out}");
-    assert!(cf_out.contains("early-exit"), "{cf_out}");
+    let cf_case = r#"{"block":[4,1,1],"bufs":{"z":{"zeros":16}},"params":[{"u32":2},{"buf":"z"}],"check":{"buf":"z","u32":[2,2,2,2]}}"#;
+    let (ok, cf_out, _) = run_cli(
+        &["eval", "-", "--case-json", cf_case, "--g13"],
+        Some(non_exit_branch),
+    );
+    assert!(ok && cf_out.contains("\"sim_ok\":true"), "{cf_out}");
 
     // P0.3: Archive without `check` must still enforce baseline-seed equivalence and reject a
     // degenerate kernel that drops computation (copy input A instead of A + B).
@@ -873,7 +881,7 @@ fn second_review_regressions_address_scaling_archive_contract_mem_barriers_and_f
     );
     let _ = std::fs::remove_dir_all(&arch_dir);
 
-    // P0.6: System-scope release/acquire, volatile loads, and `barrier arrive` MUST be rejected.
+    // P0.6: System-scope release/acquire and `barrier arrive` MUST be rejected.
     let sys_rel = vec_add_src.replace("= store gpu relaxed", "= store sys release");
     let sys_acq = vec_add_src.replace("%18:f32 = load gpu relaxed", "%18:f32 = load sys acquire");
     let vol_ld = vec_add_src.replace("%18:f32 = load gpu relaxed", "%18:f32 = load gpu volatile");
@@ -884,13 +892,14 @@ fn second_review_regressions_address_scaling_archive_contract_mem_barriers_and_f
     for (label, src) in [
         ("sys_release", &sys_rel),
         ("sys_acquire", &sys_acq),
-        ("volatile", &vol_ld),
         ("barrier_arrive", &bar_arrive),
     ] {
         let (ok, out, _) = run_cli(&["eval", "-"], Some(src));
         assert!(!ok, "{label} must be rejected: {out}");
         assert!(out.contains("\"stage\":\"codegen\""), "{out}");
     }
+
+    assert!(run_cli(&["eval", "-"], Some(&vol_ld)).0);
 
     // P1.5: `--fp strict --O2` and `--O2 --fp strict` must both disable FMA contraction.
     let unfused_saxpy = saxpy_src
@@ -1277,4 +1286,79 @@ fn ambiguous_arguments_and_incompatible_buffer_roles_fail_before_execution() {
         );
         assert!(!ok && out.contains(message), "{out}");
     }
+}
+
+#[test]
+fn tier_selection_respects_overrides_and_reports_costs() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/optimization");
+    let file = path.join("products.kir");
+    let case = path.join("products.case.json");
+    let eval = |flags: &[&str]| {
+        let mut args = vec![
+            "eval",
+            file.to_str().expect("path"),
+            "--case",
+            case.to_str().expect("case"),
+            "--g13",
+        ];
+        args.extend_from_slice(flags);
+        let (ok, text, _) = run_cli(&args, None);
+        assert!(ok, "{text}");
+        assert!(text.contains(r#""sim_ulp":0"#));
+        let val = kir_eval::json::parse(&text).expect("valid JSON");
+        val.as_obj().expect("metrics").clone()
+    };
+    let o2 = eval(&["--O2", "--fp", "strict"]);
+    let o3 = eval(&["--fp", "strict", "--O3"]);
+    assert_eq!(o3["sched"].as_str().expect("sched"), "min_reg");
+    assert!(o3["est_cyc"].as_u64().expect("cycles") < o2["est_cyc"].as_u64().expect("cycles"));
+    assert_eq!(o3["reg_grp"].as_u64(), o2["reg_grp"].as_u64());
+    assert!(o3.contains_key("schedules"));
+    for sb in ["rr8", "batch0", "dual2"] {
+        let fixed = eval(&["--sb", sb, "--sched", "crit", "--O3", "--fp", "strict"]);
+        assert_eq!(fixed["sb"].as_str().expect("policy"), sb);
+        assert!(!fixed.contains_key("schedules"));
+        if sb == "rr8" {
+            assert_eq!(fixed["hash"].as_str(), o2["hash"].as_str());
+        }
+    }
+    assert_eq!(eval(&["--O1"])["sched"].as_str().expect("order"), "order");
+    for cmd in ["eval", "diff", "batch"] {
+        let (ok, text, _) = run_cli(&[cmd, "--O1", "--O3"], None);
+        assert!(
+            !ok && text.contains("conflicting optimization levels"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn o3_memory_reuse_survives_schedule_override_and_respects_effects() {
+    let source = include_str!("../../../examples/kir/vec_add.kir");
+    let case = examples_dir().join("vec_add.case.json");
+    // Make both loads access a and vary only the intervening effect.
+    let duplicate = source.replace("load gpu relaxed %20", "load gpu relaxed %17");
+    let eval = |src: &str, flags: &[&str]| {
+        let mut args = vec!["eval", "-", "--g13", "--fp", "strict", "--O3"];
+        args.extend_from_slice(flags);
+        run_cli(&args, Some(src))
+    };
+    let (ok, text, _) = eval(&duplicate, &["--sched", "crit"]);
+    assert!(ok && text.contains(r#""loads_reused":1"#), "{text}");
+    let barrier = duplicate.replace(
+        "  %21:",
+        "  %40:i32 = const 0x0\n  = barrier sync false true %40\n  %21:",
+    );
+    let (ok, text, _) = eval(&barrier, &[]);
+    assert!(ok && text.contains(r#""loads_reused":0"#), "{text}");
+    let volatile = duplicate.replace("load gpu relaxed %17", "load gpu volatile %17");
+    assert!(eval(&volatile, &[]).0);
+    let unchanged = source
+        .replace("  %22:", "  %40:f32 = load gpu relaxed %17\n  %22:")
+        .replace("false %18 %21", "false %40 %21");
+    let (ok, text, _) = eval(&unchanged, &["--case", case.to_str().expect("case")]);
+    assert!(
+        ok && text.contains(r#""sim_ulp":0"#) && text.contains(r#""loads_reused":1"#),
+        "{text}"
+    );
 }

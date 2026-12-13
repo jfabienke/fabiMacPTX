@@ -20,10 +20,10 @@ use crate::cdm::{
     SILICON_CDM_LAUNCH_WORD0, SILICON_CDM_TERMINATE_WORD, verify_cdm_stream,
 };
 use crate::wire::{
-    COMPUTE_MAP_FLAG_MASK, ComputeHardwareKernelCommand, HW_CMD_SUBTYPE_COMPUTE,
-    HardwareKernelCommandHeader, MAX_ENTRIES_PER_RESOURCE_GROUP, MAX_FENCE_SLOT_ID,
-    POOL1_USC_EXEC_BASE, SegmentListHeader, SegmentResourceDescGroup, SegmentResourceListHeader,
-    TrailingEntry24, VALID_RESOURCE_FLAG_MASK,
+    COMPUTE_MAP_FLAG_MASK, ComputeHardwareKernelCommand, G13_STATE_BYTES, G13StateLayout,
+    HW_CMD_SUBTYPE_COMPUTE, HardwareKernelCommandHeader, MAX_ENTRIES_PER_RESOURCE_GROUP,
+    MAX_FENCE_SLOT_ID, POOL1_USC_EXEC_BASE, RESOURCE_FLAG_COMPUTE_RW, SegmentListHeader,
+    SegmentResourceDescGroup, SegmentResourceListHeader, TrailingEntry24, VALID_RESOURCE_FLAG_MASK,
 };
 
 /// An owned GPU memory allocation tracked by the direct IOGPU client.
@@ -60,6 +60,7 @@ pub struct ResourceBinding {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SubmitVerifyError {
     EmptyResourceList,
+    InvalidComputeState,
     InvalidResourceFlags {
         res_id: u32,
         flags: u16,
@@ -100,6 +101,9 @@ pub enum SubmitVerifyError {
 impl fmt::Display for SubmitVerifyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidComputeState => {
+                write!(f, "invalid G13 compute state allocation or tail pointers")
+            }
             Self::EmptyResourceList => write!(f, "segment resource list is empty"),
             Self::InvalidResourceFlags { res_id, flags } => {
                 write!(f, "resource {res_id} has invalid flags {flags:#06x}")
@@ -311,6 +315,40 @@ fn check_owned_and_listed(
     Ok(owner)
 }
 
+fn check_compute_state(
+    cmd: &ComputeHardwareKernelCommand,
+    seg: &BuiltSegmentList,
+    owned: &[MemoryRange],
+    listed: &BTreeSet<u32>,
+) -> Result<(), SubmitVerifyError> {
+    let base = cmd.aux_buf_va;
+    let owner = check_owned_and_listed("aux_buf", base, G13_STATE_BYTES, owned, listed)?;
+    let tail = cmd.uniform_table_base_va;
+    if base == 0
+        || owner.is_code_heap
+        || base != owner.gpu_va
+        || ![G13StateLayout::M1Pro, G13StateLayout::M1Ultra]
+            .iter()
+            .any(|layout| base + layout.tail_offset() == tail)
+        || cmd.state_tail_rest != [tail + 8, tail + 16, tail + 24]
+    {
+        return Err(SubmitVerifyError::InvalidComputeState);
+    }
+    for group in &seg.groups {
+        for (&id, &flags) in group
+            .resource_ids
+            .iter()
+            .zip(&group.resource_flags)
+            .take(usize::from(group.entry_count))
+        {
+            if id == owner.res_id && flags & RESOURCE_FLAG_COMPUTE_RW != RESOURCE_FLAG_COMPUTE_RW {
+                return Err(SubmitVerifyError::InvalidResourceFlags { res_id: id, flags });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Complete offline pre-submit verifier for a direct IOGPU compute submission.
 ///
 /// Validates hardware header bounds, CDM/aux/uniform/trailing VAs against `owned` allocations and
@@ -358,9 +396,9 @@ pub fn verify_compute_submission(
     )?;
 
     if compute_cmd.aux_buf_va != 0 {
-        check_owned_and_listed("aux_buf", compute_cmd.aux_buf_va, 4, owned, &listed)?;
-    }
-    if compute_cmd.uniform_table_base_va != 0 {
+        check_compute_state(compute_cmd, seg_list, owned, &listed)?;
+    } else if compute_cmd.uniform_table_base_va != 0 {
+        // Legacy Tier-1 fixtures have no hardware state allocation.
         check_owned_and_listed(
             "uniform_table",
             compute_cmd.uniform_table_base_va,
@@ -497,18 +535,7 @@ fn verify_silicon_raw_submission(
         &listed,
     )?;
 
-    if compute_cmd.aux_buf_va != 0 {
-        check_owned_and_listed("aux_buf", compute_cmd.aux_buf_va, 4, owned, &listed)?;
-    }
-    if compute_cmd.uniform_table_base_va != 0 {
-        check_owned_and_listed(
-            "uniform_table",
-            compute_cmd.uniform_table_base_va,
-            8,
-            owned,
-            &listed,
-        )?;
-    }
+    check_compute_state(compute_cmd, seg_list, owned, &listed)?;
     check_owned_and_listed("out_buf", out_buf_va, 16, owned, &listed)?;
 
     // Decode and verify 23-byte USC descriptor + Pool 1 shader code + Pool 5 uniform buffer.

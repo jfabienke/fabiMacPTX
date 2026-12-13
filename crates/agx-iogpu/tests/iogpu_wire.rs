@@ -4,6 +4,7 @@
 
 use agx_codegen::VerifyLimits;
 use agx_codegen::kernels::build_write_magic;
+use agx_iogpu::wire::{G13_STATE_BYTES, G13StateLayout};
 use agx_iogpu::{
     ARMED_STAGE_CEILING, BuiltSegmentList, ComputeHardwareKernelCommand, GateError,
     HardwareKernelCommandHeader, MemoryRange, NewCommandQueueArgs, POOL1_USC_EXEC_BASE,
@@ -49,7 +50,8 @@ fn safety_gate_is_unarmed_at_s0_and_enforces_build_allowlist() {
     .expect("26B131 must be allow-listed");
     assert_eq!(profile.iogpu_version, "162.16.1");
     assert_eq!(profile.check_compute_model("MacBookPro18,3"), Ok(()));
-    for model in ["Mac13,2", "MacBookPro18,30", ""] {
+    assert_eq!(profile.check_compute_model("Mac13,2"), Ok(()));
+    for model in ["Mac13,1", "MacBookPro18,30", ""] {
         assert!(matches!(
             profile.check_compute_model(model),
             Err(GateError::ComputeModelDenied { .. })
@@ -356,11 +358,11 @@ fn silicon_s3_compute_bundle_verifies_offline_and_serializes_exact_bytes() {
     let hw_hdr = HardwareKernelCommandHeader::default();
     let compute_cmd = ComputeHardwareKernelCommand {
         cdm_stream_start_va: cdm_va,
-        aux_buf_va: aux_va,
         cdm_stream_end_va: cdm_va + SILICON_CDM_ACTIVE_BYTES as u64,
-        uniform_table_base_va: uniform_va,
         ..ComputeHardwareKernelCommand::default()
-    };
+    }
+    .with_state(G13StateLayout::M1Ultra, aux_va)
+    .expect("state");
     assert_eq!(compute_cmd.compute_field_25c_lo, u32::MAX);
     assert_eq!(compute_cmd.compute_field_25c_hi, u32::MAX);
     assert_eq!(compute_cmd.compute_field_264, u32::MAX);
@@ -396,7 +398,7 @@ fn silicon_s3_compute_bundle_verifies_offline_and_serializes_exact_bytes() {
         MemoryRange {
             res_id: 4,
             gpu_va: aux_va,
-            size: 0x4000,
+            size: G13_STATE_BYTES,
             is_code_heap: false,
         },
         MemoryRange {
@@ -423,6 +425,58 @@ fn silicon_s3_compute_bundle_verifies_offline_and_serializes_exact_bytes() {
         out_va,
     )
     .expect("silicon S3 compute submission must pass offline verifier");
+
+    // The historical HD submission listed only one writable 16 KiB page.
+    // The fault address is outside it, even though its first four bytes fit.
+    let mut short = owned;
+    short[3].size = 0x4000;
+    assert!(matches!(
+        verify_silicon_compute_submission(
+            &hw_hdr,
+            &compute_cmd,
+            &seg_list,
+            &short,
+            &shader,
+            &cdm,
+            POOL1_USC_EXEC_BASE,
+            out_va,
+        ),
+        Err(SubmitVerifyError::UnownedAddress {
+            label: "aux_buf",
+            ..
+        })
+    ));
+
+    let mut broken = compute_cmd;
+    broken.state_tail_rest[2] = uniform_va;
+    assert_eq!(
+        verify_silicon_compute_submission(
+            &hw_hdr,
+            &broken,
+            &seg_list,
+            &owned,
+            &shader,
+            &cdm,
+            POOL1_USC_EXEC_BASE,
+            out_va,
+        ),
+        Err(SubmitVerifyError::InvalidComputeState)
+    );
+    let mut read_only = seg_list.clone();
+    read_only.groups[0].resource_flags[3] = agx_iogpu::RESOURCE_FLAG_COMPUTE_RO;
+    assert!(matches!(
+        verify_silicon_compute_submission(
+            &hw_hdr,
+            &compute_cmd,
+            &read_only,
+            &owned,
+            &shader,
+            &cdm,
+            POOL1_USC_EXEC_BASE,
+            out_va,
+        ),
+        Err(SubmitVerifyError::InvalidResourceFlags { res_id: 4, .. })
+    ));
 
     // Regression: Fragment-stage flags (0x0010/0x0030) are ignored by processComputeSetup and
     // would leave buffers unmapped in UAT (BIF0 page fault) — must be rejected offline.
@@ -523,11 +577,11 @@ fn silicon_d1_multi_buffer_two_group_bundle_verifies_offline() {
     let hw_hdr = HardwareKernelCommandHeader::default();
     let compute_cmd = ComputeHardwareKernelCommand {
         cdm_stream_start_va: cdm_va,
-        aux_buf_va: aux_va,
         cdm_stream_end_va: cdm_va + SILICON_CDM_ACTIVE_BYTES as u64,
-        uniform_table_base_va: uniform_va,
         ..ComputeHardwareKernelCommand::default()
-    };
+    }
+    .with_state(G13StateLayout::M1Ultra, aux_va)
+    .expect("state");
     let owned = [
         MemoryRange {
             res_id: 1,
@@ -562,7 +616,7 @@ fn silicon_d1_multi_buffer_two_group_bundle_verifies_offline() {
         MemoryRange {
             res_id: 6,
             gpu_va: aux_va,
-            size: 0x4000,
+            size: G13_STATE_BYTES,
             is_code_heap: false,
         },
         MemoryRange {
@@ -686,11 +740,11 @@ EXIT:
     let hw_hdr = HardwareKernelCommandHeader::default();
     let compute_cmd = ComputeHardwareKernelCommand {
         cdm_stream_start_va: cdm_va,
-        aux_buf_va: aux_va,
         cdm_stream_end_va: cdm_va + SILICON_CDM_ACTIVE_BYTES as u64,
-        uniform_table_base_va: uniform_va,
         ..ComputeHardwareKernelCommand::default()
-    };
+    }
+    .with_state(G13StateLayout::M1Ultra, aux_va)
+    .expect("state");
     let owned = [
         MemoryRange {
             res_id: 1,
@@ -719,7 +773,7 @@ EXIT:
         MemoryRange {
             res_id: 5,
             gpu_va: aux_va,
-            size: 0x4000,
+            size: G13_STATE_BYTES,
             is_code_heap: false,
         },
         MemoryRange {
@@ -886,4 +940,109 @@ fn prepare_live_kernel_slot_and_rebase_uniform_work_offline() {
         ]),
         POOL5_DATA_BASE + 0x1200
     );
+}
+
+#[test]
+fn hd_reconstruction_covers_fault_and_serializes_model_tail_pointers() {
+    let base = 0x15_01fc_0000;
+    let fault = 0x15_01fc_7f80;
+    let old = MemoryRange {
+        res_id: 4,
+        gpu_va: base,
+        size: 0x4000,
+        is_code_heap: false,
+    };
+    let new = MemoryRange {
+        size: G13_STATE_BYTES,
+        ..old
+    };
+    assert!(!old.contains_span(fault, 1));
+    assert!(new.contains_span(fault, 128));
+    for (model, off) in [("MacBookPro18,3", 0xf600), ("Mac13,2", 0x3bd00)] {
+        let layout = G13StateLayout::for_model(model).expect("known model");
+        let cmd = ComputeHardwareKernelCommand::default()
+            .with_state(layout, base)
+            .expect("state");
+        let raw = cmd.to_bytes();
+        assert_eq!(&raw[0x58..0x60], &base.to_le_bytes());
+        for i in 0..4 {
+            let tail = base + off + 8 * i;
+            assert!(new.contains_span(tail, 8));
+            let pos = 0x70 + 8 * i as usize;
+            assert_eq!(&raw[pos..pos + 8], &tail.to_le_bytes());
+        }
+        assert!(cmd.with_state(layout, u64::MAX - 1).is_none());
+    }
+    assert!(G13StateLayout::for_model("Mac13,1").is_none());
+}
+
+#[test]
+fn variable_shader_heap_checks_every_offset_and_full_mapping() {
+    use agx_iogpu::transport::ShaderHeap;
+    let heap = ShaderHeap::plan([2, 1026, 16384, 7621134]).expect("mixed sizes");
+    assert_eq!(heap.offsets, [0, 256, 1536, 17920]);
+    assert!(heap.bytes.is_multiple_of(16384));
+    assert!(heap.bytes >= 17920 + 7621134);
+    assert!(heap.check_base(256).is_ok());
+    assert!(heap.check_base(2).is_err());
+    assert!(heap.check_base(u32::MAX - 255).is_err());
+    for bad in [
+        vec![],
+        vec![0],
+        vec![3],
+        vec![2; 17],
+        vec![u32::MAX as usize - 1],
+        vec![usize::MAX - 1],
+    ] {
+        assert!(ShaderHeap::plan(bad).is_err());
+    }
+    assert_eq!(
+        ShaderHeap::plan([1024; 16]).expect("full batch").bytes,
+        16384
+    );
+}
+
+#[test]
+fn module_slot_requires_exact_relocations_and_geometry() {
+    use agx_iogpu::transport::{LiveKernelInput, ModuleArena, prepare_live_kernel_slot};
+    let ptx = r".version 8.0
+.target sm_80
+.address_size 64
+.const .align 4 .u32 factor = 3;
+.visible .entry t(.param .u64 dst) {
+.reg .b64 %ptr;
+.reg .b32 %x;
+ld.param.u64 %ptr,[dst];
+ld.const.u32 %x,[factor];
+st.global.u32 [%ptr],%x;
+ret;
+}";
+    let binary =
+        agx_codegen::compile_ptx_to_silicon_bundle(ptx, agx_codegen::LowerConfig::default())
+            .expect("module")
+            .silicon;
+    let va = POOL5_DATA_BASE + 0x8000;
+    assert!(prepare_live_kernel_slot(&binary, va, 0, 0x100, [1; 3], [1; 3]).is_err());
+    let arena = ModuleArena::pack(vec![], &3u32.to_le_bytes(), &[0; 4], vec![0; 8], false);
+    let (params, fields) = arena.fields();
+    let mut uniform_template = params.to_vec();
+    uniform_template.extend([1u32; 3].into_iter().flat_map(u32::to_le_bytes));
+    let mut input = LiveKernelInput {
+        id: "t".into(),
+        binary,
+        grid: [1; 3],
+        block: [1; 3],
+        uniform_template,
+        rebase_offsets: fields.to_vec(),
+        module_arena: Some(arena),
+    };
+    input.prepare_slot(va, 0, 0x100).expect("bound module");
+    input.block[0] = 2;
+    assert!(input.prepare_slot(va, 0, 0x100).is_err());
+    input.block[0] = 1;
+    input.rebase_offsets.pop();
+    assert!(input.prepare_slot(va, 0, 0x100).is_err());
+    input.rebase_offsets.push(16);
+    input.uniform_template[16] ^= 4;
+    assert!(input.prepare_slot(va, 0, 0x100).is_err());
 }

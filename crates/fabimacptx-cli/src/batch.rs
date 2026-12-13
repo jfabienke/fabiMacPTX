@@ -7,7 +7,7 @@
 //! optionally benchmarks the top-`K` unique survivors in a single gated Apple Silicon IOGPU session
 //! (`--live`), and emits one compact Pareto-ranked JSON line with failure histogram.
 
-use agx_codegen::OptLevel;
+use crate::LevelArg;
 use agx_iogpu::transport::{LiveKernelInput, MAX_LIVE_BATCH_KERNELS};
 use kir::interp::FloatMode;
 use std::fmt::Write as _;
@@ -193,8 +193,7 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
     let mut case_path: Option<&str> = None;
     let mut case_inline: Option<&str> = None;
     let mut g13_mode = false;
-    let mut opt_level = OptLevel::O2 { unroll_factor: 4 };
-    let mut opt_label = "O2";
+    let mut level = LevelArg::default();
     let mut top_k: usize = 8;
     let mut live_run = false;
     let mut live_iters: u32 = 16;
@@ -216,13 +215,10 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
             }
             "--g13" => g13_mode = true,
             "--ptx" => g13_mode = false,
-            "--O0" => {
-                opt_level = OptLevel::O0;
-                opt_label = "O0";
-            }
-            "--O2" => {
-                opt_level = OptLevel::O2 { unroll_factor: 4 };
-                opt_label = "O2";
+            flag if flag.starts_with("--O") => {
+                if !level.set(flag) {
+                    return ExitCode::FAILURE;
+                }
             }
             "--top" => {
                 i += 1;
@@ -257,7 +253,7 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
             "{}",
             err_json(
                 "args",
-                "usage: fabimacptx batch <dir|ndjson|-> [--case <f>|--case-json <j>] [--g13] [--O0|--O2] [--top K] [--live] [--iters N]"
+                "usage: fabimacptx batch <dir|ndjson|-> [--case <f>|--case-json <j>] [--g13] [--O0|--O1|--O2|--O3] [--top K] [--live] [--iters N]"
             )
         );
         return ExitCode::FAILURE;
@@ -308,7 +304,7 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
         kernel_name,
         case.as_ref(),
         mode,
-        opt_level,
+        level.level(),
         live_run,
     ) {
         Ok(report) => report,
@@ -325,12 +321,15 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
         let live_n = survivors.len().min(top_k).min(MAX_LIVE_BATCH_KERNELS);
         let mut live_inputs = Vec::with_capacity(live_n);
         for s in survivors.iter().take(live_n) {
-            if let Some((ref tmpl, ref rebase)) = s.uniform_template {
+            if let Some(kir_eval::LaunchBindings(ref tmpl, ref rebase, ref arena)) =
+                s.uniform_template
+            {
                 live_inputs.push(LiveKernelInput {
                     id: s.id.clone(),
                     binary: s.metrics.silicon.clone(),
                     grid: c.launch().grid,
                     block: c.launch().block,
+                    module_arena: arena.clone(),
                     uniform_template: tmpl.clone(),
                     rebase_offsets: rebase.clone(),
                 });
@@ -404,6 +403,7 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
     }
 
     let unique = survivors.len();
+    let opt_label = level.label();
     let mut out = format!(
         "{{\"ok\":{},\"opt\":\"{opt_label}\",\"total\":{total},\"valid\":{valid_count},\"unique\":{unique},\"dups\":{dups}{live_meta},\"fails\":{{",
         unique > 0

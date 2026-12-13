@@ -47,6 +47,23 @@ impl Default for OptTune {
     }
 }
 
+impl OptTune {
+    /// Select backend defaults without changing the caller's numerical policy.
+    #[must_use]
+    pub fn for_tier(tier: kir::OptimizationTier, fp_policy: FpPolicy) -> Self {
+        let mut tune = Self {
+            fp_policy,
+            ..Self::default()
+        };
+        if tier == kir::OptimizationTier::O1 {
+            tune.unroll_factor = 1;
+            tune.schedule = SchedulePolicy::ProgramOrder;
+            tune.coalesce_moves = false;
+        }
+        tune
+    }
+}
+
 /// Optimization level for [`compile_vprogram`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OptLevel {
@@ -56,8 +73,38 @@ pub enum OptLevel {
     /// Full optimizing pipeline: counted loop unrolling (4x), peephole/FMA-fusion/DCE,
     /// latency-aware list scheduling, and Chaitin-Briggs graph-coloring register allocation.
     O2 { unroll_factor: usize },
+    /// Compare three schedules under one arithmetic and wait policy.
+    O3 {
+        schedule: Option<SchedulePolicy>,
+        fp_policy: FpPolicy,
+        scoreboard: ScoreboardPolicy,
+    },
     /// Explicitly tuned optimization pipeline (used by `fabimacptx evolve` and `--sched`/`--sb`).
     Custom(OptTune),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScheduleTrial {
+    Duplicate,
+    RegisterLimit,
+    Scored {
+        cycles: u64,
+        groups: u8,
+        bytes: usize,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScheduleSearch {
+    pub selected: SchedulePolicy,
+    /// Critical path, minimum register pressure, then load hoisting.
+    pub trials: [ScheduleTrial; 3],
+}
+
+pub(crate) struct CompiledProgram {
+    pub binary: AgxBinary,
+    pub report: OptReport,
+    pub silicon: Option<crate::SiliconBinary>,
 }
 
 /// Combined statistics from [`compile_vprogram`].
@@ -67,6 +114,10 @@ pub struct OptReport {
     pub peephole: PeepholeStats,
     pub schedule: ScheduleStats,
     pub regalloc: RegAllocStats,
+    pub search: Option<ScheduleSearch>,
+    pub loads_reused: usize,
+    pub stores_forwarded: usize,
+    pub stores_removed: usize,
 }
 
 /// Compiles a [`VProgram`] into a statically verified [`AgxBinary`] at `opt_level`.
@@ -80,32 +131,134 @@ pub fn compile_vprogram(
     uniform_gpu_va: u64,
     shader_pc_offset: u32,
 ) -> Result<(AgxBinary, OptReport), CodegenError> {
-    let mut work = prog.clone();
+    let compiled = compile_candidates(prog, opt_level, uniform_gpu_va, shader_pc_offset)?;
+    Ok((compiled.binary, compiled.report))
+}
+
+pub(crate) fn compile_candidates(
+    prog: &VProgram,
+    opt_level: OptLevel,
+    uniform_gpu_va: u64,
+    shader_pc_offset: u32,
+) -> Result<CompiledProgram, CodegenError> {
     let mut report = OptReport::default();
-
-    let (insts, ra_stats) = match opt_level {
-        OptLevel::O0 => allocate_naive_o0(&work)?,
-        OptLevel::O2 { unroll_factor } => {
-            report.unroll = unroll_loops(&mut work, unroll_factor);
-            report.peephole = run_peepholes(&mut work);
-            report.schedule = schedule_program(&mut work);
-            allocate_and_emit(&work)
-                .map_err(|_| CodegenError::Codec(crate::CodecError::RegisterOutOfRange(128)))?
+    let tune = match opt_level {
+        OptLevel::O0 => {
+            let (insts, stats) = allocate_naive_o0(prog)?;
+            report.regalloc = stats;
+            let binary = assemble(prog, &insts, uniform_gpu_va, shader_pc_offset)?;
+            return Ok(CompiledProgram {
+                binary,
+                report,
+                silicon: None,
+            });
         }
-        OptLevel::Custom(tune) => {
-            if tune.unroll_factor > 1 {
-                report.unroll = unroll_loops(&mut work, tune.unroll_factor);
-            }
-            if tune.peephole {
-                report.peephole = run_peepholes_with_policy(&mut work, tune.fp_policy);
-            }
-            report.schedule = schedule_program_with_policy(&mut work, tune.schedule);
-            allocate_and_emit_with_options(&work, tune.coalesce_moves, tune.scoreboard)
-                .map_err(|_| CodegenError::Codec(crate::CodecError::RegisterOutOfRange(128)))?
-        }
+        OptLevel::O2 { unroll_factor } => OptTune {
+            unroll_factor,
+            ..Default::default()
+        },
+        OptLevel::O3 {
+            schedule,
+            fp_policy,
+            scoreboard,
+        } => OptTune {
+            schedule: schedule.unwrap_or_default(),
+            fp_policy,
+            scoreboard,
+            ..Default::default()
+        },
+        OptLevel::Custom(tune) => tune,
     };
-    report.regalloc = ra_stats;
+    let mut work = prog.clone();
+    if tune.unroll_factor > 1 {
+        report.unroll = unroll_loops(&mut work, tune.unroll_factor);
+    }
+    if tune.peephole {
+        report.peephole = run_peepholes_with_policy(&mut work, tune.fp_policy);
+    }
+    let exhausted = || CodegenError::Codec(crate::CodecError::RegisterOutOfRange(128));
+    let emit = |scheduled: &VProgram, mut stats: OptReport| {
+        let (insts, ra) =
+            match allocate_and_emit_with_options(scheduled, tune.coalesce_moves, tune.scoreboard) {
+                Ok(out) => out,
+                Err(RegAllocError::SpillRequired { .. }) => return Ok::<_, CodegenError>(None),
+            };
+        stats.regalloc = ra;
+        let binary = assemble(scheduled, &insts, uniform_gpu_va, shader_pc_offset)?;
+        Ok(Some(CompiledProgram {
+            binary,
+            report: stats,
+            silicon: None,
+        }))
+    };
+    if !matches!(opt_level, OptLevel::O3 { schedule: None, .. }) {
+        report.schedule = schedule_program_with_policy(&mut work, tune.schedule);
+        return emit(&work, report)?.ok_or_else(exhausted);
+    }
+    let mut seen = Vec::with_capacity(3);
+    let mut search = ScheduleSearch {
+        selected: SchedulePolicy::CriticalPath,
+        trials: [ScheduleTrial::Duplicate; 3],
+    };
+    let mut winner = None;
+    let mut baseline = (0, 0);
+    let mut best = (0, 0, 0);
+    for (i, policy) in [
+        SchedulePolicy::CriticalPath,
+        SchedulePolicy::MinRegPressure,
+        SchedulePolicy::LoadHoist,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut scheduled = work.clone();
+        let mut stats = report;
+        stats.schedule = schedule_program_with_policy(&mut scheduled, policy);
+        if seen.contains(&scheduled.blocks) {
+            continue;
+        }
+        let candidate = emit(&scheduled, stats)?;
+        seen.push(scheduled.blocks);
+        let Some(mut compiled) = candidate else {
+            if i == 0 {
+                return Err(exhausted());
+            }
+            search.trials[i] = ScheduleTrial::RegisterLimit;
+            continue;
+        };
+        let decoded = crate::decode::decode_program(&compiled.binary.code)?;
+        let silicon = crate::lower_kir::encode_silicon(&compiled.binary, &decoded)?;
+        let cycles = crate::sim::estimate_g13_cycles(&decoded).total_cycles;
+        let groups = silicon.reg_groups;
+        let bytes = silicon.code.len();
+        search.trials[i] = ScheduleTrial::Scored {
+            cycles,
+            groups,
+            bytes,
+        };
+        let score = (cycles, groups, bytes);
+        if i == 0 {
+            baseline = (cycles, groups);
+        }
+        // Shared memory is fixed by the common MIR. Ties stay with the baseline.
+        if i == 0 || (cycles < baseline.0 && groups <= baseline.1 && score < best) {
+            best = score;
+            search.selected = policy;
+            compiled.silicon = Some(silicon);
+            winner = Some(compiled);
+        }
+    }
+    let mut winner = winner.ok_or_else(exhausted)?;
+    winner.report.search = Some(search);
+    Ok(winner)
+}
 
+fn assemble(
+    work: &VProgram,
+    insts: &[crate::AgxInst],
+    uniform_gpu_va: u64,
+    shader_pc_offset: u32,
+) -> Result<AgxBinary, CodegenError> {
     let limits = VerifyLimits {
         uniform_regs: work.uniform_regs,
         shared_memory_bytes: work.shared_bytes,
@@ -117,9 +270,9 @@ pub fn compile_vprogram(
         )));
     }
     let uniform_half_regs = (uniform_half_u16 as u8).max(2);
-    let binary = AgxBinary::assemble(
-        work.name,
-        &insts,
+    AgxBinary::assemble(
+        work.name.clone(),
+        insts,
         limits,
         UscDescriptor {
             uniform_gpu_va,
@@ -129,9 +282,7 @@ pub fn compile_vprogram(
             shader_pc_offset,
             register_count: 2,
         },
-    )?;
-
-    Ok((binary, report))
+    )
 }
 
 /// Naive `-O0` allocator: maps each distinct `VReg(i)` directly to physical `r(i)` without
@@ -225,6 +376,15 @@ fn allocate_naive_o0(
                         dst: map_r(dst)?,
                         a: map_r(a)?,
                         shift,
+                    }));
+                }
+                VInst::Word { op, dst, a, b, c } => {
+                    items.push(Item::Real(AgxInst::Word {
+                        op,
+                        dst: map_r(dst)?,
+                        a: map_r(a)?,
+                        b: map_r(b)?,
+                        c: map_r(c)?,
                     }));
                 }
                 VInst::IMad { dst, a, b, c } => {

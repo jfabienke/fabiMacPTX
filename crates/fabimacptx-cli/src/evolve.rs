@@ -311,12 +311,15 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
             if e.metrics.code_hash == base.code_hash && e.block[0] == case.launch().block[0] {
                 base_in_elites = Some(live_inputs.len());
             }
-            if let Some((ref tmpl, ref rebase)) = e.uniform_template {
+            if let Some(kir_eval::LaunchBindings(ref tmpl, ref rebase, ref arena)) =
+                e.uniform_template
+            {
                 live_inputs.push(LiveKernelInput {
                     id: format!("e{}", idx + 1),
                     binary: e.metrics.silicon.clone(),
                     grid: e.grid,
                     block: e.block,
+                    module_arena: arena.clone(),
                     uniform_template: tmpl.clone(),
                     rebase_offsets: rebase.clone(),
                 });
@@ -330,7 +333,8 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
         let mut extra_base_slot: Option<usize> = None;
         if base_in_elites.is_none()
             && live_inputs.len() < MAX_LIVE_BATCH_KERNELS
-            && let Some((b_tmpl, b_rebase)) = &baseline.uniform_template
+            && let Some(kir_eval::LaunchBindings(b_tmpl, b_rebase, arena)) =
+                &baseline.uniform_template
         {
             extra_base_slot = Some(live_inputs.len());
             live_inputs.push(LiveKernelInput {
@@ -338,6 +342,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
                 binary: baseline.metrics.silicon.clone(),
                 grid: baseline.grid,
                 block: baseline.block,
+                module_arena: arena.clone(),
                 uniform_template: b_tmpl.clone(),
                 rebase_offsets: b_rebase.clone(),
             });

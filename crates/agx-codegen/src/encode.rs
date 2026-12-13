@@ -3,17 +3,24 @@
 
 use crate::isa::{AgxInst, BaseAddr, CodecError, MAX_GPR, MAX_SCOREBOARD, Reg, RegSize, Src};
 
+pub(crate) const OP_TRAP: u8 = 0x08;
+pub(crate) const OP_WARP_SYNC: u8 = 0x6a;
 pub(crate) const OP_NOP: u8 = 0x00;
 pub(crate) const OP_JMP_EXEC_NONE: u8 = 0x02;
 pub(crate) const OP_DEVICE_LOAD: u8 = 0x05;
 pub(crate) const OP_IADD: u8 = 0x0e;
 pub(crate) const OP_FMUL: u8 = 0x1a;
+pub(crate) const OP_WORD: u8 = 0x7e;
 pub(crate) const OP_IMAD: u8 = 0x1e;
 pub(crate) const OP_JMP_EXEC_ANY: u8 = 0x20;
 pub(crate) const OP_ICMP_GE_BR: u8 = 0x22;
 pub(crate) const OP_LOCAL_STORE: u8 = 0x29;
 pub(crate) const OP_FADD: u8 = 0x2a;
 pub(crate) const OP_ISHL: u8 = 0x2e;
+pub(crate) const OP_FUNARY: u8 = 0x0a;
+pub(crate) const OP_ATOMIC: u8 = 0x15;
+pub(crate) const OP_WARP: u8 = 0x6f;
+pub(crate) const OP_FLOW: u8 = 0x52;
 pub(crate) const OP_WAIT: u8 = 0x38;
 pub(crate) const OP_FFMA: u8 = 0x3a;
 pub(crate) const OP_DEVICE_STORE: u8 = 0x45;
@@ -77,6 +84,17 @@ fn encode_src_tag(src: Src) -> Result<(u8, u16), CodecError> {
 /// Returns [`CodecError`] if any register, scoreboard slot, shift, or branch offset is invalid.
 pub fn encode_inst(inst: AgxInst, out: &mut Vec<u8>) -> Result<(), CodecError> {
     match inst {
+        AgxInst::Trap => out.extend_from_slice(&[OP_TRAP, 0]),
+        AgxInst::WarpSync { mask } => {
+            validate_reg(mask)?;
+            if mask.size != RegSize::Bits32 {
+                return Err(CodecError::InvalidField {
+                    offset: out.len(),
+                    detail: "invalid warp mask",
+                });
+            }
+            out.extend_from_slice(&[OP_WARP_SYNC, mask.index, 0, 0]);
+        }
         AgxInst::Nop => out.extend_from_slice(&[OP_NOP, 0x00]),
         AgxInst::Stop => out.extend_from_slice(&[OP_STOP, 0x00]),
         AgxInst::Wait { slot } => {
@@ -135,6 +153,75 @@ pub fn encode_inst(inst: AgxInst, out: &mut Vec<u8>) -> Result<(), CodecError> {
             }
             let sizes = dst.size.code() | (a.size.code() << 2);
             out.extend_from_slice(&[OP_ISHL, dst.index, a.index, shift, sizes, 0x00]);
+        }
+        AgxInst::Atomic {
+            op,
+            dst,
+            address,
+            src,
+        } => {
+            for r in [dst, address, src] {
+                validate_reg(r)?;
+            }
+            let expected = if op == crate::AtomicOp::CompareExchange {
+                RegSize::Bits64
+            } else {
+                RegSize::Bits32
+            };
+            if dst.size != RegSize::Bits32
+                || address.size == RegSize::Bits16
+                || src.size != expected
+            {
+                return Err(CodecError::InvalidField {
+                    offset: out.len(),
+                    detail: "invalid atomic register width",
+                });
+            }
+            out.extend_from_slice(&[
+                OP_ATOMIC,
+                op as u8,
+                dst.index,
+                address.index,
+                src.index,
+                address.size.code(),
+            ]);
+        }
+        AgxInst::FUnary { op, dst, src } => {
+            validate_reg(dst)?;
+            validate_reg(src)?;
+            if dst.size != RegSize::Bits32 || src.size != RegSize::Bits32 {
+                return Err(CodecError::InvalidField {
+                    offset: out.len(),
+                    detail: "invalid FP32 operand width",
+                });
+            }
+            out.extend_from_slice(&[OP_FUNARY, op as u8, dst.index, src.index]);
+        }
+        AgxInst::Warp { op, dst, src } => {
+            validate_reg(dst)?;
+            validate_reg(src)?;
+            if dst.size != RegSize::Bits32 || src.size != RegSize::Bits32 {
+                return Err(CodecError::InvalidField {
+                    offset: out.len(),
+                    detail: "invalid warp register",
+                });
+            }
+            let (kind, n) = op.fields()?;
+            out.extend_from_slice(&[OP_WARP, kind, dst.index, src.index, n, 0]);
+        }
+        AgxInst::Word { op, dst, a, b, c } => {
+            for r in [dst, a, b, c] {
+                validate_reg(r)?;
+                if r.size != RegSize::Bits32 {
+                    return Err(CodecError::InvalidField {
+                        offset: out.len(),
+                        detail: "word ALU needs 32-bit registers",
+                    });
+                }
+            }
+            out.extend_from_slice(&[
+                OP_WORD, op as u8, dst.index, a.index, b.index, c.index, 0, 0,
+            ]);
         }
         AgxInst::IMad { dst, a, b, c } => {
             validate_reg(dst)?;
@@ -252,6 +339,22 @@ pub fn encode_inst(inst: AgxInst, out: &mut Vec<u8>) -> Result<(), CodecError> {
             let meta = (format as u8) | (src.size.code() << 2) | (offset.size.code() << 4);
             out.extend_from_slice(&[OP_LOCAL_STORE, src.index, offset.index, meta, 0x00, 0x00]);
         }
+        AgxInst::Mask { test, .. } | AgxInst::Repeat { test } => {
+            validate_reg(test)?;
+            if test.size != RegSize::Bits32 {
+                return Err(CodecError::InvalidField {
+                    offset: out.len(),
+                    detail: "invalid predicate register",
+                });
+            }
+            let kind = match inst {
+                AgxInst::Mask { zero, .. } => u8::from(zero),
+                _ => 4,
+            };
+            out.extend_from_slice(&[OP_FLOW, kind, test.index, 0]);
+        }
+        AgxInst::EndMask => out.extend_from_slice(&[OP_FLOW, 2, 0, 0]),
+        AgxInst::LoopHead => out.extend_from_slice(&[OP_FLOW, 3, 0, 0]),
         AgxInst::JmpExecAny { rel_bytes } => {
             if (rel_bytes & 1) != 0 {
                 return Err(CodecError::InvalidBranchOffset(rel_bytes));
