@@ -134,7 +134,7 @@ Memory attributes are printed as `<scope> <order>`:
 |---|---|
 | `barrier <kind> <counted> <aligned>` | CTA barrier (`sync`, `arrive`, `popc`, `and`, `or`) |
 | `warpbarrier` | Masked warp barrier (`bar.warp.sync`, `sm_70+` divergent-site rendezvous) |
-| `shuffle <idx\|up\|down\|bfly>` | Warp shuffle with clamp/segment control word and explicit in-bounds predicate |
+| `shuffle <idx\|up\|down\|down_zero\|bfly>` | Warp shuffle with clamp/segment control word and explicit in-bounds predicate |
 | `vote <all\|any\|uni\|ballot>` | Warp predicate vote / ballot |
 | `activemask` | Bitmask of currently active warp lanes |
 | `match <all>` | Warp value match (`match.any` / `match.all`) |
@@ -145,6 +145,68 @@ Memory attributes are printed as `<scope> <order>`:
 | `surface_address <bytes>` | Bounds-checked global pointer for a 1, 4 or 16 byte surface access |
 | `texture <opcode>` | Opaque bindless texture lookup preserving full PTX opcode |
 | `opaque <opcode> <space\|->` | Opaque target-specific instruction (e.g., MMA/WMMA/LDMATRIX) |
+
+For predicate operations, `true OR undef` yields true and `false AND undef`
+yields false in either operand order. The known operand determines the result.
+An unknown predicate that can affect the result remains undefined. Using it
+to control a branch or memory access fails interpretation.
+
+A downward shuffle returns the caller's bits when the requested lane lies
+outside the segment. For an in-segment source that does not participate,
+`down` returns the caller's bits and `down_zero` returns zero. The predicate
+reports segment bounds in both modes. Participating sources are unchanged.
+An undefined payload stays undefined when selected. The interpreter can
+discard it or use the bounds predicate independently. Storing that payload
+or using undefined shuffle controls remains an error.
+
+`down_zero` is a KIR extension. PTX imports use `down`. A launch case with
+`"inactive_shuffle_down": "zero"` specializes all downward shuffles in the
+selected kernel before interpretation and compilation. Use this only when
+the algorithm requires a zero contribution from absent lanes.
+
+The evaluator also supports `"warp_rendezvous": "ordered"` for a single
+CTA containing two equal multi-warp reduction tiles. The original KIR
+executes on the CPU. The evaluator checks the control flow and observes
+the reserved scratch addresses, uniform warp partials, one-hot arrival
+bits, winning warps, release masks and polling lanes. Any failed check
+rejects the specialization.
+
+For this exact launch the compiled copy publishes one partial per warp.
+In increasing warp order, a warp setting bit `b` observes `b - 1` before
+its atomic OR. The compiler uses that value and preserves the election
+and arithmetic. Two CTA barriers separate publication, combination and
+consumption. This removes the private atomic handshake and polling loop.
+The other two CTA barriers remain. The specialization applies only to
+the checked inputs and launch geometry. It provides no general progress
+guarantee for arbitrary spin loops.
+
+The case option `"split_barrier": "collective"` checks one 16×16 CTA
+without dynamic shared memory or a single 32-lane reduction warp with
+256 dynamic shared bytes. The original CPU execution must
+initialize the two shared words at offsets 0 and 4, synchronize and
+complete two rounds of full participation and phase changes. For the
+warp, each round also requires two grid synchronizations around one
+lane-zero release increment and one acquire at the same address.
+The counter must change from 0 to 2³¹ and back. The two slow poll sites
+must remain inactive. Only phase
+comparisons may consume the atomic return values. An incomplete round,
+unexpected counter access or conflicting rendezvous policy rejects the case.
+
+For that launch the compiled copy removes the redundant initialization
+stores, replaces each arrival round with a full CTA barrier and uses the
+completed phase for its poll. Copies complete eagerly. Differential
+execution still checks the original CPU output. This option does not
+cover overlapping producer and consumer groups or arbitrary phase counts.
+
+The same opt-in accepts one partitioned 16×18 CTA with 8,264 static
+shared bytes and no dynamic allocation for a single 16×16 product.
+The [pipeline audit](../crates/kir/src/interp/split/pipeline.rs)
+checks one producer warp, two 256-word copies, a complete async drain,
+256 consumers, two distinct phase counters and disjoint output storage.
+The compiled kernel joins the roles before consumption and again before
+teardown. Only the single stage is used. Both CPU versions must agree on
+the entire global image before Tier-1 comparison. This gives no guarantee
+for pipelining across multiple tiles.
 
 ---
 
@@ -164,7 +226,7 @@ Every lowered or parsed KIR module must pass the verifier before interpretation 
 - **Concurrency model:** CTAs are 3D grids partitioned into 32-lane warps in x-fastest order. Divergent paths split and rejoin at the immediate postdominator (or advance waiting paths when needed to avoid rendezvous deadlock).
 - **Warp & CTA synchronization:** `warpbarrier` follows PTX `sm_70+` independent-thread-scheduling semantics (matching member masks rendezvous across divergent program points). CTA `barrier` tracks barrier IDs, participant counts, and predicate reductions (`popc`, `and`, `or`).
 - **IEEE-754 Softfloat (default):** `kir::softfloat` computes exact binary significands with a single rounding step after FMA for `f16`, `bf16`, `f32`, and `f64`, supporting `rne`/`rz`/`rm`/`rp`/`rna`, signed zero, gradual underflow, `ftz`, and `sat`.
-- **Opt-in Apple G13 Numeric Mode:** `kir` provides an opt-in G13 arithmetic mode matching Apple G13 hardware behavior (single-precision subnormal flush-before-rounding, half-precision subnormal preservation, canonical quiet NaNs, and G13 saturation/signed-zero rules) so `agx-codegen` silicon outputs can be verified bit-for-bit against the interpreter.
+- **Opt-in Apple G13 Numeric Mode:** `kir` provides an opt-in G13 arithmetic mode matching Apple G13 hardware behavior (single-precision subnormal flush-before-rounding, half-precision subnormal preservation, canonical quiet NaNs, and G13 saturation/signed-zero rules) so `agx-codegen` silicon outputs can be verified bit-for-bit against the interpreter. FP32 multiplication preserves the XOR of the operand signs for a zero product. This also applies to half products widened to FP32. An explicit FMA with a positive zero addend can instead produce positive zero.
 
 ### 6.1 Standalone G13 bindings
 
@@ -173,16 +235,21 @@ checked Direct IOGPU batches. See the [sample fixtures](../benchmarks/cuda/check
 for complete launch cases.
 
 - **Parameters.** Use `{"buf":"name"}` for a global buffer or `{"bytes":[...]}` for an exact by-value payload. Launch dimensions follow the parameter words. Region kernels that exceed 31 uniform words use an indirect parameter block.
+- **Interior pointers.** Use `{"buf_at":["b",4]}` for a pointer four bytes into buffer `b`. The byte offset must be an unsigned integer strictly below the buffer length. The evaluator adds it before relocation, including inside `fields`. The pointer may reference the previous word within the same allocation. Guards still surround the entire buffer.
+- **By-value pointer fields.** In a PTX byte-array parameter of at least eight bytes, use `{"fields":[{"buf":"z"},{"u32":17},{"u32":5}]}` for a 16-byte payload. The CLI concatenates fields in order. Supply padding explicitly, align each buffer pointer to an eight-byte parameter offset and fill the entire declared size. Only `buf` fields receive pointer relocations. Nested fields are rejected.
 - **Module arena.** The CLI binds initialized globals, 256-byte-aligned dynamic data, protected status words, constants, optional indirect parameters and optional scratch. Pointers are byte offsets from the corresponding 64-bit base. The transport validates relocations and geometry, checks globals against simulation and rejects changes to protected bytes. Batched candidates share an initial image. Persistent Native KIR sessions still require flat storage.
+- **Indirect binding checks.** For indirect launches, `eval --hex` includes the packed argument bytes in `bindings.param_hex`. It also reports `scratch_stride` per lane, `cta_stride` per block and `arena_bytes` for the whole allocation. `--require-bindings` checks all four before live setup. Regenerate and review older indirect binding pins before reuse.
 - **Isolated dispatch.** The allocation belongs exclusively to a single device until synchronized readback. Under this restriction the compiler can map system scope to device scope. Three words at constant base minus 12, 8 and 4 bytes provide a sequential consistency token, sticky fault flag and wide-atomic lock respectively. A trap retires the lane and sets the flag. The host rejects the dispatch before exposing output or timings. Raw binaries containing traps remain ineligible.
 - **Storage.** Small private arrays occupy lane registers. Excess register pressure uses indirect parameters and private frames indexed by the full 3D grid and block coordinates. Large shared arrays and shared matrix kernels use a separate device-backed region per CTA, with device fences at synchronization. The runner caps combined scratch at 256 MiB per dispatch. Native CTA reductions reserve a word below the cooperative-groups runtime’s top KiB of shared storage. Launches that overlap reserved data fail.
 - **Time.** In isolated G13 code, clock and global timer reads count KIR operations on the lane’s path, including terminators. The interpreter counts issued steps across the launch. Compare elapsed ticks only for a single converged warp. These values cannot measure hardware time.
 - **Synchronization.** Uncounted block reductions and sync use barrier zero. Async copies complete eagerly. The simulator checks warp rendezvous at a common instruction. Divergent-site rendezvous and cross-workgroup progress need separate qualification. Shared `mbarrier` uses an expected count N and a counter modulo 2N. Arrival returns the previous phase. Waits test that phase against the current one. Sleep hints use bounded backoff.
+- **CTA zero of a larger grid.** A case may set `"logical_grid_x":1024` with physical `"grid":[1,1,1]`. Before interpretation and compilation the evaluator binds KIR reads of `nctaid.x` to that width. The actual grid still controls scratch allocation and block indices. Use only for independent tiles with no cross-block communication. The width must be 2 through 2,147,483,647, the kernel must read it, and `grid_sync` is incompatible.
 - **Cooperative grid.** Environment registers default to zero. For one CTA, `"grid_sync":"sync"` binds `envreg1` and `envreg2` to the high and low words of a dedicated zeroed eight-byte buffer named `sync` at a nonzero arena offset. The evaluator specializes both execution paths with this address. Multi-CTA bindings are rejected.
 - **Arithmetic.** Masked G13 code expands binary64 arithmetic into integer operations, including single-rounding FMA and directed addition, subtraction, multiplication and division. Binary32 sine and cosine use fixed-point range reduction and FMA polynomials. They can differ from the CPU reference by a few ULP. Global relaxed f32 atomic adds retry compare-exchange with flushed subnormals. Round-toward-zero f32 addition preserves gradual underflow. Measure hardware error separately.
 - **Device calls.** Static UTF-8 `vprintf` formats accept up to three `%d` fields. The runner compares message multisets and rejects overflow beyond 1,024 records. Bind a graph condition handle to a writable global `u32`. The host consumes the value and schedules graph nodes.
 - **Linked calls.** The PTX frontend inlines device calls from the entry. Indirect calls select definitions matching the declared prototype. Handles start at one in module definition order, excluding declarations. Unknown or incompatible handles trap. A void scalar function with a single unconditional self-call can suspend 128 frames. Deeper recursion traps.
 - **Device heap.** The 64-bit standalone ABI reserves `__kir_heap` for kernels that allocate or free. Sixteen atomic occupancy words guard sixteen 64 KiB slots. Oversize requests, exhaustion, misaligned frees, foreign pointers and double frees trap. Freeing zero is a no-op. Each evaluation starts with a fresh image.
+- **Case constants.** Use `constants` to supply a declared constant symbol for one evaluation. For example, `{"constants":{"weights":{"f32":[0.25,0.5,0.25]}}}` binds a 12-byte table. Each symbol must resolve unambiguously in constant space and match the full declared size. Omitted symbols keep their module initializers. The interpreter, simulator and live dispatch use the same constant image.
 - **Case globals.** Use `globals` to initialize a module symbol and `check_globals` to require its complete final contents on both execution paths. Sizes must match. For example, `{"zeros":64,"u32_at":{"3":9}}` places 9 at byte offset 12 in an otherwise zeroed buffer.
 
 The `matrix` operations are `load.a`, `load.b`, `load.c`, `mma` and `store.d`.

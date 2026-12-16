@@ -179,6 +179,10 @@ impl Format {
     }
 
     fn encode(self, value: Number, mode: Rounding) -> u64 {
+        self.encode_with_underflow(value, mode, Underflow::Gradual)
+    }
+
+    fn encode_with_underflow(self, value: Number, mode: Rounding, underflow: Underflow) -> u64 {
         match value.class {
             Class::Inf => self.infinity(value.negative),
             Class::Nan => self.nan(),
@@ -187,7 +191,7 @@ impl Format {
                 &Magnitude::shifted(value.sig, 0),
                 value.exp,
                 mode,
-                Underflow::Gradual,
+                underflow,
             ),
         }
     }
@@ -542,16 +546,16 @@ pub(crate) fn g13_arithmetic(ty: Scalar, kind: Alu, args: &[u64], controls: Floa
     };
     let a = input(0);
     let b = input(1);
-    let (lhs, rhs) = match kind {
-        Alu::Add => (a, b),
-        Alu::Sub => (a, b.negate()),
-        // The native multiplier adds positive zero to the exact product.
-        Alu::Mul => (multiply(a, b), format.decode(0)),
-        Alu::Fma => (multiply(a, b), input(2)),
+    let sum = |lhs, rhs| add(format, lhs, rhs, Rounding::Rne, underflow);
+    let result = match kind {
+        Alu::Add => sum(a, b),
+        Alu::Sub => sum(a, b.negate()),
+        // AGXG13X opcode 0x1a preserves the sign of a zero FP32 product.
+        // Half products use this same FP32 opcode after widening.
+        Alu::Mul => format.encode_with_underflow(multiply(a, b), Rounding::Rne, underflow),
+        Alu::Fma => sum(multiply(a, b), input(2)),
         _ => unreachable!("checked native floating-point operation"),
     };
-    // Exact significands retain the information that round-to-odd would carry into final rounding.
-    let result = add(format, lhs, rhs, Rounding::Rne, underflow);
     if controls.sat {
         format.saturate(result)
     } else {
@@ -797,8 +801,19 @@ mod tests {
     }
 
     #[test]
+    fn g13_single_multiply_preserves_zero_sign_in_either_operand() {
+        for zero in [0, 0x8000_0000, 1, 0x8000_0001] {
+            for factor in [0x3f80_0000, 0xbf80_0000] {
+                let sign = (zero ^ factor) & 0x8000_0000;
+                assert_eq!(single(Alu::Mul, &[zero, factor]), sign);
+                assert_eq!(single(Alu::Mul, &[factor, zero]), sign);
+            }
+        }
+    }
+
+    #[test]
     fn g13_signed_zero_follows_fused_addition() {
-        assert_eq!(single(Alu::Mul, &[0x8000_0000, 0x3f80_0000]), 0);
+        assert_eq!(single(Alu::Fma, &[0x8000_0000, 0x3f80_0000, 0]), 0);
         assert_eq!(single(Alu::Add, &[0x8000_0000, 0x8000_0000]), 0x8000_0000);
         assert_eq!(single(Alu::Sub, &[0x8000_0000, 0]), 0x8000_0000);
         assert_eq!(
@@ -809,7 +824,7 @@ mod tests {
             single(Alu::Fma, &[0x3f80_0000, 0x3f80_0000, 0xbf80_0000]),
             0
         );
-        assert_eq!(half(Alu::Mul, &[0x8000, 0x3c00]), 0);
+        assert_eq!(half(Alu::Mul, &[0x8000, 0x3c00]), 0x8000);
     }
 
     #[test]

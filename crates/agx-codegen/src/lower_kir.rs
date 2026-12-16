@@ -1032,7 +1032,7 @@ impl<'a> KirToMir<'a> {
                 }
                 let a = self.materialize_vreg(args[0])?;
                 let b_src = match rhs {
-                    Some(TrackedVal::Const(v)) if v <= 0xffff => VSrc::Imm16(v as u16),
+                    Some(TrackedVal::Const(v)) if v <= 0xff => VSrc::Imm16(v as u16),
                     _ => VSrc::Reg(self.materialize_vreg(args[1])?),
                 };
                 let dst = self.fresh();
@@ -1237,8 +1237,20 @@ pub fn lower_isolated_to_silicon_bundle(
     kernel: &Kernel,
     config: LowerConfig,
 ) -> Result<LoweredSiliconKernel, LowerError> {
+    lower_isolated_with_shared_init(kernel, config, 0)
+}
+
+/// Like [`lower_isolated_to_silicon_bundle`], with an explicit zero-filled
+/// prefix of the launch's on-chip shared storage, in bytes. Zero disables it.
+/// The caller must supply the actual group dimensions in the uniform ABI.
+pub fn lower_isolated_with_shared_init(
+    kernel: &Kernel,
+    config: LowerConfig,
+    zero_shared: u32,
+) -> Result<LoweredSiliconKernel, LowerError> {
     let spill = |kernel: &Kernel| {
-        let (lowered, stride) = crate::regions::compile_frame(kernel, config, true, true)?;
+        let (lowered, stride) =
+            crate::regions::compile_frame(kernel, config, true, true, zero_shared, false)?;
         let mut bundle = encode_bundle((lowered, None), kernel)?;
         bundle.silicon.requires_module_arena = true;
         bundle.silicon.scratch_stride = stride;
@@ -1249,13 +1261,16 @@ pub fn lower_isolated_to_silicon_bundle(
         kernel.verify().map_err(LowerError::InvalidKir)?;
         return spill(kernel);
     }
-    let attempt = if crate::regions::needs_isolation(kernel) {
+    let isolated = crate::regions::needs_isolation(kernel);
+    let attempt = if isolated || zero_shared != 0 {
         kernel.verify().map_err(LowerError::InvalidKir)?;
-        crate::regions::compile_with_abi(kernel, config, true).and_then(|lowered| {
-            let mut bundle = encode_bundle((lowered, None), kernel)?;
-            bundle.silicon.requires_module_arena = true;
-            Ok(bundle)
-        })
+        crate::regions::compile_frame(kernel, config, isolated, false, zero_shared, false).and_then(
+            |(lowered, _)| {
+                let mut bundle = encode_bundle((lowered, None), kernel)?;
+                bundle.silicon.requires_module_arena |= isolated;
+                Ok(bundle)
+            },
+        )
     } else {
         lower_kir_to_silicon_bundle(kernel, config)
     };
@@ -1263,6 +1278,72 @@ pub fn lower_isolated_to_silicon_bundle(
         Err(LowerError::RegisterPressure(_)) => spill(kernel),
         other => other,
     }
+}
+
+/// Compile an isolated case for a known threadgroup. At O3, retry unspilled
+/// regions with shorter temporary lifetimes only if the original register
+/// footprint cannot accommodate the launch. Keep the original on any miss.
+pub fn lower_isolated_for_launch(
+    kernel: &Kernel,
+    config: LowerConfig,
+    zero_shared: u32,
+    threads: u32,
+) -> Result<LoweredSiliconKernel, LowerError> {
+    let original = lower_isolated_with_shared_init(kernel, config, zero_shared)?;
+    let fits = |groups| crate::g13_occupancy(groups, 0, threads).max_threads >= threads;
+    if matches!(config.opt_level, OptLevel::O3 { .. })
+        && threads <= 1024
+        && !fits(original.silicon.reg_groups)
+        && original.silicon.scratch_stride == 0
+        && original.silicon.cta_stride == 0
+        && crate::regions::needs_regions(kernel)
+    {
+        let isolated = crate::regions::needs_isolation(kernel);
+        if let Ok((lowered, _)) =
+            crate::regions::compile_frame(kernel, config, isolated, false, zero_shared, true)
+            && let Ok(mut candidate) = encode_bundle((lowered, None), kernel)
+            && fits(candidate.silicon.reg_groups)
+        {
+            candidate.silicon.requires_module_arena |= isolated;
+            return Ok(candidate);
+        }
+    }
+    Ok(original)
+}
+
+/// Specialize a private O3 dispatch. The returned program is valid only
+/// for the supplied scalar parameters and exact threadgroup dimensions.
+/// Buffer addresses remain relocatable. Returns None if no proof applies.
+pub fn specialize_launch(
+    kernel: &Kernel,
+    config: LowerConfig,
+    params: &[u8],
+    block: [u32; 3],
+) -> Option<LoweredSiliconKernel> {
+    if !matches!(
+        config.opt_level,
+        OptLevel::O3 {
+            scoreboard: crate::ScoreboardPolicy::BatchSlotZero,
+            ..
+        }
+    ) || params.len() != kernel.layout.param
+        || block.contains(&0)
+    {
+        return None;
+    }
+    let threads = block.into_iter().try_fold(1u32, u32::checked_mul)?;
+    if threads > 1024 {
+        return None;
+    }
+    kernel.verify().ok()?;
+    let lowered = crate::regions::compile_bound(kernel, config, params, block[0])?;
+    let bound = encode_bundle((lowered, None), kernel).ok()?;
+    let occupancy = crate::g13_occupancy(
+        bound.silicon.reg_groups,
+        kernel.layout.shared.try_into().ok()?,
+        threads,
+    );
+    (occupancy.max_threads >= threads).then_some(bound)
 }
 
 /// Compile immutable KIR without repeating structural verification. Target

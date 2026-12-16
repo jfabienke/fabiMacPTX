@@ -1,0 +1,16 @@
+{
+  "after": 596,
+  "before": 595,
+  "build": "26B131",
+  "delta_pp": 0.16,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "xorwow_pi",
+      "coverage_pct": 94.01,
+      "verified": 596
+    }
+  ],
+  "timed_replays": 32
+}

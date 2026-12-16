@@ -1,0 +1,36 @@
+{
+  "after": 291,
+  "before": 286,
+  "build": "26B131",
+  "delta_pp": 0.79,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "mpi_sqrt",
+      "coverage_pct": 45.27,
+      "verified": 287
+    },
+    {
+      "case": "negate",
+      "coverage_pct": 45.43,
+      "verified": 288
+    },
+    {
+      "case": "minus",
+      "coverage_pct": 45.58,
+      "verified": 289
+    },
+    {
+      "case": "ratio",
+      "coverage_pct": 45.74,
+      "verified": 290
+    },
+    {
+      "case": "pixels",
+      "coverage_pct": 45.9,
+      "verified": 291
+    }
+  ],
+  "timed_replays": 160
+}

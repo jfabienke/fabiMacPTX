@@ -1,0 +1,83 @@
+{
+  "gemm4-128": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000003010000000000000502000000000080000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d0a000188"
+    },
+    "evidence": {
+      "arena_sha256": "84b0e80bd3eb98e155b494a7db9a35fa597d4cd985b05760aebf1d2c6c265e11",
+      "fp": "strict",
+      "guarded_case_sha256": "808f3bf9fcf1f66e3404125a5903a96b5be5c7c0bb6d1f52ff3e95dd80a08810",
+      "shader": "33f5220b676552dd",
+      "tier": "O3",
+      "trace": {
+        "backedges": 8064,
+        "instructions": 338,
+        "load": 2621440,
+        "si_sha256": "6cdf3fad43f433c8c748e6314184a878e05f5aeea5ffb0151f9bea163f24dacb",
+        "store": 16384
+      }
+    },
+    "ptx": "a3f01ec3c5310142848045b3416b5a4d7bacae3e13d64733d0c5ba237a58619f"
+  },
+  "gemm4-32": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000013000000000000002500000000000020000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d0a000188"
+    },
+    "evidence": {
+      "arena_sha256": "f5bb23b6809e398563dea25e622c3e07c89b678b93515a6f8e45d62729d25262",
+      "fp": "strict",
+      "guarded_case_sha256": "24eeec51d4e2ae24a503e147bbd610f50729c4575a153a947d81122e18e9d4a0",
+      "shader": "33f5220b676552dd",
+      "tier": "O3",
+      "trace": {
+        "backedges": 120,
+        "instructions": 338,
+        "load": 40960,
+        "si_sha256": "6cdf3fad43f433c8c748e6314184a878e05f5aeea5ffb0151f9bea163f24dacb",
+        "store": 1024
+      }
+    },
+    "ptx": "a3f01ec3c5310142848045b3416b5a4d7bacae3e13d64733d0c5ba237a58619f"
+  },
+  "gemm4-64": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000043000000000000008500000000000040000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d0a000188"
+    },
+    "evidence": {
+      "arena_sha256": "15b7f49eb703c4671a305f7bc443fe894180654647521aa4ebd468a2a1c4566c",
+      "fp": "strict",
+      "guarded_case_sha256": "de8fa90ba432531cbb0cc3244f793f4dd2c008b05fb12b4ba161a00055181910",
+      "shader": "33f5220b676552dd",
+      "tier": "O3",
+      "trace": {
+        "backedges": 992,
+        "instructions": 338,
+        "load": 327680,
+        "si_sha256": "6cdf3fad43f433c8c748e6314184a878e05f5aeea5ffb0151f9bea163f24dacb",
+        "store": 4096
+      }
+    },
+    "ptx": "a3f01ec3c5310142848045b3416b5a4d7bacae3e13d64733d0c5ba237a58619f"
+  }
+}

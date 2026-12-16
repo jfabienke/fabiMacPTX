@@ -1,0 +1,26 @@
+{
+  "after": 412,
+  "before": 409,
+  "build": "26B131",
+  "delta_pp": 0.47,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "functions_copy",
+      "coverage_pct": 64.67,
+      "verified": 410
+    },
+    {
+      "case": "sobel_copy",
+      "coverage_pct": 64.83,
+      "verified": 411
+    },
+    {
+      "case": "complex_product",
+      "coverage_pct": 64.98,
+      "verified": 412
+    }
+  ],
+  "timed_replays": 96
+}

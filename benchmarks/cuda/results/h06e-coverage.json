@@ -1,0 +1,111 @@
+{
+  "after": 260,
+  "before": 240,
+  "build": "26B131",
+  "delta_pp": 3.15,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "reduce7_d_1_0",
+      "coverage_pct": 38.01,
+      "verified": 241
+    },
+    {
+      "case": "reduce7_d_1_1",
+      "coverage_pct": 38.17,
+      "verified": 242
+    },
+    {
+      "case": "reduce7_d_2_0",
+      "coverage_pct": 38.33,
+      "verified": 243
+    },
+    {
+      "case": "reduce7_d_2_1",
+      "coverage_pct": 38.49,
+      "verified": 244
+    },
+    {
+      "case": "reduce7_d_4_0",
+      "coverage_pct": 38.64,
+      "verified": 245
+    },
+    {
+      "case": "reduce7_d_4_1",
+      "coverage_pct": 38.8,
+      "verified": 246
+    },
+    {
+      "case": "reduce7_d_8_0",
+      "coverage_pct": 38.96,
+      "verified": 247
+    },
+    {
+      "case": "reduce7_d_8_1",
+      "coverage_pct": 39.12,
+      "verified": 248
+    },
+    {
+      "case": "reduce7_d_16_0",
+      "coverage_pct": 39.27,
+      "verified": 249
+    },
+    {
+      "case": "reduce7_d_16_1",
+      "coverage_pct": 39.43,
+      "verified": 250
+    },
+    {
+      "case": "reduce7_d_32_0",
+      "coverage_pct": 39.59,
+      "verified": 251
+    },
+    {
+      "case": "reduce7_d_32_1",
+      "coverage_pct": 39.75,
+      "verified": 252
+    },
+    {
+      "case": "reduce7_d_64_0",
+      "coverage_pct": 39.91,
+      "verified": 253
+    },
+    {
+      "case": "reduce7_d_64_1",
+      "coverage_pct": 40.06,
+      "verified": 254
+    },
+    {
+      "case": "reduce7_d_128_0",
+      "coverage_pct": 40.22,
+      "verified": 255
+    },
+    {
+      "case": "reduce7_d_128_1",
+      "coverage_pct": 40.38,
+      "verified": 256
+    },
+    {
+      "case": "reduce7_d_256_0",
+      "coverage_pct": 40.54,
+      "verified": 257
+    },
+    {
+      "case": "reduce7_d_256_1",
+      "coverage_pct": 40.69,
+      "verified": 258
+    },
+    {
+      "case": "reduce7_d_512_0",
+      "coverage_pct": 40.85,
+      "verified": 259
+    },
+    {
+      "case": "reduce7_d_512_1",
+      "coverage_pct": 41.01,
+      "verified": 260
+    }
+  ],
+  "timed_replays": 640
+}

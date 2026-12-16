@@ -1,5 +1,7 @@
 # Native Metal and KIR on Apple M1 Ultra
 
+For the opt-in Objective-C clients, see the [compute adapter guide and validation matrix](../../docs/metal-compute-adapter.md).
+
 **Current results** are in the [three-way Direct IOGPU comparison and recovery report](g13-recovery.md). The [tier and fusion comparison](tiers.md) measures O1–O3 builds and two Metal shader paths. The original measurements below predate the compute-state correction.
 
 Measured on 2026-12-12, Mac13,2, macOS 27.2.1 build 26B131, AGXG13X. These are individual FP32 kernels from application workloads. They do not measure a complete training step, model or image pipeline.

@@ -1,0 +1,692 @@
+kir 1
+kernel VecAdd_kernel 0 0 28
+param x i64 0 8
+param y i64 8 8
+param z i64 16 8
+param n i32 24 4
+block ^0
+  %0:i64 = const 0x0
+  %1:ptr.param = address %0
+  %2:i64 = load gpu relaxed %1
+  %3:i64 = const 0x8
+  %4:ptr.param = address %3
+  %5:i64 = load gpu relaxed %4
+  %6:i64 = const 0x10
+  %7:ptr.param = address %6
+  %8:i64 = load gpu relaxed %7
+  %9:i64 = const 0x18
+  %10:ptr.param = address %9
+  %11:i32 = load gpu relaxed %10
+  %12:i32 = special ctaid.x
+  %13:i32 = special ntid.x
+  %14:i32 = special tid.x
+  %15:i32 = alu mad true true rne false false %12 %13 %14
+  %16:pred = cmp ge true false %15 %11
+  cond %16 ^2 | ^1
+block ^1
+  %17:i64 = cvt true true false rne false false %15
+  %18:i64 = const 0x4
+  %19:i64 = alu mul true true rne false false %17 %18
+  %20:i64 = alu add true true rne false false %2 %19
+  %21:ptr.global = address %20
+  %22:f32 = load gpu relaxed %21
+  %23:i64 = cvt true true false rne false false %15
+  %24:i64 = const 0x4
+  %25:i64 = alu mul true true rne false false %23 %24
+  %26:i64 = alu add true true rne false false %5 %25
+  %27:ptr.global = address %26
+  %28:f32 = load gpu relaxed %27
+  %29:f32 = alu add false false rne false false %22 %28
+  %30:i64 = cvt true true false rne false false %15
+  %31:i64 = const 0x4
+  %32:i64 = alu mul true true rne false false %30 %31
+  %33:i64 = alu add true true rne false false %8 %32
+  %34:ptr.global = address %33
+  = store gpu relaxed %34 %29
+  br ^2
+block ^2
+  ret
+end
+kernel fma_serial 0 0 28
+param x i64 0 8
+param y i64 8 8
+param z i64 16 8
+param n i32 24 4
+block ^0
+  %0:i64 = const 0x0
+  %1:ptr.param = address %0
+  %2:i64 = load gpu relaxed %1
+  %3:i64 = const 0x8
+  %4:ptr.param = address %3
+  %5:i64 = load gpu relaxed %4
+  %6:i64 = const 0x10
+  %7:ptr.param = address %6
+  %8:i64 = load gpu relaxed %7
+  %9:i64 = const 0x18
+  %10:ptr.param = address %9
+  %11:i32 = load gpu relaxed %10
+  %12:i32 = special ctaid.x
+  %13:i32 = special ntid.x
+  %14:i32 = special tid.x
+  %15:i32 = alu mad true true rne false false %12 %13 %14
+  %16:i64 = cvt true true false rne false false %15
+  %17:i64 = const 0x4
+  %18:i64 = alu mul true true rne false false %16 %17
+  %19:i64 = alu add true true rne false false %2 %18
+  %20:ptr.global = address %19
+  %21:f32 = load gpu relaxed %20
+  %22:i64 = cvt true true false rne false false %15
+  %23:i64 = const 0x4
+  %24:i64 = alu mul true true rne false false %22 %23
+  %25:i64 = alu add true true rne false false %5 %24
+  %26:ptr.global = address %25
+  %27:f32 = load gpu relaxed %26
+  %28:f32 = alu fma false false rne false false %21 %27 %21
+  %29:f32 = alu fma false false rne false false %21 %27 %28
+  %30:f32 = alu fma false false rne false false %21 %27 %29
+  %31:f32 = alu fma false false rne false false %21 %27 %30
+  %32:f32 = alu fma false false rne false false %21 %27 %31
+  %33:f32 = alu fma false false rne false false %21 %27 %32
+  %34:f32 = alu fma false false rne false false %21 %27 %33
+  %35:f32 = alu fma false false rne false false %21 %27 %34
+  %36:f32 = alu fma false false rne false false %21 %27 %35
+  %37:f32 = alu fma false false rne false false %21 %27 %36
+  %38:f32 = alu fma false false rne false false %21 %27 %37
+  %39:f32 = alu fma false false rne false false %21 %27 %38
+  %40:f32 = alu fma false false rne false false %21 %27 %39
+  %41:f32 = alu fma false false rne false false %21 %27 %40
+  %42:f32 = alu fma false false rne false false %21 %27 %41
+  %43:f32 = alu fma false false rne false false %21 %27 %42
+  %44:f32 = alu fma false false rne false false %21 %27 %43
+  %45:f32 = alu fma false false rne false false %21 %27 %44
+  %46:f32 = alu fma false false rne false false %21 %27 %45
+  %47:f32 = alu fma false false rne false false %21 %27 %46
+  %48:f32 = alu fma false false rne false false %21 %27 %47
+  %49:f32 = alu fma false false rne false false %21 %27 %48
+  %50:f32 = alu fma false false rne false false %21 %27 %49
+  %51:f32 = alu fma false false rne false false %21 %27 %50
+  %52:f32 = alu fma false false rne false false %21 %27 %51
+  %53:f32 = alu fma false false rne false false %21 %27 %52
+  %54:f32 = alu fma false false rne false false %21 %27 %53
+  %55:f32 = alu fma false false rne false false %21 %27 %54
+  %56:f32 = alu fma false false rne false false %21 %27 %55
+  %57:f32 = alu fma false false rne false false %21 %27 %56
+  %58:f32 = alu fma false false rne false false %21 %27 %57
+  %59:f32 = alu fma false false rne false false %21 %27 %58
+  %60:f32 = alu fma false false rne false false %21 %27 %59
+  %61:f32 = alu fma false false rne false false %21 %27 %60
+  %62:f32 = alu fma false false rne false false %21 %27 %61
+  %63:f32 = alu fma false false rne false false %21 %27 %62
+  %64:f32 = alu fma false false rne false false %21 %27 %63
+  %65:f32 = alu fma false false rne false false %21 %27 %64
+  %66:f32 = alu fma false false rne false false %21 %27 %65
+  %67:f32 = alu fma false false rne false false %21 %27 %66
+  %68:f32 = alu fma false false rne false false %21 %27 %67
+  %69:f32 = alu fma false false rne false false %21 %27 %68
+  %70:f32 = alu fma false false rne false false %21 %27 %69
+  %71:f32 = alu fma false false rne false false %21 %27 %70
+  %72:f32 = alu fma false false rne false false %21 %27 %71
+  %73:f32 = alu fma false false rne false false %21 %27 %72
+  %74:f32 = alu fma false false rne false false %21 %27 %73
+  %75:f32 = alu fma false false rne false false %21 %27 %74
+  %76:f32 = alu fma false false rne false false %21 %27 %75
+  %77:f32 = alu fma false false rne false false %21 %27 %76
+  %78:f32 = alu fma false false rne false false %21 %27 %77
+  %79:f32 = alu fma false false rne false false %21 %27 %78
+  %80:f32 = alu fma false false rne false false %21 %27 %79
+  %81:f32 = alu fma false false rne false false %21 %27 %80
+  %82:f32 = alu fma false false rne false false %21 %27 %81
+  %83:f32 = alu fma false false rne false false %21 %27 %82
+  %84:f32 = alu fma false false rne false false %21 %27 %83
+  %85:f32 = alu fma false false rne false false %21 %27 %84
+  %86:f32 = alu fma false false rne false false %21 %27 %85
+  %87:f32 = alu fma false false rne false false %21 %27 %86
+  %88:f32 = alu fma false false rne false false %21 %27 %87
+  %89:f32 = alu fma false false rne false false %21 %27 %88
+  %90:f32 = alu fma false false rne false false %21 %27 %89
+  %91:f32 = alu fma false false rne false false %21 %27 %90
+  %92:f32 = alu fma false false rne false false %21 %27 %91
+  %93:f32 = alu fma false false rne false false %21 %27 %92
+  %94:f32 = alu fma false false rne false false %21 %27 %93
+  %95:f32 = alu fma false false rne false false %21 %27 %94
+  %96:f32 = alu fma false false rne false false %21 %27 %95
+  %97:f32 = alu fma false false rne false false %21 %27 %96
+  %98:f32 = alu fma false false rne false false %21 %27 %97
+  %99:f32 = alu fma false false rne false false %21 %27 %98
+  %100:f32 = alu fma false false rne false false %21 %27 %99
+  %101:f32 = alu fma false false rne false false %21 %27 %100
+  %102:f32 = alu fma false false rne false false %21 %27 %101
+  %103:f32 = alu fma false false rne false false %21 %27 %102
+  %104:f32 = alu fma false false rne false false %21 %27 %103
+  %105:f32 = alu fma false false rne false false %21 %27 %104
+  %106:f32 = alu fma false false rne false false %21 %27 %105
+  %107:f32 = alu fma false false rne false false %21 %27 %106
+  %108:f32 = alu fma false false rne false false %21 %27 %107
+  %109:f32 = alu fma false false rne false false %21 %27 %108
+  %110:f32 = alu fma false false rne false false %21 %27 %109
+  %111:f32 = alu fma false false rne false false %21 %27 %110
+  %112:f32 = alu fma false false rne false false %21 %27 %111
+  %113:f32 = alu fma false false rne false false %21 %27 %112
+  %114:f32 = alu fma false false rne false false %21 %27 %113
+  %115:f32 = alu fma false false rne false false %21 %27 %114
+  %116:f32 = alu fma false false rne false false %21 %27 %115
+  %117:f32 = alu fma false false rne false false %21 %27 %116
+  %118:f32 = alu fma false false rne false false %21 %27 %117
+  %119:f32 = alu fma false false rne false false %21 %27 %118
+  %120:f32 = alu fma false false rne false false %21 %27 %119
+  %121:f32 = alu fma false false rne false false %21 %27 %120
+  %122:f32 = alu fma false false rne false false %21 %27 %121
+  %123:f32 = alu fma false false rne false false %21 %27 %122
+  %124:f32 = alu fma false false rne false false %21 %27 %123
+  %125:f32 = alu fma false false rne false false %21 %27 %124
+  %126:f32 = alu fma false false rne false false %21 %27 %125
+  %127:f32 = alu fma false false rne false false %21 %27 %126
+  %128:f32 = alu fma false false rne false false %21 %27 %127
+  %129:f32 = alu fma false false rne false false %21 %27 %128
+  %130:f32 = alu fma false false rne false false %21 %27 %129
+  %131:f32 = alu fma false false rne false false %21 %27 %130
+  %132:f32 = alu fma false false rne false false %21 %27 %131
+  %133:f32 = alu fma false false rne false false %21 %27 %132
+  %134:f32 = alu fma false false rne false false %21 %27 %133
+  %135:f32 = alu fma false false rne false false %21 %27 %134
+  %136:f32 = alu fma false false rne false false %21 %27 %135
+  %137:f32 = alu fma false false rne false false %21 %27 %136
+  %138:f32 = alu fma false false rne false false %21 %27 %137
+  %139:f32 = alu fma false false rne false false %21 %27 %138
+  %140:f32 = alu fma false false rne false false %21 %27 %139
+  %141:f32 = alu fma false false rne false false %21 %27 %140
+  %142:f32 = alu fma false false rne false false %21 %27 %141
+  %143:f32 = alu fma false false rne false false %21 %27 %142
+  %144:f32 = alu fma false false rne false false %21 %27 %143
+  %145:f32 = alu fma false false rne false false %21 %27 %144
+  %146:f32 = alu fma false false rne false false %21 %27 %145
+  %147:f32 = alu fma false false rne false false %21 %27 %146
+  %148:f32 = alu fma false false rne false false %21 %27 %147
+  %149:f32 = alu fma false false rne false false %21 %27 %148
+  %150:f32 = alu fma false false rne false false %21 %27 %149
+  %151:f32 = alu fma false false rne false false %21 %27 %150
+  %152:f32 = alu fma false false rne false false %21 %27 %151
+  %153:f32 = alu fma false false rne false false %21 %27 %152
+  %154:f32 = alu fma false false rne false false %21 %27 %153
+  %155:f32 = alu fma false false rne false false %21 %27 %154
+  %156:i64 = cvt true true false rne false false %15
+  %157:i64 = const 0x4
+  %158:i64 = alu mul true true rne false false %156 %157
+  %159:i64 = alu add true true rne false false %8 %158
+  %160:ptr.global = address %159
+  = store gpu relaxed %160 %155
+  ret
+end
+kernel fma_four 0 0 28
+param x i64 0 8
+param y i64 8 8
+param z i64 16 8
+param n i32 24 4
+block ^0
+  %0:i64 = const 0x0
+  %1:ptr.param = address %0
+  %2:i64 = load gpu relaxed %1
+  %3:i64 = const 0x8
+  %4:ptr.param = address %3
+  %5:i64 = load gpu relaxed %4
+  %6:i64 = const 0x10
+  %7:ptr.param = address %6
+  %8:i64 = load gpu relaxed %7
+  %9:i64 = const 0x18
+  %10:ptr.param = address %9
+  %11:i32 = load gpu relaxed %10
+  %12:i32 = special ctaid.x
+  %13:i32 = special ntid.x
+  %14:i32 = special tid.x
+  %15:i32 = alu mad true true rne false false %12 %13 %14
+  %16:i64 = cvt true true false rne false false %15
+  %17:i64 = const 0x4
+  %18:i64 = alu mul true true rne false false %16 %17
+  %19:i64 = alu add true true rne false false %2 %18
+  %20:ptr.global = address %19
+  %21:f32 = load gpu relaxed %20
+  %22:i64 = cvt true true false rne false false %15
+  %23:i64 = const 0x4
+  %24:i64 = alu mul true true rne false false %22 %23
+  %25:i64 = alu add true true rne false false %5 %24
+  %26:ptr.global = address %25
+  %27:f32 = load gpu relaxed %26
+  %28:f32 = const 0xbf800000
+  %29:f32 = alu mul false false rne false false %28 %21
+  %30:f32 = alu mul false false rne false false %28 %27
+  %31:f32 = alu fma false false rne false false %21 %27 %21
+  %32:f32 = alu fma false false rne false false %21 %21 %27
+  %33:f32 = alu fma false false rne false false %27 %27 %29
+  %34:f32 = alu fma false false rne false false %29 %27 %30
+  %35:f32 = alu fma false false rne false false %21 %27 %31
+  %36:f32 = alu fma false false rne false false %21 %21 %32
+  %37:f32 = alu fma false false rne false false %27 %27 %33
+  %38:f32 = alu fma false false rne false false %29 %27 %34
+  %39:f32 = alu fma false false rne false false %21 %27 %35
+  %40:f32 = alu fma false false rne false false %21 %21 %36
+  %41:f32 = alu fma false false rne false false %27 %27 %37
+  %42:f32 = alu fma false false rne false false %29 %27 %38
+  %43:f32 = alu fma false false rne false false %21 %27 %39
+  %44:f32 = alu fma false false rne false false %21 %21 %40
+  %45:f32 = alu fma false false rne false false %27 %27 %41
+  %46:f32 = alu fma false false rne false false %29 %27 %42
+  %47:f32 = alu fma false false rne false false %21 %27 %43
+  %48:f32 = alu fma false false rne false false %21 %21 %44
+  %49:f32 = alu fma false false rne false false %27 %27 %45
+  %50:f32 = alu fma false false rne false false %29 %27 %46
+  %51:f32 = alu fma false false rne false false %21 %27 %47
+  %52:f32 = alu fma false false rne false false %21 %21 %48
+  %53:f32 = alu fma false false rne false false %27 %27 %49
+  %54:f32 = alu fma false false rne false false %29 %27 %50
+  %55:f32 = alu fma false false rne false false %21 %27 %51
+  %56:f32 = alu fma false false rne false false %21 %21 %52
+  %57:f32 = alu fma false false rne false false %27 %27 %53
+  %58:f32 = alu fma false false rne false false %29 %27 %54
+  %59:f32 = alu fma false false rne false false %21 %27 %55
+  %60:f32 = alu fma false false rne false false %21 %21 %56
+  %61:f32 = alu fma false false rne false false %27 %27 %57
+  %62:f32 = alu fma false false rne false false %29 %27 %58
+  %63:f32 = alu fma false false rne false false %21 %27 %59
+  %64:f32 = alu fma false false rne false false %21 %21 %60
+  %65:f32 = alu fma false false rne false false %27 %27 %61
+  %66:f32 = alu fma false false rne false false %29 %27 %62
+  %67:f32 = alu fma false false rne false false %21 %27 %63
+  %68:f32 = alu fma false false rne false false %21 %21 %64
+  %69:f32 = alu fma false false rne false false %27 %27 %65
+  %70:f32 = alu fma false false rne false false %29 %27 %66
+  %71:f32 = alu fma false false rne false false %21 %27 %67
+  %72:f32 = alu fma false false rne false false %21 %21 %68
+  %73:f32 = alu fma false false rne false false %27 %27 %69
+  %74:f32 = alu fma false false rne false false %29 %27 %70
+  %75:f32 = alu fma false false rne false false %21 %27 %71
+  %76:f32 = alu fma false false rne false false %21 %21 %72
+  %77:f32 = alu fma false false rne false false %27 %27 %73
+  %78:f32 = alu fma false false rne false false %29 %27 %74
+  %79:f32 = alu fma false false rne false false %21 %27 %75
+  %80:f32 = alu fma false false rne false false %21 %21 %76
+  %81:f32 = alu fma false false rne false false %27 %27 %77
+  %82:f32 = alu fma false false rne false false %29 %27 %78
+  %83:f32 = alu fma false false rne false false %21 %27 %79
+  %84:f32 = alu fma false false rne false false %21 %21 %80
+  %85:f32 = alu fma false false rne false false %27 %27 %81
+  %86:f32 = alu fma false false rne false false %29 %27 %82
+  %87:f32 = alu fma false false rne false false %21 %27 %83
+  %88:f32 = alu fma false false rne false false %21 %21 %84
+  %89:f32 = alu fma false false rne false false %27 %27 %85
+  %90:f32 = alu fma false false rne false false %29 %27 %86
+  %91:f32 = alu fma false false rne false false %21 %27 %87
+  %92:f32 = alu fma false false rne false false %21 %21 %88
+  %93:f32 = alu fma false false rne false false %27 %27 %89
+  %94:f32 = alu fma false false rne false false %29 %27 %90
+  %95:f32 = alu fma false false rne false false %21 %27 %91
+  %96:f32 = alu fma false false rne false false %21 %21 %92
+  %97:f32 = alu fma false false rne false false %27 %27 %93
+  %98:f32 = alu fma false false rne false false %29 %27 %94
+  %99:f32 = alu fma false false rne false false %21 %27 %95
+  %100:f32 = alu fma false false rne false false %21 %21 %96
+  %101:f32 = alu fma false false rne false false %27 %27 %97
+  %102:f32 = alu fma false false rne false false %29 %27 %98
+  %103:f32 = alu fma false false rne false false %21 %27 %99
+  %104:f32 = alu fma false false rne false false %21 %21 %100
+  %105:f32 = alu fma false false rne false false %27 %27 %101
+  %106:f32 = alu fma false false rne false false %29 %27 %102
+  %107:f32 = alu fma false false rne false false %21 %27 %103
+  %108:f32 = alu fma false false rne false false %21 %21 %104
+  %109:f32 = alu fma false false rne false false %27 %27 %105
+  %110:f32 = alu fma false false rne false false %29 %27 %106
+  %111:f32 = alu fma false false rne false false %21 %27 %107
+  %112:f32 = alu fma false false rne false false %21 %21 %108
+  %113:f32 = alu fma false false rne false false %27 %27 %109
+  %114:f32 = alu fma false false rne false false %29 %27 %110
+  %115:f32 = alu fma false false rne false false %21 %27 %111
+  %116:f32 = alu fma false false rne false false %21 %21 %112
+  %117:f32 = alu fma false false rne false false %27 %27 %113
+  %118:f32 = alu fma false false rne false false %29 %27 %114
+  %119:f32 = alu fma false false rne false false %21 %27 %115
+  %120:f32 = alu fma false false rne false false %21 %21 %116
+  %121:f32 = alu fma false false rne false false %27 %27 %117
+  %122:f32 = alu fma false false rne false false %29 %27 %118
+  %123:f32 = alu fma false false rne false false %21 %27 %119
+  %124:f32 = alu fma false false rne false false %21 %21 %120
+  %125:f32 = alu fma false false rne false false %27 %27 %121
+  %126:f32 = alu fma false false rne false false %29 %27 %122
+  %127:f32 = alu fma false false rne false false %21 %27 %123
+  %128:f32 = alu fma false false rne false false %21 %21 %124
+  %129:f32 = alu fma false false rne false false %27 %27 %125
+  %130:f32 = alu fma false false rne false false %29 %27 %126
+  %131:f32 = alu fma false false rne false false %21 %27 %127
+  %132:f32 = alu fma false false rne false false %21 %21 %128
+  %133:f32 = alu fma false false rne false false %27 %27 %129
+  %134:f32 = alu fma false false rne false false %29 %27 %130
+  %135:f32 = alu fma false false rne false false %21 %27 %131
+  %136:f32 = alu fma false false rne false false %21 %21 %132
+  %137:f32 = alu fma false false rne false false %27 %27 %133
+  %138:f32 = alu fma false false rne false false %29 %27 %134
+  %139:f32 = alu fma false false rne false false %21 %27 %135
+  %140:f32 = alu fma false false rne false false %21 %21 %136
+  %141:f32 = alu fma false false rne false false %27 %27 %137
+  %142:f32 = alu fma false false rne false false %29 %27 %138
+  %143:f32 = alu fma false false rne false false %21 %27 %139
+  %144:f32 = alu fma false false rne false false %21 %21 %140
+  %145:f32 = alu fma false false rne false false %27 %27 %141
+  %146:f32 = alu fma false false rne false false %29 %27 %142
+  %147:f32 = alu fma false false rne false false %21 %27 %143
+  %148:f32 = alu fma false false rne false false %21 %21 %144
+  %149:f32 = alu fma false false rne false false %27 %27 %145
+  %150:f32 = alu fma false false rne false false %29 %27 %146
+  %151:f32 = alu fma false false rne false false %21 %27 %147
+  %152:f32 = alu fma false false rne false false %21 %21 %148
+  %153:f32 = alu fma false false rne false false %27 %27 %149
+  %154:f32 = alu fma false false rne false false %29 %27 %150
+  %155:f32 = alu fma false false rne false false %21 %27 %151
+  %156:f32 = alu fma false false rne false false %21 %21 %152
+  %157:f32 = alu fma false false rne false false %27 %27 %153
+  %158:f32 = alu fma false false rne false false %29 %27 %154
+  %159:f32 = alu add false false rne false false %155 %156
+  %160:f32 = alu add false false rne false false %157 %158
+  %161:f32 = alu add false false rne false false %159 %160
+  %162:i64 = cvt true true false rne false false %15
+  %163:i64 = const 0x4
+  %164:i64 = alu mul true true rne false false %162 %163
+  %165:i64 = alu add true true rne false false %8 %164
+  %166:ptr.global = address %165
+  = store gpu relaxed %166 %161
+  ret
+end
+kernel row_sum 32 0 28
+param x i64 0 8
+param y i64 8 8
+param z i64 16 8
+param n i32 24 4
+block ^0
+  %0:i64 = const 0x0
+  %1:ptr.param = address %0
+  %2:i64 = load gpu relaxed %1
+  %3:i64 = const 0x10
+  %4:ptr.param = address %3
+  %5:i64 = load gpu relaxed %4
+  %6:i64 = const 0x18
+  %7:ptr.param = address %6
+  %8:i32 = load gpu relaxed %7
+  %9:i32 = special ctaid.x
+  %10:i32 = special tid.x
+  %11:i32 = alu mad false false rne false false %9 %8 %10
+  %12:i32 = const 0x0
+  %13:f32 = const 0x0
+  br ^1 %12 %8 %11 %13
+block ^1 %14:i32 %15:i32 %16:i32 %17:f32
+  %18:i64 = cvt false false false rne false false %16
+  %19:i32 = const 0x4
+  %20:i64 = cvt false false false rne false false %19
+  %21:i64 = alu mul false false rne false false %18 %20
+  %22:i64 = alu add false false rne false false %2 %21
+  %23:ptr.global = address %22
+  %24:f32 = load gpu relaxed %23
+  %25:f32 = alu add false false rne false false %17 %24
+  %26:i32 = const 0x100
+  %27:i32 = alu add false false rne false false %16 %26
+  %28:i32 = alu add false false rne false false %14 %26
+  %29:pred = cmp lt true false %28 %15
+  cond %29 ^1 %28 %15 %27 %25 | ^2 %25
+block ^2 %30:f32
+  %31:i32 = const 0x1f
+  %32:i32 = const 0xffffffff
+  %33:i32 = bitcast %30
+  %34:i32 = const 0x10
+  %35:i32 %36:pred = shuffle bfly %33 %34 %31 %32
+  %37:f32 = bitcast %35
+  %38:f32 = alu add false false rne false false %30 %37
+  %39:i32 = bitcast %38
+  %40:i32 = const 0x8
+  %41:i32 %42:pred = shuffle bfly %39 %40 %31 %32
+  %43:f32 = bitcast %41
+  %44:f32 = alu add false false rne false false %38 %43
+  %45:i32 = bitcast %44
+  %46:i32 = const 0x4
+  %47:i32 %48:pred = shuffle bfly %45 %46 %31 %32
+  %49:f32 = bitcast %47
+  %50:f32 = alu add false false rne false false %44 %49
+  %51:i32 = bitcast %50
+  %52:i32 = const 0x2
+  %53:i32 %54:pred = shuffle bfly %51 %52 %31 %32
+  %55:f32 = bitcast %53
+  %56:f32 = alu add false false rne false false %50 %55
+  %57:i32 = bitcast %56
+  %58:i32 = const 0x1
+  %59:i32 %60:pred = shuffle bfly %57 %58 %31 %32
+  %61:f32 = bitcast %59
+  %62:f32 = alu add false false rne false false %56 %61
+  %63:i32 = const 0x1f
+  %64:i32 = alu and false false rne false false %10 %63
+  %65:pred = cmp ne true false %64 %12
+  cond %65 ^4 | ^3
+block ^3
+  %66:i32 = const 0x3
+  %67:i32 = alu shr false false rne false false %10 %66
+  %68:ptr.shared = address %67
+  = store cta relaxed %68 %62
+  br ^4
+block ^4
+  = barrier sync false true %12
+  %69:pred = cmp gt true false %10 %63
+  cond %69 ^7 | ^5
+block ^5
+  %70:i32 = const 0x7
+  %71:i32 = alu and false false rne false false %10 %70
+  %72:i32 = const 0x4
+  %73:i32 = alu mul false false rne false false %71 %72
+  %74:ptr.shared = address %73
+  %75:f32 = load cta relaxed %74
+  %76:i32 = const 0x1f
+  %77:i32 = const 0xffffffff
+  %78:i32 = bitcast %75
+  %79:i32 = const 0x4
+  %80:i32 %81:pred = shuffle bfly %78 %79 %76 %77
+  %82:f32 = bitcast %80
+  %83:f32 = alu add false false rne false false %75 %82
+  %84:i32 = bitcast %83
+  %85:i32 = const 0x2
+  %86:i32 %87:pred = shuffle bfly %84 %85 %76 %77
+  %88:f32 = bitcast %86
+  %89:f32 = alu add false false rne false false %83 %88
+  %90:i32 = bitcast %89
+  %91:i32 = const 0x1
+  %92:i32 %93:pred = shuffle bfly %90 %91 %76 %77
+  %94:f32 = bitcast %92
+  %95:f32 = alu add false false rne false false %89 %94
+  %96:pred = cmp ne true false %10 %12
+  cond %96 ^7 | ^6
+block ^6
+  %97:i64 = cvt false false false rne false false %9
+  %98:i32 = const 0x4
+  %99:i64 = cvt false false false rne false false %98
+  %100:i64 = alu mul false false rne false false %97 %99
+  %101:i64 = alu add false false rne false false %5 %100
+  %102:ptr.global = address %101
+  = store gpu relaxed %102 %95
+  br ^7
+block ^7
+  ret
+end
+kernel gemm 0 0 28
+param x i64 0 8
+param y i64 8 8
+param z i64 16 8
+param n i32 24 4
+block ^0
+  %0:i64 = const 0x0
+  %1:ptr.param = address %0
+  %2:i64 = load gpu relaxed %1
+  %3:i64 = const 0x8
+  %4:ptr.param = address %3
+  %5:i64 = load gpu relaxed %4
+  %6:i64 = const 0x10
+  %7:ptr.param = address %6
+  %8:i64 = load gpu relaxed %7
+  %9:i64 = const 0x18
+  %10:ptr.param = address %9
+  %11:i32 = load gpu relaxed %10
+  %12:i32 = special ctaid.x
+  %13:i32 = special tid.x
+  %14:i32 = const 0x100
+  %15:i32 = alu mad false false rne false false %12 %14 %13
+  %16:i32 = const 0x1
+  %17:i32 = alu sub false false rne false false %11 %16
+  %18:i32 = alu and false false rne false false %15 %17
+  %19:i32 = alu sub false false rne false false %15 %18
+  %20:i32 = const 0x1
+  %21:i32 = alu mul false false rne false false %19 %20
+  %22:i32 = const 0x0
+  %23:f32 = const 0x0
+  br ^1 %22 %11 %18 %23
+block ^1 %24:i32 %25:i32 %26:i32 %27:f32
+  %28:i64 = cvt false false false rne false false %26
+  %29:i32 = const 0x4
+  %30:i64 = cvt false false false rne false false %29
+  %31:i64 = alu mul false false rne false false %28 %30
+  %32:i64 = alu add false false rne false false %5 %31
+  %33:ptr.global = address %32
+  %34:f32 = load gpu relaxed %33
+  %35:i32 = alu add false false rne false false %21 %24
+  %36:i64 = cvt false false false rne false false %35
+  %37:i32 = const 0x4
+  %38:i64 = cvt false false false rne false false %37
+  %39:i64 = alu mul false false rne false false %36 %38
+  %40:i64 = alu add false false rne false false %2 %39
+  %41:ptr.global = address %40
+  %42:f32 = load gpu relaxed %41
+  %43:f32 = alu fma false false rne false false %42 %34 %27
+  %44:i32 = const 0x1
+  %45:i32 = alu add false false rne false false %24 %44
+  %46:i32 = alu add false false rne false false %26 %25
+  %47:pred = cmp lt true false %45 %25
+  cond %47 ^1 %45 %25 %46 %43 | ^2 %43
+block ^2 %48:f32
+  %49:i32 = alu add false false rne false false %21 %18
+  %50:i64 = cvt false false false rne false false %49
+  %51:i32 = const 0x4
+  %52:i64 = cvt false false false rne false false %51
+  %53:i64 = alu mul false false rne false false %50 %52
+  %54:i64 = alu add false false rne false false %8 %53
+  %55:ptr.global = address %54
+  = store gpu relaxed %55 %48
+  ret
+end
+kernel gemm4 0 0 28
+param x i64 0 8
+param y i64 8 8
+param z i64 16 8
+param n i32 24 4
+block ^0
+  %0:i64 = const 0x0
+  %1:ptr.param = address %0
+  %2:i64 = load gpu relaxed %1
+  %3:i64 = const 0x8
+  %4:ptr.param = address %3
+  %5:i64 = load gpu relaxed %4
+  %6:i64 = const 0x10
+  %7:ptr.param = address %6
+  %8:i64 = load gpu relaxed %7
+  %9:i64 = const 0x18
+  %10:ptr.param = address %9
+  %11:i32 = load gpu relaxed %10
+  %12:i32 = special ctaid.x
+  %13:i32 = special tid.x
+  %14:i32 = const 0x100
+  %15:i32 = alu mad false false rne false false %12 %14 %13
+  %16:i32 = const 0x1
+  %17:i32 = alu sub false false rne false false %11 %16
+  %18:i32 = alu and false false rne false false %15 %17
+  %19:i32 = alu sub false false rne false false %15 %18
+  %20:i32 = const 0x4
+  %21:i32 = alu mul false false rne false false %19 %20
+  %22:i32 = alu add false false rne false false %21 %11
+  %23:i32 = alu add false false rne false false %22 %11
+  %24:i32 = alu add false false rne false false %23 %11
+  %25:i32 = const 0x0
+  %26:f32 = const 0x0
+  br ^1 %25 %11 %18 %26 %26 %26 %26
+block ^1 %27:i32 %28:i32 %29:i32 %30:f32 %31:f32 %32:f32 %33:f32
+  %34:i64 = cvt false false false rne false false %29
+  %35:i32 = const 0x4
+  %36:i64 = cvt false false false rne false false %35
+  %37:i64 = alu mul false false rne false false %34 %36
+  %38:i64 = alu add false false rne false false %5 %37
+  %39:ptr.global = address %38
+  %40:f32 = load gpu relaxed %39
+  %41:i32 = alu add false false rne false false %21 %27
+  %42:i64 = cvt false false false rne false false %41
+  %43:i32 = const 0x4
+  %44:i64 = cvt false false false rne false false %43
+  %45:i64 = alu mul false false rne false false %42 %44
+  %46:i64 = alu add false false rne false false %2 %45
+  %47:ptr.global = address %46
+  %48:f32 = load gpu relaxed %47
+  %49:f32 = alu fma false false rne false false %48 %40 %30
+  %50:i32 = alu add false false rne false false %22 %27
+  %51:i64 = cvt false false false rne false false %50
+  %52:i32 = const 0x4
+  %53:i64 = cvt false false false rne false false %52
+  %54:i64 = alu mul false false rne false false %51 %53
+  %55:i64 = alu add false false rne false false %2 %54
+  %56:ptr.global = address %55
+  %57:f32 = load gpu relaxed %56
+  %58:f32 = alu fma false false rne false false %57 %40 %31
+  %59:i32 = alu add false false rne false false %23 %27
+  %60:i64 = cvt false false false rne false false %59
+  %61:i32 = const 0x4
+  %62:i64 = cvt false false false rne false false %61
+  %63:i64 = alu mul false false rne false false %60 %62
+  %64:i64 = alu add false false rne false false %2 %63
+  %65:ptr.global = address %64
+  %66:f32 = load gpu relaxed %65
+  %67:f32 = alu fma false false rne false false %66 %40 %32
+  %68:i32 = alu add false false rne false false %24 %27
+  %69:i64 = cvt false false false rne false false %68
+  %70:i32 = const 0x4
+  %71:i64 = cvt false false false rne false false %70
+  %72:i64 = alu mul false false rne false false %69 %71
+  %73:i64 = alu add false false rne false false %2 %72
+  %74:ptr.global = address %73
+  %75:f32 = load gpu relaxed %74
+  %76:f32 = alu fma false false rne false false %75 %40 %33
+  %77:i32 = const 0x1
+  %78:i32 = alu add false false rne false false %27 %77
+  %79:i32 = alu add false false rne false false %29 %28
+  %80:pred = cmp lt true false %78 %28
+  cond %80 ^1 %78 %28 %79 %49 %58 %67 %76 | ^2 %49 %58 %67 %76
+block ^2 %81:f32 %89:f32 %97:f32 %105:f32
+  %82:i32 = alu add false false rne false false %21 %18
+  %83:i64 = cvt false false false rne false false %82
+  %84:i32 = const 0x4
+  %85:i64 = cvt false false false rne false false %84
+  %86:i64 = alu mul false false rne false false %83 %85
+  %87:i64 = alu add false false rne false false %8 %86
+  %88:ptr.global = address %87
+  = store gpu relaxed %88 %81
+  %90:i32 = alu add false false rne false false %22 %18
+  %91:i64 = cvt false false false rne false false %90
+  %92:i32 = const 0x4
+  %93:i64 = cvt false false false rne false false %92
+  %94:i64 = alu mul false false rne false false %91 %93
+  %95:i64 = alu add false false rne false false %8 %94
+  %96:ptr.global = address %95
+  = store gpu relaxed %96 %89
+  %98:i32 = alu add false false rne false false %23 %18
+  %99:i64 = cvt false false false rne false false %98
+  %100:i32 = const 0x4
+  %101:i64 = cvt false false false rne false false %100
+  %102:i64 = alu mul false false rne false false %99 %101
+  %103:i64 = alu add false false rne false false %8 %102
+  %104:ptr.global = address %103
+  = store gpu relaxed %104 %97
+  %106:i32 = alu add false false rne false false %24 %18
+  %107:i64 = cvt false false false rne false false %106
+  %108:i32 = const 0x4
+  %109:i64 = cvt false false false rne false false %108
+  %110:i64 = alu mul false false rne false false %107 %109
+  %111:i64 = alu add false false rne false false %8 %110
+  %112:ptr.global = address %111
+  = store gpu relaxed %112 %105
+  ret
+end

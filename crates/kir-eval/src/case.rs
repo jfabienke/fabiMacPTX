@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kir::interp::Launch;
-use kir::ir::{Kernel, Op, Space, Type};
+use kir::ir::{Kernel, Op, Scalar, Shuffle, Space, Special, Type};
 
 use crate::json::{self, Val};
 
@@ -31,24 +31,130 @@ pub struct CaseSpec {
     data: Arc<CaseData>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct CaseData {
     buffers: BTreeMap<String, (u64, usize)>,
     buffer_formats: BTreeMap<String, CheckFormat>,
     global_init: Vec<u8>,
     globals: BTreeMap<String, Vec<u8>>,
+    constants: BTreeMap<String, Vec<u8>>,
     check_globals: BTreeMap<String, Vec<u8>>,
     grid_sync: Option<String>,
+    logical_grid_x: Option<u32>,
+    zero_shared: bool,
+    zero_inactive_down: bool,
+    ordered_rendezvous: bool,
+    collective_split: bool,
     params_raw: Vec<Val>,
     check: Option<CheckSpec>,
+    check_buffers: BTreeMap<String, Vec<u8>>,
     raw_json: String,
 }
 
 impl CaseSpec {
+    // Private to evaluation. An in-memory case has no JSON source to archive.
+    pub(crate) fn arena(
+        launch: Launch,
+        memory: Vec<u8>,
+        args: &[super::ArenaArg],
+    ) -> Result<Self, String> {
+        use super::ArenaArg;
+        if memory.is_empty() || !memory.len().is_multiple_of(4) {
+            return Err("expected a nonempty word-aligned arena".into());
+        }
+        let num = |n| Val::Num(json::Number::Unsigned(n));
+        let mut params_raw = Vec::with_capacity(args.len());
+        for &arg in args {
+            let (key, value) = match arg {
+                ArenaArg::Offset(off) => {
+                    if off >= memory.len() || !off.is_multiple_of(4) {
+                        return Err("unaligned or out-of-range buffer offset".into());
+                    }
+                    (
+                        "buf_at",
+                        Val::Arr(vec![Val::Str("arena".into()), num(off as u64)]),
+                    )
+                }
+                ArenaArg::Word(bits) => ("u32", num(u64::from(bits))),
+            };
+            params_raw.push(Val::Obj(BTreeMap::from([(key.into(), value)])));
+        }
+        Ok(Self {
+            launch,
+            data: Arc::new(CaseData {
+                buffers: BTreeMap::from([("arena".into(), (0, memory.len()))]),
+                buffer_formats: BTreeMap::from([("arena".into(), CheckFormat::U32)]),
+                global_init: memory,
+                params_raw,
+                ..CaseData::default()
+            }),
+        })
+    }
+
+    pub(crate) fn collective_split(&self) -> bool {
+        self.data.collective_split
+    }
+
+    pub(crate) fn ordered_rendezvous(&self) -> bool {
+        self.data.ordered_rendezvous
+    }
+
+    /// The interpreter starts with zeroed shared storage. An explicit case
+    /// request also materializes that state in the compiled G13 program.
+    pub(crate) fn zero_shared_bytes(&self, kernel: &Kernel) -> Result<u32, String> {
+        if !self.data.zero_shared {
+            return Ok(0);
+        }
+        kernel
+            .layout
+            .shared
+            .checked_add(self.launch.dynamic_shared)
+            .filter(|&n| n > 0 && n <= 32_768 && n.is_multiple_of(4))
+            .map(|n| n as u32)
+            .ok_or_else(|| "zero_shared needs 4..32768 word-aligned shared bytes".into())
+    }
+
+    /// Apply identical per-launch semantics before interpretation and code generation.
+    pub(crate) fn bind_kernel<'a>(
+        &self,
+        module: &kir::ir::Module,
+        kernel: &'a Kernel,
+    ) -> Result<Cow<'a, Kernel>, String> {
+        let mut bound = self.bind_grid_sync(module, kernel)?;
+        // Replay CTA zero of an independent, one-dimensional grid. A
+        // grid-stride loop must advance by the original grid width even
+        // though only one physical block and its scratch are allocated.
+        if let Some(width) = self.data.logical_grid_x {
+            let mut used = false;
+            for inst in bound.to_mut().blocks.iter_mut().flat_map(|b| &mut b.insts) {
+                if inst.op == Op::Special(Special::NctaidX) {
+                    inst.op = Op::Const(u64::from(width));
+                    used = true;
+                }
+            }
+            if !used {
+                return Err("logical_grid_x requires a grid-width read".into());
+            }
+        }
+        if self.data.zero_inactive_down {
+            let mut changed = false;
+            for inst in bound.to_mut().blocks.iter_mut().flat_map(|b| &mut b.insts) {
+                if inst.op == Op::Shuffle(Shuffle::Down) {
+                    inst.op = Op::Shuffle(Shuffle::DownZero);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return Err("inactive_shuffle_down requires a downward shuffle".into());
+            }
+        }
+        Ok(bound)
+    }
+
     /// Specialize the two CUDA environment words from the same arena layout
     /// used by the interpreter and compiled program. A serial simulator cannot
     /// guarantee progress for a cooperative grid containing multiple CTAs.
-    pub(crate) fn bind_grid_sync<'a>(
+    fn bind_grid_sync<'a>(
         &self,
         module: &kir::ir::Module,
         kernel: &'a Kernel,
@@ -88,24 +194,30 @@ impl CaseSpec {
 
     // A linked function can access a symbol through a pointer even when
     // the selected kernel has no direct reference to the declaration.
-    fn global_range(
+    fn symbol_range(
         module: &kir::ir::Module,
+        space: Space,
         name: &str,
         size: usize,
     ) -> Result<std::ops::Range<usize>, String> {
+        let kind = if space == Space::Const {
+            "constant"
+        } else {
+            "global"
+        };
         let mut matches = module
             .kernels
             .iter()
             .flat_map(|k| &k.data)
-            .filter(|d| d.space == Space::Global && d.name == name);
+            .filter(|d| d.space == space && d.name == name);
         let sym = matches
             .next()
-            .ok_or_else(|| format!("unknown global: {name}"))?;
+            .ok_or_else(|| format!("unknown {kind}: {name}"))?;
         if sym.size != size || matches.any(|d| d.offset != sym.offset || d.size != size) {
-            return Err(format!("ambiguous global or invalid binding size: {name}"));
+            return Err(format!("ambiguous {kind} or invalid binding size: {name}"));
         }
-        let start = sym.offset as usize;
-        Ok(start..start.checked_add(size).ok_or("global offset overflow")?)
+        let start = usize::try_from(sym.offset).map_err(|_| "symbol offset overflow")?;
+        Ok(start..start.checked_add(size).ok_or("symbol offset overflow")?)
     }
 
     pub(crate) fn static_memory(
@@ -113,12 +225,17 @@ impl CaseSpec {
         module: &kir::ir::Module,
     ) -> Result<kir::interp::StaticMemory, String> {
         let mut mem = kir::interp::static_memory(module).map_err(|e| e.to_string())?;
-        for (name, bytes) in &self.data.globals {
-            let range = Self::global_range(module, name, bytes.len())?;
-            mem.global
-                .get_mut(range)
-                .ok_or("global outside static memory")?
-                .copy_from_slice(bytes);
+        for (space, bindings, image) in [
+            (Space::Global, &self.data.globals, &mut mem.global),
+            (Space::Const, &self.data.constants, &mut mem.constant),
+        ] {
+            for (name, bytes) in bindings {
+                let range = Self::symbol_range(module, space, name, bytes.len())?;
+                image
+                    .get_mut(range)
+                    .ok_or("symbol outside static memory")?
+                    .copy_from_slice(bytes);
+            }
         }
         Ok(mem)
     }
@@ -129,7 +246,7 @@ impl CaseSpec {
         image: &[u8],
     ) -> Result<(), String> {
         for (name, expected) in &self.data.check_globals {
-            let range = Self::global_range(module, name, expected.len())?;
+            let range = Self::symbol_range(module, Space::Global, name, expected.len())?;
             let got = image.get(range).ok_or("missing global in output")?;
             if let Some(i) = expected.iter().zip(got).position(|(a, b)| a != b) {
                 return Err(format!(
@@ -139,6 +256,14 @@ impl CaseSpec {
             }
         }
         Ok(())
+    }
+
+    /// Keep the buffers and checks while trying different launch dimensions.
+    pub fn with_launch(&self, launch: Launch) -> Self {
+        Self {
+            launch,
+            data: self.data.clone(),
+        }
     }
 
     pub fn launch(&self) -> Launch {
@@ -404,6 +529,17 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
     let root = json::parse(json_text)?;
     let obj = root.as_obj()?;
     let grid = parse_dim3(obj.get("grid"), [1, 1, 1])?;
+    let logical_grid_x = obj.get("logical_grid_x").map(Val::as_u32).transpose()?;
+    if let Some(width) = logical_grid_x
+        && (grid != [1; 3]
+            || !(2..=i32::MAX as u32).contains(&width)
+            || obj.contains_key("grid_sync"))
+    {
+        return Err(
+            "logical_grid_x requires one physical CTA, width 2..=2147483647 and no grid_sync"
+                .into(),
+        );
+    }
     let block = parse_dim3(obj.get("block"), [1, 1, 1])?;
     let dynamic_shared = match obj.get("dynamic_shared") {
         Some(v) => {
@@ -416,7 +552,7 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
         None => Launch::default().step_limit,
     };
 
-    let read_globals = |field: &str| -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let read_arrays = |field: &str| -> Result<BTreeMap<String, Vec<u8>>, String> {
         let mut globals = BTreeMap::new();
         if let Some(data) = obj.get(field) {
             for (name, value) in data.as_obj()? {
@@ -425,20 +561,28 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
         }
         Ok(globals)
     };
-    let globals = read_globals("globals")?;
-    let check_globals = read_globals("check_globals")?;
+    let globals = read_arrays("globals")?;
+    let constants = read_arrays("constants")?;
+    let check_globals = read_arrays("check_globals")?;
     let mut buffers = BTreeMap::new();
     let mut buffer_formats = BTreeMap::new();
     let mut global_init = Vec::new();
+    let guard = match obj.get("buffer_guards") {
+        None | Some(Val::Bool(false)) => 0,
+        Some(Val::Bool(true)) => 256,
+        _ => return Err("buffer_guards expects a boolean".into()),
+    };
     if let Some(bufs_val) = obj.get("bufs") {
-        for (name, spec) in bufs_val.as_obj()? {
-            // 256-byte align each buffer inside global memory.
-            let aligned = global_init.len().next_multiple_of(256);
-            global_init.resize(aligned, 0);
+        for (index, (name, spec)) in bufs_val.as_obj()?.iter().enumerate() {
+            // Guard bytes are part of the actual device image, outside the
+            // logical buffers. Keep each parameter base 256-byte aligned.
+            let aligned = global_init.len().next_multiple_of(256) + guard;
+            global_init.resize(aligned, if guard == 0 { 0 } else { 0xa5 ^ index as u8 });
             let off = global_init.len() as u64;
             let (bytes, fmt) = decode_buf_spec(spec)?;
             let len = bytes.len();
             global_init.extend_from_slice(&bytes);
+            global_init.resize(global_init.len() + guard, 0x5a ^ index as u8);
             buffers.insert(name.clone(), (off, len));
             buffer_formats.insert(name.clone(), fmt);
         }
@@ -480,6 +624,24 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
         None
     };
 
+    let check_buffers = read_arrays("check_buffers")?;
+    for (name, expected) in &check_buffers {
+        let primary = check
+            .as_ref()
+            .ok_or("check_buffers requires a primary check")?;
+        if primary.buf_name == *name {
+            return Err(format!("duplicate output check for `{name}`"));
+        }
+        let &(_, len) = buffers
+            .get(name)
+            .ok_or_else(|| format!("check_buffers references unknown buffer `{name}`"))?;
+        if len != expected.len() || !len.is_multiple_of(4) {
+            return Err(format!(
+                "check_buffers requires a full word array for `{name}`"
+            ));
+        }
+    }
+
     Ok(CaseSpec {
         launch: Launch {
             grid,
@@ -492,7 +654,31 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
             buffer_formats,
             global_init,
             globals,
+            constants,
             check_globals,
+            collective_split: match obj.get("split_barrier") {
+                None => false,
+                Some(v) if v.as_str()? == "collective" && !obj.contains_key("warp_rendezvous") => {
+                    true
+                }
+                _ => return Err("split_barrier expects collective without warp_rendezvous".into()),
+            },
+            ordered_rendezvous: match obj.get("warp_rendezvous") {
+                None => false,
+                Some(v) if v.as_str()? == "ordered" => true,
+                _ => return Err("warp_rendezvous expects ordered".into()),
+            },
+            zero_inactive_down: match obj.get("inactive_shuffle_down") {
+                None => false,
+                Some(v) if v.as_str()? == "zero" => true,
+                _ => return Err("inactive_shuffle_down expects zero".into()),
+            },
+            zero_shared: match obj.get("zero_shared") {
+                None | Some(Val::Bool(false)) => false,
+                Some(Val::Bool(true)) => true,
+                _ => return Err("zero_shared expects a boolean".into()),
+            },
+            logical_grid_x,
             grid_sync: obj
                 .get("grid_sync")
                 .map(Val::as_str)
@@ -500,6 +686,7 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
                 .map(str::to_owned),
             params_raw,
             check,
+            check_buffers,
             raw_json: json_text.to_owned(),
         }),
     })
@@ -528,53 +715,89 @@ fn pack_params_inner(
                 desc.name
             ));
         }
-        let mut is_buf = false;
-        let bytes: Vec<u8> = if let Some(v) = obj.get("bytes") {
-            v.as_arr()?
-                .iter()
-                .map(|b| {
-                    u8::try_from(b.as_u64()?).map_err(|_| "parameter byte out of range".to_string())
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        } else if let Some(v) = obj.get("u8") {
-            vec![u8::try_from(v.as_u64()?).map_err(|_| "parameter out of u8 range")?]
-        } else if let Some(v) = obj.get("u16") {
-            u16::try_from(v.as_u64()?)
-                .map_err(|_| "parameter out of u16 range")?
-                .to_le_bytes()
-                .to_vec()
-        } else if let Some(v) = obj.get("u32") {
-            v.as_u32()?.to_le_bytes().to_vec()
-        } else if let Some(v) = obj.get("i32") {
-            v.as_i32()?.to_le_bytes().to_vec()
-        } else if let Some(v) = obj.get("f32") {
-            (v.as_f64()? as f32).to_le_bytes().to_vec()
-        } else if let Some(v) = obj.get("u64") {
-            v.as_u64()?.to_le_bytes().to_vec()
-        } else if let Some(v) = obj.get("buf") {
-            if !matches!(desc.ty, Type::I64 | Type::Ptr(Space::Global)) {
+        let aggregate = obj.get("fields");
+        let fields = if let Some(v) = aggregate {
+            if desc.ty != Type::Scalar(Scalar::I8) || desc.size < 8 {
                 return Err(format!(
-                    "param `{}` cannot hold a global buffer pointer",
+                    "param `{}` requires a byte array for fields",
                     desc.name
                 ));
             }
-            let name = v.as_str()?;
-            let &(off, _) = case
-                .data
-                .buffers
-                .get(name)
-                .ok_or_else(|| format!("param references unknown buffer `{name}`"))?;
-            is_buf = true;
-            off.checked_add(dyn_base)
-                .ok_or_else(|| "buffer address overflow".to_owned())?
-                .to_le_bytes()
-                .to_vec()
+            v.as_arr()?
         } else {
-            return Err(format!(
-                "param `{}` requires one of u8, u16, u32, i32, f32, u64, bytes, buf",
-                desc.name
-            ));
+            std::slice::from_ref(raw)
         };
+        let off = usize::try_from(desc.offset).map_err(|_| "parameter offset overflow")?;
+        let mut bytes = Vec::new();
+        for field in fields {
+            let obj = field.as_obj()?;
+            if obj.len() != 1 {
+                return Err(format!(
+                    "param `{}` requires a single value per field",
+                    desc.name
+                ));
+            }
+            if let Some(v) = obj.get("bytes") {
+                for b in v.as_arr()? {
+                    bytes.push(
+                        u8::try_from(b.as_u64()?).map_err(|_| "parameter byte out of range")?,
+                    );
+                }
+            } else if let Some(v) = obj.get("u8") {
+                bytes.push(u8::try_from(v.as_u64()?).map_err(|_| "parameter out of u8 range")?);
+            } else if let Some(v) = obj.get("u16") {
+                let v = u16::try_from(v.as_u64()?).map_err(|_| "parameter out of u16 range")?;
+                bytes.extend(v.to_le_bytes());
+            } else if let Some(v) = obj.get("u32") {
+                bytes.extend(v.as_u32()?.to_le_bytes());
+            } else if let Some(v) = obj.get("i32") {
+                bytes.extend(v.as_i32()?.to_le_bytes());
+            } else if let Some(v) = obj.get("f32") {
+                bytes.extend((v.as_f64()? as f32).to_le_bytes());
+            } else if let Some(v) = obj.get("u64") {
+                bytes.extend(v.as_u64()?.to_le_bytes());
+            } else if let Some(v) = obj.get("buf").or_else(|| obj.get("buf_at")) {
+                if aggregate.is_none() && !matches!(desc.ty, Type::I64 | Type::Ptr(Space::Global)) {
+                    return Err(format!(
+                        "param `{}` cannot hold a global buffer pointer",
+                        desc.name
+                    ));
+                }
+                let (name, relative) = if obj.contains_key("buf_at") {
+                    let [buffer, offset] = v.as_arr()? else {
+                        return Err("buf_at expects [name, byte_offset]".into());
+                    };
+                    (buffer.as_str()?, offset.as_u64()?)
+                } else {
+                    (v.as_str()?, 0)
+                };
+                let &(buffer_offset, len) = case
+                    .data
+                    .buffers
+                    .get(name)
+                    .ok_or_else(|| format!("param references unknown buffer `{name}`"))?;
+                if obj.contains_key("buf_at") && relative >= len as u64 {
+                    return Err(format!("byte offset outside buffer `{name}`"));
+                }
+                let position = off
+                    .checked_add(bytes.len())
+                    .ok_or("parameter offset overflow")?;
+                if aggregate.is_some() && !position.is_multiple_of(8) {
+                    return Err(format!("unaligned buffer pointer in param `{}`", desc.name));
+                }
+                rebase_offsets.push(position);
+                let address = buffer_offset
+                    .checked_add(relative)
+                    .and_then(|offset| offset.checked_add(dyn_base))
+                    .ok_or("buffer address overflow")?;
+                bytes.extend(address.to_le_bytes());
+            } else {
+                return Err(format!(
+                    "param `{}` requires one of u8, u16, u32, i32, f32, u64, bytes, buf, buf_at",
+                    desc.name
+                ));
+            }
+        }
         if bytes.len() != desc.size {
             return Err(format!(
                 "param `{}` expects {} bytes, case supplied {}",
@@ -583,14 +806,10 @@ fn pack_params_inner(
                 bytes.len()
             ));
         }
-        let off = desc.offset as usize;
         out.get_mut(off..)
             .and_then(|tail| tail.get_mut(..bytes.len()))
             .ok_or_else(|| format!("param `{}` outside parameter layout", desc.name))?
             .copy_from_slice(&bytes);
-        if is_buf {
-            rebase_offsets.push(off);
-        }
     }
     Ok((out, rebase_offsets))
 }
@@ -702,7 +921,8 @@ fn compare_bytes(
     })
 }
 
-/// A named check declares one writable buffer. Compare its contents against either
+/// A named check declares the primary writable buffer. Additional outputs in
+/// check_buffers are always bit-exact. Compare declared outputs against either
 /// the supplied reference (diff/simulator) or the case expectation. All other
 /// bytes must be preserved by both programs. Without a check, compare all buffers
 /// against the reference using their declared formats.
@@ -740,6 +960,11 @@ pub fn compare_all_buffers(
             Some(chk) if chk.buf_name == *name => {
                 (other.unwrap_or(&chk.expected), actual, &chk.format)
             }
+            Some(_) if case.data.check_buffers.contains_key(name) => (
+                other.unwrap_or(&case.data.check_buffers[name]),
+                actual,
+                &CheckFormat::U32,
+            ),
             Some(_) => {
                 // Both sides of a diff must preserve inputs, even for identical stray writes.
                 let changed = other.filter(|&r| r != original).unwrap_or(actual);
@@ -763,12 +988,148 @@ pub fn compare_all_buffers(
         total.mismatches += rep.mismatches;
         total.first = total.first.or(rep.first);
     }
+    if got[end..] != init[end..] || reference.is_some_and(|r| r[end..] != init[end..]) {
+        return Err("modified trailing buffer guard".into());
+    }
     Ok(total)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{CheckFormat, compare_all_buffers, compare_bytes, load_case};
+
+    #[test]
+    fn additional_outputs_require_exact_words_and_preserve_inputs() {
+        let json = r#"{"bufs":{"x":{"zeros":4},"y":{"zeros":4},"z":{"zeros":4}},
+            "check":{"buf":"z","f32":[0],"max_ulp":4},
+            "check_buffers":{"y":{"u32":[7]}}}"#;
+        let case = load_case(json).expect("two outputs");
+        let mut output = case.data.global_init.clone();
+        output[256] = 7;
+        assert!(
+            compare_all_buffers(&case, None, &output, 4)
+                .expect("valid")
+                .ok
+        );
+        for at in [0, 256] {
+            let mut other = output.clone();
+            other[at] += 1;
+            for reference in [None, Some(output.as_slice())] {
+                assert!(
+                    !compare_all_buffers(&case, reference, &other, u32::MAX)
+                        .expect("exact mismatch")
+                        .ok
+                );
+            }
+        }
+        for replacement in [
+            r#""z":{"u32":[7]}"#,
+            r#""a":{"u32":[7]}"#,
+            r#""y":{"u32":[7,8]}"#,
+        ] {
+            assert!(load_case(&json.replace(r#""y":{"u32":[7]}"#, replacement)).is_err());
+        }
+        assert!(
+            load_case(r#"{"bufs":{"x":{"zeros":4}},"check_buffers":{"x":{"zeros":4}}}"#).is_err()
+        );
+    }
+
+    #[test]
+    fn interior_pointers_rebase_within_logical_buffers() {
+        let module: kir::ir::Module = "kir 1
+kernel ptr 0 0 16
+param direct i64 0 8
+param packed i8 8 8
+block ^0
+  ret
+end
+"
+        .parse()
+        .expect("pointer kernel");
+        let pack = |arg: &str, base| {
+            let case = load_case(&format!(
+                r#"{{"buffer_guards":true,"bufs":{{"x":{{"zeros":8}}}},"params":[{{"buf_at":{arg}}},{{"fields":[{{"buf_at":["x",7]}}]}}]}}"#
+            ))?;
+            super::pack_params_inner(&module.kernels[0], &case, base)
+        };
+        let (bytes, offsets) = pack(r#"["x",4]"#, 512).expect("interior pointers");
+        assert_eq!(offsets, [0, 8]);
+        assert_eq!(
+            bytes,
+            [772u64, 775]
+                .into_iter()
+                .flat_map(u64::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+        for arg in [
+            r#"["x",8]"#,
+            r#"["x",-1]"#,
+            r#"["x",0.5]"#,
+            r#"["other",0]"#,
+            r#"["x"]"#,
+        ] {
+            assert!(pack(arg, 0).is_err());
+        }
+        assert!(pack(r#"["x",4]"#, u64::MAX - 256).is_err());
+    }
+
+    #[test]
+    fn aggregate_fields_rebase_only_declared_buffer_pointers() {
+        let module: kir::ir::Module = "kir 1
+kernel agg 0 0 32
+param count i64 0 8
+param data i8 8 24
+block ^0
+  ret
+end
+"
+        .parse()
+        .expect("aggregate kernel");
+        let kernel = &module.kernels[0];
+        let pack = |fields: &str, base| {
+            let case = load_case(&format!(
+                r#"{{"buffer_guards":true,"bufs":{{"a":{{"zeros":4}},"z":{{"zeros":4}}}},"params":[{{"u64":7}},{{"fields":[{fields}]}}]}}"#
+            ))?;
+            super::pack_params_inner(kernel, &case, base)
+        };
+        let fields = r#"{"buf":"z"},{"u32":19},{"u32":0},{"buf":"a"}"#;
+        let (bytes, offsets) = pack(fields, 512).expect("two relocations");
+        assert_eq!(offsets, [8, 24]);
+        assert_eq!(
+            bytes,
+            [7_u64, 1536, 19, 768]
+                .into_iter()
+                .flat_map(u64::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+        assert!(pack(fields, u64::MAX).is_err());
+        for malformed in [
+            r#"{"buf":"z"}"#,
+            r#"{"u32":1},{"buf":"a"},{"u32":0},{"u64":0}"#,
+            r#"{"buf":"unknown"},{"u64":0},{"u64":0}"#,
+            r#"{"buf":"a","u64":3},{"u64":0},{"u64":0}"#,
+            r#"{"fields":[{"buf":"a"}]},{"u64":0},{"u64":0}"#,
+        ] {
+            assert!(pack(malformed, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn guards_protect_both_ends_of_each_logical_buffer() {
+        let case = load_case(
+            r#"{"buffer_guards":true,"bufs":{"x":{"zeros":4},"z":{"zeros":4}},"check":{"buf":"z","u32":[0]}}"#,
+        ).expect("guarded case");
+        let init = case.initial_memory();
+        assert_eq!(case.buffers()["x"], (256, 4));
+        assert_eq!(case.buffers()["z"], (1024, 4));
+        assert_eq!(init.len(), 1284);
+        for at in [255, 260, 1023, 1028, 1283] {
+            let mut damaged = init.to_vec();
+            damaged[at] = 0;
+            assert!(compare_all_buffers(&case, Some(init), &damaged, 0).is_err());
+            assert!(compare_all_buffers(&case, Some(&damaged), init, 0).is_err());
+        }
+    }
 
     #[test]
     fn tolerance_only_applies_to_comparable_floats() {

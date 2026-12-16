@@ -1,0 +1,31 @@
+{
+  "after": 316,
+  "before": 312,
+  "build": "26B131",
+  "delta_pp": 0.63,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "segment",
+      "coverage_pct": 49.37,
+      "verified": 313
+    },
+    {
+      "case": "vertices",
+      "coverage_pct": 49.53,
+      "verified": 314
+    },
+    {
+      "case": "successors",
+      "coverage_pct": 49.68,
+      "verified": 315
+    },
+    {
+      "case": "adjacent",
+      "coverage_pct": 49.84,
+      "verified": 316
+    }
+  ],
+  "timed_replays": 128
+}

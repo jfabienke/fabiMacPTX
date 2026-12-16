@@ -6,7 +6,37 @@ import re
 import struct
 import tempfile
 
+import bicubic
+import bindless
+import bitonic
+import convolution
+import cooperative
+import dct
+import denoise
+import device_vectors
 import execution_cases
+import control_cases
+import fourier
+import image_math
+import optical
+import monte_carlo
+import nbody
+import eigen
+import jacobi
+import grid_barrier
+import marching
+import conjugate
+import dxtc
+import tensor_gemm
+import quasirandom
+import newton
+import pricing
+import print_cases
+import recursive_filter
+import texture_cases
+import video_cases
+import volume
+import warp_buckets
 from fixture_runner import FixtureFailure, FixtureRunner
 
 
@@ -72,6 +102,11 @@ def cases():
 
 
 def reductions(directory, index, evaluate, probe=False):
+    for name, case in reduction_cases(probe):
+        evaluate(directory/index[name], name, case)
+
+
+def reduction_cases(probe=False):
     """Keep inactive-source shuffle diagnostics separate from passing cases."""
     for kind in ("i", "f", "d"):
         variants = [] if probe else [(v, 64, "") for v in (0, 1, 2, 3)]
@@ -106,10 +141,23 @@ def reductions(directory, index, evaluate, probe=False):
                 case["dynamic_shared"] *= 2
                 case["bufs"] = {"x": {"u32": words(range(1, n+1))}, "z": {"zeros": 16}}
                 case["check"] = dict(buf="z", u32=words(expected), max_ulp=0)
-            evaluate(directory/index[name], name, case)
+            yield name, case
+
+
+def zero_down_cases():
+    """Keep the original probe inputs and oracle. Only the absent-lane policy differs."""
+    for name, case in reduction_cases(probe=True):
+        yield name, dict(case, inactive_shuffle_down="zero")
 
 
 def check_cooperative_reductions(directory, index, evaluate):
+    for name, case in cooperative_cases():
+        evaluate(directory/index[name], name, case)
+    for name, case in cooperative.cases():
+        evaluate(directory/index[name], name, case)
+
+
+def cooperative_cases():
     # The 64-thread cases sum a nonuniform input with a one-element tail.
     for kind in ("i","f","d"):
         for name in (f"_Z9cg_reduceI{kind}EvPT_S1_j",f"_Z20multi_warp_cg_reduceI{kind}Lm64ELm32EEvPT_S1_j"):
@@ -125,7 +173,7 @@ def check_cooperative_reductions(directory, index, evaluate):
                       bufs={"x":x,"z":{"zeros":len(expected)*4}},
                       params=[{"buf":"x"},{"buf":"z"},{"u32":n}],
                       check={"buf":"z",fmt:expected,"max_ulp":0})
-            evaluate(directory/index[name],name,case)
+            yield name, case
     for threads in (128,256,512,1024):
         for kind in ("i","f","d"):
             name=f"_Z20multi_warp_cg_reduceI{kind}Lm{threads}ELm{threads//2}EEvPT_S1_j"
@@ -141,10 +189,15 @@ def check_cooperative_reductions(directory, index, evaluate):
                       bufs={"x":x,"z":{"zeros":len(expected)*4}},
                       params=[{"buf":"x"},{"buf":"z"},{"u32":n}],
                       check={"buf":"z",fmt:expected,"max_ulp":0})
-            evaluate(directory/index[name],name,case)
+            yield name, case
 
 
 def check_fence_reductions(directory, index, evaluate):
+    for name, case in fence_cases():
+        evaluate(directory/index[name], name, case)
+
+
+def fence_cases():
     # Two CTAs publish partial sums. Single-pass also merges them into slot 0.
     # Preserve the M22 inputs while adding a ramp that distinguishes the CTAs.
     for threads in (32,64,128,256,512):
@@ -155,7 +208,7 @@ def check_fence_reductions(directory, index, evaluate):
                         bufs={"x": {"f32_fill": [1,n]}, "z": {"zeros": 8}},
                         params=[{"buf":"x"},{"buf":"z"},{"u32":n}],
                         check={"buf":"z","f32":[n,n-2*threads],"max_ulp":0})
-            evaluate(directory/index[name],name,case)
+            yield name, case
     for threads in (1,2,4,8,16,32,64,128,256,512):
         for power in (0,1):
             for single in (True,False):
@@ -168,23 +221,30 @@ def check_fence_reductions(directory, index, evaluate):
                           bufs={"x":{"f32_lin":[1,1,n]},"z":{"zeros":8}},
                           params=[{"buf":"x"},{"buf":"z"},{"u32":n}],
                           check={"buf":"z","f32":expected,"max_ulp":0})
-                evaluate(directory/index[name],name,case)
+                yield name, case
+
+
+ALIGNED_TYPES = {
+    "h": 1, "t": 2, "j": 4, "16RGBA8_misaligned": 4,
+    "15LA32_misaligned": 8, "16RGB32_misaligned": 12,
+    "17RGBA32_misaligned": 16, "4LA32": 8, "5RGB32": 16,
+    "5RGBA8": 4, "6RGBA32": 16, "8RGBA32_2": 32,
+}
+
+
+def aligned_entry(tag):
+    suffix = "S1" if tag in ("h", "t", "j") else "S2"
+    return f"_Z10testKernelI{tag}EvPT_{suffix}_i"
 
 
 def check_aligned_types(directory, index, evaluate):
     # NVCC copies aligned RGB32 as a full v4.u32, including its padding.
     # A nonmultiple of the grid stride exercises the unrolled loop and tail.
-    sizes = {"h": 1, "t": 2, "j": 4, "16RGBA8_misaligned": 4,
-             "15LA32_misaligned": 8, "16RGB32_misaligned": 12,
-             "17RGBA32_misaligned": 16, "4LA32": 8, "5RGB32": 16,
-             "5RGBA8": 4, "6RGBA32": 16, "8RGBA32_2": 32}
-
     def words(data):
         return list(struct.unpack(f"<{len(data)//4}I", data))
 
-    for tag, size in sizes.items():
-        suffix = "S1" if tag in ("h", "t", "j") else "S2"
-        name = f"_Z10testKernelI{tag}EvPT_{suffix}_i"
+    for tag, size in ALIGNED_TYPES.items():
+        name = aligned_entry(tag)
         n = 261
         length = n * size
         nbytes = (length + 3) // 4 * 4 + 16
@@ -195,6 +255,54 @@ def check_aligned_types(directory, index, evaluate):
                     params=[{"buf": "z"}, {"buf": "x"}, {"u32": n}],
                     check={"buf": "z", "u32": words(result)})
         evaluate(directory / index[name], name, case)
+
+
+def word_case(name, params, bufs, expected):
+    copy = name == "_Z4copyPfS_ii"
+    bufs = {"z": [0] * len(expected), **bufs}
+    threads = 2 if name.startswith("_Z18bitonicMerge") else len(expected)
+    return dict(grid=[2 if copy else 1, 1, 1], block=[32, 16, 1] if copy else [threads, 1, 1],
+                bufs={k: dict(u32=v) for k, v in bufs.items()},
+                params=[dict(buf=v) if isinstance(v, str) else dict(u32=v) for v in params],
+                check=dict(buf="z", u32=expected, max_ulp=0))
+
+
+def histogram_case():
+    # Six warps accumulate independent partial histograms, then merge bins.
+    return dict(grid=[1, 1, 1], block=[192, 1, 1],
+                bufs={"x": {"u32": [0xff010100]*377}, "z": {"zeros": 1024}},
+                params=[{"buf": "z"}, {"buf": "x"}, {"u32": 377}],
+                check={"buf": "z", "u32": [377,754]+[0]*253+[377]})
+
+
+def ipc_case():
+    return dict(grid=[2, 1, 1], block=[3, 1, 1],
+                bufs={"z": {"u32": [0xffffffff]*4}},
+                params=[{"buf": "z"}, {"u32": 13}, {"u8": 165}],
+                check={"buf": "z", "u32": [0xa5a5a5a5]*3 + [0xffffffa5]})
+
+
+def async_tile_case(name):
+    n = 16
+    a = [(i*3+j)%7-3 for i in range(n) for j in range(n)]
+    b = [(i+5*j)%11-5 for i in range(n) for j in range(n)]
+    expected = [sum(a[i*n+k]*b[k*n+j] for k in range(n)) for i in range(n) for j in range(n)]
+    return dict(grid=[1, 1, 1], block=[n, n+2 if "MultiStageSharedState" in name else n, 1],
+                bufs={"x": {"f32": a}, "y": {"f32": b}, "z": {"zeros": 4*n*n}},
+                params=[{"buf": "z"}, {"buf": "x"}, {"buf": "y"}, {"u32": n}, {"u32": n}],
+                check={"buf": "z", "f32": expected, "max_ulp": 0})
+
+
+def check_half_products(directory, index, evaluate):
+    for name in ("_Z30scalarProductKernel_intrinsicsPK7__half2S1_Pfm",
+                 "_Z26scalarProductKernel_nativePK7__half2S1_Pfm"):
+        # 128 lanes, two full trips and a partial third. Per pair the
+        # products are (1 * 2, 0.5 * -1), exactly representable in half.
+        n = 267
+        evaluate(directory/index[name], name, dict(
+            block=[128,1,1], params=[{"buf":"x"},{"buf":"y"},{"buf":"z"},{"u64":n}],
+            bufs={"x":{"u32_fill":[0x38003c00,n]}, "y":{"u32_fill":[0xbc004000,n]},
+                  "z":{"zeros":4}},check={"buf":"z","f32":[1.5*n],"max_ulp":0}))
 
 
 def check(directory, report, evaluate):
@@ -212,56 +320,30 @@ def check(directory, report, evaluate):
             if not entry:
                 raise ValueError(name)
             path.write_text(source.partition(".address_size 64")[0] + ".address_size 64" + "\n" + entry[0] + "\n")
-            copy = name == "_Z4copyPfS_ii"
-            bufs.setdefault("z", [0] * len(expected))
-            threads = 2 if name.startswith("_Z18bitonicMerge") else len(expected)
-            case = dict(grid=[2 if copy else 1, 1, 1], block=[32, 16, 1] if copy else [threads, 1, 1],
-                        bufs={k: dict(u32=v) for k, v in bufs.items()},
-                        params=[dict(buf=v) if isinstance(v, str) else dict(u32=v) for v in params],
-                        check=dict(buf="z", u32=expected, max_ulp=0))
+            case = word_case(name, params, bufs, expected)
             evaluate(path,name,case,index[name])
         # The shared-state pipeline needs a producer warp in addition to the 16x16 consumers.
         for name in sorted(k for k in index if "MatrixMulAsyncCopy" in k):
             source=(directory/index[name]).read_text()
             entry=re.search(r"\.visible\s+\.entry\s+"+re.escape(name)+r"\(.*?^\}",source,re.M|re.S)
             path.write_text(source.partition(".address_size 64")[0]+".address_size 64\n"+entry[0]+"\n")
-            n=16
-            a=[(i*3+j)%7-3 for i in range(n) for j in range(n)]
-            b=[(i+5*j)%11-5 for i in range(n) for j in range(n)]
-            expected=[sum(a[i*n+k]*b[k*n+j] for k in range(n)) for i in range(n) for j in range(n)]
-            case=dict(grid=[1,1,1],block=[n,n+2 if "MultiStageSharedState" in name else n,1],
-                      bufs={"x":{"f32":a},"y":{"f32":b},"z":{"zeros":4*n*n}},
-                      params=[{"buf":"z"},{"buf":"x"},{"buf":"y"},{"u32":n},{"u32":n}],
-                      check={"buf":"z","f32":expected,"max_ulp":0})
+            case = async_tile_case(name)
             evaluate(path,name,case,index[name])
+    # Keep the original poll case and separately check the complete module
+    # under the launch-specific collective policy.
+    for name in (execution_cases.SPLIT_TILE, execution_cases.PIPELINE_TILE):
+        evaluate(directory/index[name], name, dict(async_tile_case(name), split_barrier="collective"))
     # Exercise byte parameters and an unaligned tail without overwriting the sentinel.
     name = "_Z12simpleKernelPcic"
     for row in map(json.loads, report.read_text().splitlines()):
         if row["entry"] == name:
-            case = dict(grid=[2, 1, 1], block=[3, 1, 1],
-                        bufs={"z": {"u32": [0xffffffff]*4}},
-                        params=[{"buf": "z"}, {"u32": 13}, {"u8": 165}],
-                        check={"buf": "z", "u32": [0xa5a5a5a5]*3 + [0xffffffa5]})
-            evaluate(directory/row["file"], name, case, row["file"])
+            evaluate(directory/row["file"], name, ipc_case(), row["file"])
     name = "_Z18histogram256KernelPjS_j"
-    # Six warps accumulate independent partial histograms, then merge bins.
-    case = dict(grid=[1, 1, 1], block=[192, 1, 1],
-                bufs={"x": {"u32": [0xff010100]*377}, "z": {"zeros": 1024}},
-                params=[{"buf": "z"}, {"buf": "x"}, {"u32": 377}],
-                check={"buf": "z", "u32": [377,754]+[0]*253+[377]})
-    evaluate(directory/index[name],name,case)
+    evaluate(directory/index[name], name, histogram_case())
     check_fence_reductions(directory,index,evaluate)
     check_aligned_types(directory,index,evaluate)
-    for name in ("_Z10shiftArrayPfiiiiiy","_Z16shiftPitchLinearPfiiiiiy"):
-        for sampler,wanted in (("point",[2,3,4,4,6,7,8,8]),
-                               ("linear",[1.5,2.5,3.5,4,3.5,4.5,5.5,6])):
-            texture = dict(shape=[4,2],filter=sampler,coordinates="normalized",
-                           rgba_f32=[v for x in range(1,9) for v in (x,0,0,1)])
-            case = dict(grid=[1,1,1],block=[4,2,1],
-                        bufs={"x":{"texture":texture},"z":{"zeros":32}},
-                        params=[{"buf":"z"},*[{"u32":n} for n in (4,4,2,1,0)],{"buf":"x"}],
-                        check={"buf":"z","f32":wanted,"max_ulp":0})
-            evaluate(directory/index[name],name,case)
+    for name, _, case in pitch_images():
+        evaluate(directory/index[name], name, case)
     check_cooperative_reductions(directory,index,evaluate)
     name="_Z18simplePrintfKerneli"
     expected=[f"[{i}, {j}]:\t\tValue is:-19\n" for i in range(2) for j in range(3)]
@@ -287,10 +369,7 @@ def check(directory, report, evaluate):
             bufs={"out":{"u32":[0]}}, params=[{"bytes":list(struct.pack(f"<{words}I",*data))},{"buf":"out"}],
             check={"buf":"out","u32":[sum(data)],"max_ulp":0}))
     name = "_Z12atomicKernelPi"
-    # A single lane executes the 50 updates in program order. These
-    # allocations have no concurrent CPU or peer-device observers.
-    evaluate(directory/index[name],name,dict(block=[1,1,1],params=[{"buf":"z"}],
-        bufs={"z":{"zeros":40}},check={"buf":"z","u32":[500,0,0,0,14,88,0,0,1,0]}))
+    evaluate(directory/index[name], name, single_lane_atomics())
     name = "_Z18simpleAssertKerneli"
     evaluate(directory/index[name], name, dict(
         block=[32,1,1], bufs={"sentinel":{"u32":[123]}}, params=[{"u32":32}],
@@ -313,6 +392,8 @@ def check(directory, report, evaluate):
     check_stereo(directory, index, evaluate)
     check_asian_option(directory, index, evaluate)
     reductions(directory,index,evaluate)
+    for name, case in zero_down_cases():
+        evaluate(directory/index[name], name, case)
     check_math(directory,index,evaluate)
     check_matrix(directory,index,evaluate)
     check_calls(directory,index,evaluate)
@@ -320,11 +401,84 @@ def check(directory, report, evaluate):
     run_case = execution_cases.workload(directory, index, evaluate)
     execution_cases.tiles(run_case)
     execution_cases.scratch_and_warps(run_case)
+    execution_cases.asian_payoffs(run_case)
+    execution_cases.sobol_initializers(run_case)
+    execution_cases.cache_segments(run_case)
     execution_cases.vectors(run_case)
     execution_cases.memory(run_case)
     execution_cases.collectives(run_case)
+    execution_cases.segmented_prefix(run_case)
+    dct.fixtures(run_case)
+    dct.tiled_fixtures(run_case)
+    denoise.fixtures(run_case)
+    denoise.bilateral(run_case)
+    execution_cases.ray_angles(run_case)
+    video_cases.fixtures(run_case)
+    video_cases.nvsci(run_case)
+    texture_cases.fixtures(run_case)
+    execution_cases.walsh_haar(run_case)
+    execution_cases.sobol_points(run_case)
+    denoise.fixtures(run_case, full=True)
+    execution_cases.mandelbrot(run_case)
+    execution_cases.mandelbrot(run_case, refine=True)
+    optical.resample(run_case)
+    optical.derivatives(run_case)
+    optical.jacobi(run_case)
+    bicubic.fixtures(run_case)
+    volume.transfer(run_case)
+    volume.render(run_case)
+    volume.filter_volume(run_case)
+    convolution.fixtures(run_case)
+    convolution.fixtures(run_case, asymmetric=True)
+    execution_cases.remove_cycles(run_case)
+    execution_cases.invalidate_loops(run_case)
     execution_cases.block_sums(run_case)
     execution_cases.images(run_case)
+    execution_cases.contended_atomic(run_case)
+    execution_cases.radix_sums(run_case)
+    execution_cases.adjacent_differences(run_case)
+    execution_cases.sorting_networks(run_case)
+    bitonic.fixtures(run_case)
+    recursive_filter.fixtures(run_case)
+    execution_cases.image_scans(run_case)
+    warp_buckets.fixtures(run_case)
+    warp_buckets.partition(run_case)
+    image_math.postprocess(run_case)
+    image_math.spectrum(run_case)
+    fourier.fixtures(run_case)
+    control_cases.fixtures(run_case)
+    image_math.sinewave(run_case)
+    execution_cases.scan_initializers(run_case)
+    execution_cases.thrust_vectors(run_case)
+    execution_cases.single_tile_scans(run_case)
+    execution_cases.radix_sorts(run_case)
+    execution_cases.sampled_images(run_case)
+    execution_cases.surface_images(run_case)
+    execution_cases.sobel(run_case)
+    execution_cases.sobel(run_case, callback=True)
+    execution_cases.shared_callback(run_case)
+    device_vectors.fixtures(run_case)
+    execution_cases.output_masks(run_case)
+    execution_cases.fft_padding(run_case)
+    execution_cases.complex_product(run_case)
+    execution_cases.large_parameters(run_case)
+    execution_cases.find_reductions(run_case)
+    execution_cases.merge_partitions(run_case)
+    execution_cases.merge_tiles(run_case)
+    execution_cases.tree_sweeps(run_case)
+    for count in (1211, 1237, 1279):
+        execution_cases.select_flags(run_case, count)
+    execution_cases.pi_counts(run_case)
+    execution_cases.box_filters(run_case)
+    execution_cases.radix_sweeps(run_case)
+    execution_cases.radix_sweeps(run_case, paired=False)
+    execution_cases.radix_histograms(run_case)
+    execution_cases.radix_histograms(run_case, spread=True)
+    for item in print_cases.PRINTS.values():
+        evaluate(directory/f"cuda-samples_cpp_{item.stem}.ptx", item.entry, item.inputs(),
+                 expected_printf=[item.message])
+    for name, stem in (execution_cases.GRAPH_MARKERS | execution_cases.CUB_MARKERS).values():
+        evaluate(directory/f"cuda-samples_cpp_{stem}.ptx", name, execution_cases.marker_case())
 
     # Pack both vectors and their FP64 norm in a single checked output. The
     # single CTA flips the high bit of the grid barrier twice, restoring zero.
@@ -369,7 +523,9 @@ def check_vectors(directory, index, evaluate):
 
 
 def check_calls(directory, index, evaluate):
-    name = "_Z20test_interval_newtonIdEvP12interval_gpuIT_EPiS2_i"
+    name = newton.ENTRY
+    for bounds in [(1., 1.), (0., 2.)]:
+        evaluate(directory/index[name], name, newton.case(bounds))
     # Algorithm 2 selects the recursive solver. Output slots are separated by
     # 65,536 intervals, even when launching one lane.
     for bounds in [(1.,1.), (0.,2.), (0.01,4.)]:
@@ -393,7 +549,7 @@ def check_calls(directory, index, evaluate):
                 check={"buf":"z","u32_fill":[output*0x01010101,4]}))
 
 
-def check_matrix(directory, index, evaluate):
+def check_matrix(directory, index, evaluate, *, selected=None):
     # Non-symmetric inputs in A row-major and B column-major order. Alpha,
     # beta and the C tile all contribute to the independently computed result.
     for name, fmt in [
@@ -403,6 +559,8 @@ def check_matrix(directory, index, evaluate):
         ("_Z20simple_wmma_tf32gemmPfS_S_S_iiiff","f"),
         ("_Z16simple_wmma_gemmPdS_S_S_iiidd","d"),
     ]:
+        if selected is not None and name not in selected:
+            continue
         n = 8 if fmt=="d" else 16
         a = [(7*i+3*k+1)%11 for i in range(n) for k in range(n)]
         b = [(2*j+k+5)%13 for j in range(n) for k in range(n)]
@@ -424,6 +582,28 @@ def check_matrix(directory, index, evaluate):
             check={"buf":"z","u32":expected}))
 
 
+def pitch_images():
+    for name in ("_Z10shiftArrayPfiiiiiy","_Z16shiftPitchLinearPfiiiiiy"):
+        for sampler,wanted in (("point",[2,3,4,4,6,7,8,8]),
+                               ("linear",[1.5,2.5,3.5,4,3.5,4.5,5.5,6])):
+            texture = dict(shape=[4,2],filter=sampler,coordinates="normalized",
+                           rgba_f32=[v for x in range(1,9) for v in (x,0,0,1)])
+            case = dict(grid=[1,1,1],block=[4,2,1],
+                        bufs={"x":{"texture":texture},"z":{"zeros":32}},
+                        params=[{"buf":"z"},*[{"u32":n} for n in (4,4,2,1,0)],{"buf":"x"}],
+                        check={"buf":"z","f32":wanted,"max_ulp":0})
+            yield name, sampler, case
+
+
+def cube_image():
+    # Each face has a distinct asymmetric pattern to detect swaps and flips.
+    texels = [v for i in range(1, 25) for v in (i, 0, 0, 1)]
+    return dict(block=[2, 2, 1], params=[{"buf": "z"}, {"u32": 2}, {"buf": "t"}],
+                bufs={"t": {"texture": {"shape": [2, 2, 6], "coordinates": "normalized",
+                                        "rgba_f32": texels}}, "z": {"zeros": 96}},
+                check={"buf": "z", "f32": [-i for i in range(1, 25)], "max_ulp": 0})
+
+
 def check_math(directory, index, evaluate):
     def run(name, block, params, bufs, check=None):
         case = dict(block=block, params=[{"buf": x} if isinstance(x, str) else
@@ -432,11 +612,10 @@ def check_math(directory, index, evaluate):
             case["check"] = dict(buf="z", f32=check, max_ulp=0)
         evaluate(directory/index[name], name, case)
 
-    # Each face has a distinct asymmetric pattern to detect swaps and flips.
-    texels = [v for i in range(1,25) for v in (i,0,0,1)]
-    run("_Z15transformKernelPfiy",[2,2,1],["z",2,"t"],
-        {"t":{"texture":{"shape":[2,2,6],"coordinates":"normalized","rgba_f32":texels}},
-         "z":{"zeros":96}},[-i for i in range(1,25)])
+    name = "_Z15transformKernelPfiy"
+    evaluate(directory/index[name], name, cube_image())
+    evaluate(directory/index[bindless.MIPMAP], bindless.MIPMAP, bindless.mipmap())
+    evaluate(directory/index[bindless.RENDER], bindless.RENDER, bindless.render())
     # The first allocation starts at arena offset zero. Sample both levels
     # via a table of 64-bit handles, including negative and clamped LODs.
     name = "_Z8d_renderP6uchar4jjfy"
@@ -457,24 +636,10 @@ def check_math(directory, index, evaluate):
         params=[{"u64":80},{"buf":"flag"},{"buf":"ticks"},{"buf":"poll"}],
         bufs={key:{"zeros":8} for key in ["dummy","flag","ticks","poll"]}))
 
-    for name in ("_Z30scalarProductKernel_intrinsicsPK7__half2S1_Pfm",
-                 "_Z26scalarProductKernel_nativePK7__half2S1_Pfm"):
-        # 128 lanes, two full trips and a partial third. Per pair the
-        # products are (1 * 2, 0.5 * -1), exactly representable in half.
-        n = 267
-        evaluate(directory/index[name], name, dict(
-            block=[128,1,1], params=[{"buf":"x"},{"buf":"y"},{"buf":"z"},{"u64":n}],
-            bufs={"x":{"u32_fill":[0x38003c00,n]}, "y":{"u32_fill":[0xbc004000,n]},
-                  "z":{"zeros":4}},check={"buf":"z","f32":[1.5*n],"max_ulp":0}))
+    check_half_products(directory, index, evaluate)
 
-    for ty in ("f", "d"):
-        # Two paths with three steps, zero volatility and zero drift.
-        name = f"_Z13generatePathsI{ty}EvPT_P17curandStateXORWOWPK11AsianOptionIS0_Ejj"
-        words = [0x3f800000] if ty == "f" else [0, 0x3ff00000]
-        evaluate(directory/index[name], name, dict(
-            block=[2,1,1], params=[{"buf":"z"},{"buf":"rng"},{"buf":"option"},{"u32":2},{"u32":3}],
-            bufs={"rng":{"zeros":96},"option":{"zeros":80},"z":{"zeros":24*len(words)}},
-            check={"buf":"z","u32":words*6}))
+    for name, case in asian_paths():
+        evaluate(directory/index[name], name, case)
 
     name = "_Z14d_preintegrateif10cudaExtentyyy"
     # Both diagonal and off-diagonal paths sample a transfer function.
@@ -498,6 +663,38 @@ def check_math(directory, index, evaluate):
     run("_Z8sinewavePfjjf", [4,1,1], ["z",4,4,0.5], {"z":{"zeros":64}})
     run("_Z18monte_carlo_kernelPA2_fPfS1_jf", [4,1,1], ["a","b","z",8,1.0],
         {"a":{"zeros":64},"b":{"zeros":32},"z":{"zeros":4}})
+    for lanes in (1, 4):
+        evaluate(directory/index[monte_carlo.PI], monte_carlo.PI, monte_carlo.pi_case(lanes))
+    evaluate(directory/index[print_cases.GROUP_ENTRY], print_cases.GROUP_ENTRY, print_cases.group_case(),
+             expected_printf=print_cases.group_messages())
+    for name in tensor_gemm.ENTRIES:
+        evaluate(directory/index[name], name, tensor_gemm.case(name))
+    evaluate(directory/index[dxtc.ENTRY], dxtc.ENTRY, dxtc.case())
+    for name in conjugate.LABELS.values():
+        evaluate(directory/index[name], name, conjugate.case(name))
+    for name in marching.LABELS.values():
+        evaluate(directory/index[name], name, marching.case(name))
+    evaluate(directory/index[grid_barrier.NORMALIZE], grid_barrier.NORMALIZE, grid_barrier.normalize())
+    evaluate(directory/index[grid_barrier.REDUCTION], grid_barrier.REDUCTION, grid_barrier.reduction())
+    evaluate(directory/index[pricing.BINOMIAL], pricing.BINOMIAL, pricing.binomial_case())
+    evaluate(directory/index[pricing.BLACK], pricing.BLACK, pricing.black_case())
+    for name in (jacobi.FINAL, jacobi.UPDATE):
+        evaluate(directory/index[name], name, jacobi.case(name))
+    for name, case in ((eigen.SMALL, eigen.small()), (eigen.ONE, eigen.one()),
+                       (eigen.MULTI, eigen.multi()), (eigen.PARTITION, eigen.partition())):
+        evaluate(directory/index[name], name, case)
+    for bits, name in nbody.BODIES.items():
+        evaluate(directory/index[name], name, nbody.case(bits))
+    for case in (quasirandom.generate_case(0), quasirandom.generate_case(),
+                 quasirandom.generate_case(0x7fffffe0)):
+        evaluate(directory/index[quasirandom.GENERATOR], quasirandom.GENERATOR, case)
+    evaluate(directory/index[quasirandom.INVERSE], quasirandom.INVERSE, quasirandom.inverse_case())
+    for name, stem in monte_carlo.INITIALIZERS.values():
+        for lanes in (1, 2, 4):
+            evaluate(directory/f"cuda-samples_cpp_{stem}.ptx", name, monte_carlo.init_case(lanes))
+    for bits, name in monte_carlo.ESTIMATORS.items():
+        for samples in (21, 24):
+            evaluate(directory/index[name], name, monte_carlo.estimate_case(bits, samples))
     tex = {"texture":{"shape":[64],"rgba_f32":[v for i in range(64) for v in (i,1,0,0)]}}
     for name in ("_Z22spPostprocess2D_kernelP6float2S0_jjjjfy",
                  "_Z21spPreprocess2D_kernelP6float2S0_jjjjfy",
@@ -506,9 +703,7 @@ def check_math(directory, index, evaluate):
                   ["z","a",4,8,16,1,0.25,"a"])
         run(name,[16,1,1],params,{"a":tex,"z":{"zeros":512}})
     # Zero volatility keeps each path at a payoff of two.
-    name = "_Z27MonteCarloOneBlockPerOptionP17curandStateXORWOWPK13__TOptionDataP14__TOptionValueii"
-    run(name,[256,1,1],["state","option","z",256,1],
-        {"state":{"zeros":256*48},"option":{"f32":[4,2,0,0]},"z":{"zeros":8}},[512,1024])
+    evaluate(directory/index[pricing.PRICE], pricing.PRICE, pricing.price_case())
 
 
 def check_stereo(directory, index, evaluate):
@@ -529,6 +724,23 @@ def check_stereo(directory, index, evaluate):
         check={"buf": "z", "u32": [8 + 1] * 256, "max_ulp": 0},
     )
     evaluate(directory / index[name], name, case)
+
+
+def single_lane_atomics():
+    """Private storage, one lane, fifty rounds without host or peer observers."""
+    return dict(block=[1, 1, 1], params=[{"buf": "z"}], bufs={"z": {"zeros": 40}},
+                check={"buf": "z", "u32": [500, 0, 0, 0, 14, 88, 0, 0, 1, 0]})
+
+
+def asian_paths():
+    for ty in ("f", "d"):
+        # Two paths with three steps, zero volatility and zero drift.
+        name = execution_cases.ASIAN_PATH[ty]
+        words = [0x3f800000] if ty == "f" else [0, 0x3ff00000]
+        yield name, dict(
+            block=[2,1,1], params=[{"buf":"z"},{"buf":"rng"},{"buf":"option"},{"u32":2},{"u32":3}],
+            bufs={"rng":{"zeros":96},"option":{"zeros":80},"z":{"zeros":24*len(words)}},
+            check={"buf":"z","u32":words*6})
 
 
 def check_asian_option(directory, index, evaluate):

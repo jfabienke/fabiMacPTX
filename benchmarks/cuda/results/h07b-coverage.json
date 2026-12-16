@@ -1,0 +1,111 @@
+{
+  "after": 284,
+  "before": 264,
+  "build": "26B131",
+  "delta_pp": 3.15,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "full4_d_32_plain",
+      "coverage_pct": 41.8,
+      "verified": 265
+    },
+    {
+      "case": "full5_d_32_plain",
+      "coverage_pct": 41.96,
+      "verified": 266
+    },
+    {
+      "case": "full6_d_32_Lb0E",
+      "coverage_pct": 42.11,
+      "verified": 267
+    },
+    {
+      "case": "full6_d_32_Lb1E",
+      "coverage_pct": 42.27,
+      "verified": 268
+    },
+    {
+      "case": "full4_d_64_plain",
+      "coverage_pct": 42.43,
+      "verified": 269
+    },
+    {
+      "case": "full5_d_64_plain",
+      "coverage_pct": 42.59,
+      "verified": 270
+    },
+    {
+      "case": "full6_d_64_Lb0E",
+      "coverage_pct": 42.74,
+      "verified": 271
+    },
+    {
+      "case": "full6_d_64_Lb1E",
+      "coverage_pct": 42.9,
+      "verified": 272
+    },
+    {
+      "case": "full4_d_128_plain",
+      "coverage_pct": 43.06,
+      "verified": 273
+    },
+    {
+      "case": "full5_d_128_plain",
+      "coverage_pct": 43.22,
+      "verified": 274
+    },
+    {
+      "case": "full6_d_128_Lb0E",
+      "coverage_pct": 43.38,
+      "verified": 275
+    },
+    {
+      "case": "full6_d_128_Lb1E",
+      "coverage_pct": 43.53,
+      "verified": 276
+    },
+    {
+      "case": "full4_d_256_plain",
+      "coverage_pct": 43.69,
+      "verified": 277
+    },
+    {
+      "case": "full5_d_256_plain",
+      "coverage_pct": 43.85,
+      "verified": 278
+    },
+    {
+      "case": "full6_d_256_Lb0E",
+      "coverage_pct": 44.01,
+      "verified": 279
+    },
+    {
+      "case": "full6_d_256_Lb1E",
+      "coverage_pct": 44.16,
+      "verified": 280
+    },
+    {
+      "case": "full4_d_512_plain",
+      "coverage_pct": 44.32,
+      "verified": 281
+    },
+    {
+      "case": "full5_d_512_plain",
+      "coverage_pct": 44.48,
+      "verified": 282
+    },
+    {
+      "case": "full6_d_512_Lb0E",
+      "coverage_pct": 44.64,
+      "verified": 283
+    },
+    {
+      "case": "full6_d_512_Lb1E",
+      "coverage_pct": 44.79,
+      "verified": 284
+    }
+  ],
+  "timed_replays": 640
+}

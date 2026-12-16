@@ -5,7 +5,7 @@ use crate::{LiveResult, parallel_map};
 use agx_codegen::{OptLevel, OptTune, SchedulePolicy, ScoreboardPolicy};
 use kir::ir::Module;
 use kir_eval::{
-    CaseSpec, CompileMetrics, EvalError, FloatMode, evaluate_with_launch, select_kernel,
+    CacheStats, CaseSpec, CompileMetrics, Compiler, EvalError, FloatMode, select_kernel,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -135,6 +135,7 @@ impl EvaluatedElite {
 }
 
 fn evaluate_genome(
+    compiler: &Compiler,
     genome: Genome,
     base_case: &CaseSpec,
     options: SearchOptions,
@@ -148,11 +149,10 @@ fn evaluate_genome(
             launch.grid[0] = total.div_ceil(bx);
         }
     }
-    let result = evaluate_with_launch(
+    let result = compiler.evaluate(
         &genome.module,
         Some(&genome.kernel_name),
-        base_case,
-        launch,
+        &base_case.with_launch(launch),
         options.mode,
         OptLevel::Custom(genome.tune),
         baseline_ref,
@@ -240,6 +240,7 @@ impl Default for SearchOptions {
 
 #[derive(Debug)]
 pub struct SearchReport {
+    pub cache: CacheStats,
     pub baseline: EvaluatedElite,
     pub elites: Vec<EvaluatedElite>,
     pub total_evals: usize,
@@ -280,7 +281,9 @@ pub fn evolve(
         .first()
         .ok_or_else(|| EvalError::new("seed", "no seed kernels found"))?;
     let mut rng = Rng::new(seed);
+    let compiler = Compiler::default();
     let baseline = evaluate_genome(
+        &compiler,
         Genome {
             module: base.module.clone(),
             kernel_name: base.entry.clone(),
@@ -367,7 +370,8 @@ pub fn evolve(
             (
                 island,
                 arm,
-                evaluate_genome(genome, case, options, Some(baseline_ref)).map_err(|e| e.stage),
+                evaluate_genome(&compiler, genome, case, options, Some(baseline_ref))
+                    .map_err(|e| e.stage),
             )
         })
     };
@@ -489,6 +493,7 @@ pub fn evolve(
     elites.sort_by_key(EvaluatedElite::static_rank_key);
 
     Ok(SearchReport {
+        cache: compiler.stats(),
         baseline,
         elites,
         total_evals,

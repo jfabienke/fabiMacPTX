@@ -2,9 +2,33 @@
 //! CUDA's segmented lane addressing mapped to G13 SIMD-group operations.
 use super::{Emitter, I, Reg, Result, W, Words, ZERO, unsupported};
 use crate::isa::WarpOp;
-use kir::ir::{Alu, Inst, Shuffle, Special, Vote};
+use kir::ir::{Alu, Inst, Op, Shuffle, Special, Vote};
 
 impl Emitter {
+    // Only the data operand needs a register when participation and
+    // segment bounds are proven and the lane is in the instruction.
+    pub(super) fn immediate_exchange(&self, inst: &Inst) -> Option<WarpOp> {
+        let Op::Shuffle(mode) = inst.op else {
+            return None;
+        };
+        if !cfg!(feature = "o3-immediates")
+            || !self.o3
+            || !self.full_warp
+            || self.literals.get(&inst.args[2]) != Some(&31)
+            || self.literals.get(&inst.args[3]) != Some(&u64::from(u32::MAX))
+        {
+            return None;
+        }
+        let &lane @ 0..=31 = self.literals.get(&inst.args[1])? else {
+            return None;
+        };
+        match mode {
+            Shuffle::Idx => Some(WarpOp::Broadcast(lane as u8)),
+            Shuffle::Bfly => Some(WarpOp::Xor(lane as u8)),
+            _ => None,
+        }
+    }
+
     pub(super) fn exchange(&mut self, op: WarpOp, src: Reg) -> Result<Reg> {
         let dst = self.temp()?;
         self.emit(I::Warp { op, dst, src });
@@ -64,6 +88,60 @@ impl Emitter {
         args: &[Words],
     ) -> Result<Vec<Words>> {
         let (src, delta, ctrl, mask) = (args[0][0], args[1][0], args[2][0], args[3][0]);
+        if cfg!(feature = "o3-tile")
+            && self.o3
+            && self.full_warp
+            && mode == Shuffle::Idx
+            && self.literals.get(&inst.args[2]) == Some(&31)
+            && self.literals.get(&inst.args[3]) == Some(&u64::from(u32::MAX))
+            && let Some(&lane @ 0..=31) = self.literals.get(&inst.args[1])
+        {
+            return Ok(vec![
+                vec![self.exchange(WarpOp::Broadcast(lane as u8), src)?],
+                vec![self.imm(1)?],
+            ]);
+        }
+        // XOR of two five-bit values is in range for every lane when
+        // clamp=31 and the segment mask is empty. Source participation
+        // still depends on the executing lanes, including in partial CTAs.
+        if cfg!(feature = "o3-butterfly")
+            && self.o3
+            && mode == Shuffle::Bfly
+            && self.literals.get(&inst.args[2]) == Some(&31)
+            && let Some(&offset @ 0..=31) = self.literals.get(&inst.args[1])
+        {
+            // Place the predicate after the exchange so dead-code elimination
+            // can discard it when the kernel only uses the data result.
+            if cfg!(feature = "o3-packet")
+                && self.full_warp
+                && self.literals.get(&inst.args[3]) == Some(&u64::from(u32::MAX))
+            {
+                return Ok(vec![
+                    vec![self.exchange(WarpOp::Xor(offset as u8), src)?],
+                    vec![self.imm(1)?],
+                ]);
+            }
+            let valid = self.imm(1)?;
+            if self.full_warp && self.literals.get(&inst.args[3]) == Some(&u64::from(u32::MAX)) {
+                return Ok(vec![
+                    vec![self.exchange(WarpOp::Xor(offset as u8), src)?],
+                    vec![valid],
+                ]);
+            }
+            let active = self.exchange(WarpOp::Ballot, valid)?;
+            let members = if self.literals.get(&inst.args[3]) == Some(&u64::from(u32::MAX)) {
+                active
+            } else {
+                self.word(W::And, active, mask)?
+            };
+            let lane = self.special(Special::LaneId)?;
+            let target = self.word(W::Xor, lane, delta)?;
+            let bit = self.word(W::Shl, valid, target)?;
+            let present = self.word(W::And, members, bit)?;
+            let remote = self.exchange(WarpOp::Xor(offset as u8), src)?;
+            let result = self.select(present, remote, src)?;
+            return Ok(vec![vec![result], vec![valid]]);
+        }
         let lane = self.special(Special::LaneId)?;
         let low = self.imm(31)?;
         let eight = self.imm(8)?;
@@ -79,7 +157,7 @@ impl Emitter {
                 let local = self.word(W::And, offset, varying)?;
                 self.word(W::Or, base, local)?
             }
-            Shuffle::Down => self.add(lane, offset)?,
+            Shuffle::Down | Shuffle::DownZero => self.add(lane, offset)?,
             Shuffle::Up => self.sub(lane, offset)?,
             Shuffle::Bfly => self.word(W::Xor, lane, offset)?,
         };
@@ -93,7 +171,7 @@ impl Emitter {
             match mode {
                 Shuffle::Bfly => Some(WarpOp::Xor(n)),
                 Shuffle::Up => Some(WarpOp::Up(n)),
-                Shuffle::Down => Some(WarpOp::Down(n)),
+                Shuffle::Down | Shuffle::DownZero => Some(WarpOp::Down(n)),
                 Shuffle::Idx
                     if self
                         .literals
@@ -110,15 +188,20 @@ impl Emitter {
         } else {
             self.gather(src, target)?
         };
-        // PTX leaves a non-participating source undefined. Match the CPU's
-        // deterministic representative (the caller's own source bits).
+        // Keep the segment predicate separate from source participation.
+        // Only the explicit KIR zero-fill mode changes the absent-lane result.
         let active = self.active_mask()?;
         let members = self.word(W::And, active, mask)?;
         let one = self.imm(1)?;
         let bit = self.word(W::Shl, one, target)?;
         let present = self.word(W::And, members, bit)?;
-        let use_remote = self.select(valid, present, ZERO)?;
-        let result = self.select(use_remote, value, src)?;
+        let result = if mode == Shuffle::DownZero {
+            let remote = self.select(present, value, ZERO)?;
+            self.select(valid, remote, src)?
+        } else {
+            let use_remote = self.select(valid, present, ZERO)?;
+            self.select(use_remote, value, src)?
+        };
         Ok(vec![vec![result], vec![valid]])
     }
 

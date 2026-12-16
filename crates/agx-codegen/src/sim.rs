@@ -978,7 +978,7 @@ pub struct G13Occupancy {
     pub reg_groups: u8,
     /// Allocated 16-bit half-registers (`reg_groups * 8`).
     pub half_regs: u16,
-    /// Maximum resident threads per GPU core (`0..=1024`).
+    /// Maximum resident SIMD lane slots per GPU core, including inactive lanes (`0..=1024`).
     pub max_threads: u32,
     /// Maximum resident 32-thread SIMD-groups per GPU core (`0..=32`).
     pub max_simds: u32,
@@ -1019,9 +1019,14 @@ pub fn g13_occupancy(reg_groups: u8, shared_bytes: u32, tg_threads: u32) -> G13O
     let sh_threads = if shared_bytes == 0 {
         MAX_CORE_THREADS
     } else {
-        let sh_alloc = shared_bytes.next_multiple_of(256).max(256);
-        let max_tgs = CORE_SHARED_SRAM_BYTES / sh_alloc;
-        max_tgs.saturating_mul(eff_tg).min(MAX_CORE_THREADS)
+        // Each group consumes whole SIMD groups. Inactive tail lanes cannot
+        // host threads from a different group, even when both fit in SRAM.
+        let max_tgs = (CORE_SHARED_SRAM_BYTES / 256) / shared_bytes.div_ceil(256);
+        let simds_per_tg = eff_tg.div_ceil(32);
+        max_tgs
+            .saturating_mul(simds_per_tg)
+            .min(MAX_CORE_THREADS / 32)
+            * 32
     };
 
     let max_threads = reg_threads.min(sh_threads);
@@ -1093,21 +1098,12 @@ fn g13_f32_add(a_bits: u32, b_bits: u32) -> u32 {
     g13_f32_from_exact_f64(f64::from(fa) + f64::from(fb))
 }
 
-/// Apple G13 F32 multiplication: FTZ inputs, native `+0.0` product addend (so signed zero
-/// products normalize to `+0.0` in RNE), flush-before-rounding underflow, canonical QNaN.
+/// Native FMul preserves the sign of zero, including after input FTZ.
 #[inline]
 fn g13_f32_mul(a_bits: u32, b_bits: u32) -> u32 {
     let fa = f32::from_bits(g13_f32_flush_bits(a_bits));
     let fb = f32::from_bits(g13_f32_flush_bits(b_bits));
-    let prod = f64::from(fa) * f64::from(fb);
-    if prod.is_nan() {
-        return G13_CANONICAL_NAN_F32;
-    }
-    // G13 native FMul is implemented as FMA(a, b, +0.0), so exact -0.0 becomes +0.0.
-    if prod == 0.0 {
-        return 0x0000_0000;
-    }
-    g13_f32_from_exact_f64(prod)
+    g13_f32_from_exact_f64(f64::from(fa) * f64::from(fb))
 }
 
 /// Classifies exact pre-rounding underflow (`|a * b + c| < 2^-126`) for three finite,
@@ -1303,11 +1299,15 @@ mod telemetry_tests {
             g13_f32_mul((-f32::MIN_POSITIVE).to_bits(), 0.5f32.to_bits()),
             0x8000_0000
         );
-        // Native FMul adds +0.0, normalizing -0.0 product to +0.0.
-        assert_eq!(
-            g13_f32_mul((-2.0f32).to_bits(), 0.0f32.to_bits()),
-            0x0000_0000
-        );
+        // A separate multiply differs from FMA with a positive zero addend.
+        for zero in [0, 0x8000_0000, 1, 0x8000_0001] {
+            for factor in [0x3f80_0000, 0xbf80_0000] {
+                let sign = (zero ^ factor) & 0x8000_0000;
+                assert_eq!(g13_f32_mul(zero, factor), sign);
+                assert_eq!(g13_f32_mul(factor, zero), sign);
+                assert_eq!(g13_f32_fma(zero, factor, 0), 0);
+            }
+        }
         // Signed zero addition.
         assert_eq!(g13_f32_add(0x8000_0000, 0x8000_0000), 0x8000_0000);
         assert_eq!(g13_f32_add(0x8000_0000, 0x0000_0000), 0x0000_0000);
@@ -1361,6 +1361,18 @@ mod telemetry_tests {
         assert_eq!(sh_lim.max_threads, 128);
         assert_eq!(sh_lim.occ_pct, 12);
         assert_eq!(sh_lim.limiter, "sh");
+    }
+
+    #[test]
+    fn g13_shared_residency_rounds_each_threadgroup_to_whole_simds() {
+        for threads in [1, 2, 4, 8, 16, 31, 32] {
+            let occ = g13_occupancy(8, 32_768, threads);
+            assert_eq!((occ.max_threads, occ.max_simds, occ.occ_pct), (32, 1, 3));
+        }
+        assert_eq!(g13_occupancy(8, 16_384, 33).max_simds, 4);
+        assert_eq!(g13_occupancy(8, 32_769, 1).max_simds, 0);
+        assert_eq!(g13_occupancy(8, u32::MAX, 1).max_simds, 0);
+        assert_eq!(g13_occupancy(14, 32_768, 1024).max_simds, 28);
     }
 
     #[test]

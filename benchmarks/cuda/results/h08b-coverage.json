@@ -1,0 +1,26 @@
+{
+  "after": 294,
+  "before": 291,
+  "build": "26B131",
+  "delta_pp": 0.47,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "partial_gpu",
+      "coverage_pct": 46.06,
+      "verified": 292
+    },
+    {
+      "case": "capture_sum",
+      "coverage_pct": 46.21,
+      "verified": 293
+    },
+    {
+      "case": "capture_final",
+      "coverage_pct": 46.37,
+      "verified": 294
+    }
+  ],
+  "timed_replays": 96
+}

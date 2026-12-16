@@ -464,7 +464,7 @@ impl Emitter {
     /// Payne-Hanek reduction for binary32. Multiply the 24-bit significand
     /// by floor(2^192 * 2/pi) in little-endian limbs. Retain the quadrant
     /// and 62 fraction bits even when the input is near f32::MAX.
-    fn quadrant(&mut self, abs: Reg) -> Result<(Reg, Reg)> {
+    fn quadrant(&mut self, abs: Reg) -> Result<(Reg, Reg, Reg)> {
         let saved = self.occupied;
         let hidden = self.imm(1 << 23)?;
         let mask = self.imm((1 << 23) - 1)?;
@@ -523,63 +523,196 @@ impl Emitter {
         let fixed = self.wide_to_float(&pair, true, true)?[0];
         let scale = self.imm((std::f32::consts::FRAC_PI_2 / (1u64 << 62) as f32).to_bits())?;
         let r = self.fmadd(fixed, scale, ZERO)?;
-        // Evaluate directly up to one radian. Up to two radians subtract
-        // pi/2 as two terms to preserve the small residual.
-        let cutoff = self.imm(1f32.to_bits())?;
-        let small = self.word(W::Uge, cutoff, abs)?;
-        let upper = self.imm(2.0f32.to_bits())?;
-        let near = self.word(W::Ult, abs, upper)?;
+        // For |x| <= pi, q is 0, 1 or 2. Subtracting the binary32
+        // multiple of pi/2 is exact in this range. Carry the rounding
+        // error of the low part into both polynomials.
+        self.keep(saved, &[q, r]);
+        let quarter = self.imm(std::f32::consts::FRAC_PI_4.to_bits())?;
+        let small = self.word(W::Ult, abs, quarter)?;
+        let q = self.select(small, ZERO, q)?;
+        let pi = self.imm(std::f32::consts::PI.to_bits())?;
+        let near = self.word(W::Uge, pi, abs)?;
+        let two = self.imm(2)?;
+        let twice = self.word(W::Eq, q, two)?;
+        let half_pi = self.imm(std::f32::consts::FRAC_PI_2.to_bits())?;
+        let high = self.select(twice, pi, half_pi)?;
+        // A third term matters for inputs just above a multiple of pi/2.
+        let correction = f64::from(std::f32::consts::FRAC_PI_2) - std::f64::consts::FRAC_PI_2;
+        let low1 = self.imm((correction as f32).to_bits())?;
+        let low2 = self.imm(((2. * correction) as f32).to_bits())?;
+        let low = self.select(twice, low2, low1)?;
+        let extra = (correction - f64::from(correction as f32)) as f32;
+        let extra1 = self.imm(extra.to_bits())?;
+        let extra2 = self.imm((2. * extra).to_bits())?;
+        let extra = self.select(twice, extra2, extra1)?;
+        let minus_one = self.imm((-1f32).to_bits())?;
         let one = self.imm(1f32.to_bits())?;
-        let high = self.imm((-std::f32::consts::FRAC_PI_2).to_bits())?;
-        let low = self.imm(
-            ((f64::from(std::f32::consts::FRAC_PI_2) - std::f64::consts::FRAC_PI_2) as f32)
-                .to_bits(),
-        )?;
-        let difference = self.fmadd(abs, one, high)?;
+        let difference = self.fmadd(high, minus_one, abs)?;
         let corrected = self.fmadd(difference, one, low)?;
+        let error = self.fmadd(corrected, minus_one, difference)?;
+        let tail = self.fmadd(error, one, low)?;
+        let tail = self.fmadd(tail, one, extra)?;
         let reduced = self.select(near, corrected, r)?;
+        let tail = self.select(near, tail, ZERO)?;
         Ok((
-            self.select(small, ZERO, q)?,
+            q,
             self.select(small, abs, reduced)?,
+            self.select(small, ZERO, tail)?,
         ))
     }
 
-    /// PTX sin.approx/cos.approx. Evaluate on [-1, 1] using
-    /// Horner form, then recover the sign and odd/even quadrant.
+    fn polynomial(&mut self, rr: Reg, coeffs: &[f32]) -> Result<Reg> {
+        let saved = self.occupied;
+        let mut p = self.imm(coeffs[0].to_bits())?;
+        for &coeff in &coeffs[1..] {
+            let c = self.imm(coeff.to_bits())?;
+            p = self.fmadd(p, rr, c)?;
+            self.keep(saved, &[p]);
+        }
+        Ok(p)
+    }
+
+    /// Range-reduce ex2.approx.f32 to [-1/2, 1/2]. The G13 exp2
+    /// instruction can lose two ULPs before cancellation in a caller.
+    /// This path uses explicit FMAs, independent of contraction policy.
+    pub(super) fn polynomial_exp2(&mut self, x: Reg) -> Result<Reg> {
+        let saved = self.occupied;
+        let one = self.imm(1f32.to_bits())?;
+        let minus_one = self.imm((-1f32).to_bits())?;
+        // At this magnitude the spacing is one. The low bits of rounded
+        // also encode the signed exponent modulo 512.
+        let bias = self.imm(12582912f32.to_bits())?;
+        let rounded = self.fmadd(x, one, bias)?;
+        let neg_n = self.fmadd(rounded, minus_one, bias)?;
+        let r = self.fmadd(x, one, neg_n)?;
+        let shift = self.imm(23)?;
+        let scale = self.word(W::Shl, rounded, shift)?;
+        self.keep(saved, &[one, minus_one, r, scale]);
+
+        // Compensate 1 + r*ln(2) before adding the remaining Taylor
+        // terms. The first omitted term is below 2e-10 on this interval.
+        let ln2 = std::f64::consts::LN_2;
+        let hi = self.imm((ln2 as f32).to_bits())?;
+        let lo = self.imm(((ln2 - f64::from(ln2 as f32)) as f32).to_bits())?;
+        let linear = self.fmadd(r, hi, one)?;
+        let rem = self.fmadd(linear, minus_one, one)?;
+        let rem = self.fmadd(r, hi, rem)?;
+        let rem = self.fmadd(r, lo, rem)?;
+        self.keep(saved, &[one, r, scale, linear, rem]);
+        let mut coeffs = [0f32; 8];
+        let mut term = ln2;
+        for (i, c) in coeffs.iter_mut().rev().enumerate() {
+            term *= ln2 / (i + 2) as f64;
+            *c = term as f32;
+        }
+        let p = self.polynomial(r, &coeffs)?;
+        let square = self.fmadd(r, r, ZERO)?;
+        let tail = self.fmadd(square, p, rem)?;
+        let fraction = self.fmadd(tail, one, linear)?;
+        let bits = self.add(fraction, scale)?;
+        self.keep(saved, &[one, bits]);
+
+        // Subnormal outputs need gradual underflow. Scale into units of
+        // 2^-149 and round to an integer using the spacing above 2^23.
+        let units = self.imm(149 << 23)?;
+        let small = self.add(bits, units)?;
+        let magic = self.imm(8388608f32.to_bits())?;
+        let rounded = self.fmadd(small, one, magic)?;
+        let cancel = self.imm(8388608f32.to_bits().wrapping_neg())?;
+        let subnormal = self.add(rounded, cancel)?;
+        let low = self.imm((-126f32).to_bits())?;
+        let tiny = self.word(W::Ult, low, x)?;
+        let result = self.select(tiny, subnormal, bits)?;
+        self.keep(saved, &[result]);
+        let min = self.imm((-150f32).to_bits())?;
+        let underflow = self.word(W::Ult, min, x)?;
+        let result = self.select(underflow, ZERO, result)?;
+        let max = self.imm(128f32.to_bits() - 1)?;
+        let overflow = self.word(W::Slt, max, x)?;
+        let inf = self.imm(f32::INFINITY.to_bits())?;
+        let result = self.select(overflow, inf, result)?;
+        let mask = self.imm(0x7fff_ffff)?;
+        let abs = self.word(W::And, x, mask)?;
+        let nan = self.word(W::Ult, inf, abs)?;
+        let qnan = self.imm(0x7fc0_0000)?;
+        self.select(nan, qnan, result)
+    }
+
+    /// PTX sin.approx/cos.approx. Compensate the leading terms before
+    /// rounding. An error in a rotation coefficient can be amplified by
+    /// cancellation in the complex arithmetic that follows.
     pub(super) fn trig(&mut self, x: Reg, cos: bool) -> Result<Reg> {
         let saved = self.occupied;
         let mask = self.imm(0x7fff_ffff)?;
         let abs = self.word(W::And, x, mask)?;
-        let (q, r) = self.quadrant(abs)?;
-        self.keep(saved, &[abs, q, r]);
+        let (q, r, tail) = self.quadrant(abs)?;
+        self.keep(saved, &[abs, q, r, tail]);
+        let one = self.imm(1f32.to_bits())?;
+        let minus_one = self.imm((-1f32).to_bits())?;
+        let minus_half = self.imm((-0.5f32).to_bits())?;
+        let sign = self.imm(1 << 31)?;
+        let neg_r = self.word(W::Xor, r, sign)?;
         let rr = self.fmadd(r, r, ZERO)?;
-        let mut polynomial = |coeffs: &[f32]| -> Result<Reg> {
-            let mut p = self.imm(coeffs[0].to_bits())?;
-            for &coeff in &coeffs[1..] {
-                let c = self.imm(coeff.to_bits())?;
-                p = self.fmadd(p, rr, c)?;
-            }
-            Ok(p)
-        };
-        let s = polynomial(&[
-            1. / 6227020800.,
-            -1. / 39916800.,
-            1. / 362880.,
-            -1. / 5040.,
-            1. / 120.,
-            -1. / 6.,
-        ])?;
-        let c = polynomial(&[
-            1. / 479001600.,
-            -1. / 3628800.,
-            1. / 40320.,
-            -1. / 720.,
-            1. / 24.,
-            -0.5,
-            1.,
-        ])?;
-        let cubic = self.fmadd(rr, r, ZERO)?;
-        let s = self.fmadd(s, cubic, r)?;
+        let neg_err = self.fmadd(neg_r, r, rr)?;
+        let cube = self.fmadd(rr, r, ZERO)?;
+        let neg_cube = self.word(W::Xor, cube, sign)?;
+        let err = self.fmadd(rr, r, neg_cube)?;
+        let cube_err = self.fmadd(neg_r, neg_err, err)?;
+
+        // sin(r) = r - r^3/6 + r^5 P(r^2). Recover the low bits lost
+        // in the first FMA, including the rounding of -1/6 and r^3.
+        let sixth = self.imm((-1f32 / 6.).to_bits())?;
+        let low = (-1f64 / 6. - f64::from(-1f32 / 6.)) as f32;
+        let low = self.imm(low.to_bits())?;
+        let s_hi = self.fmadd(cube, sixth, r)?;
+        let rest = self.fmadd(s_hi, minus_one, r)?;
+        let rest = self.fmadd(cube, sixth, rest)?;
+        let rest = self.fmadd(cube_err, sixth, rest)?;
+        let p = self.polynomial(
+            rr,
+            &[
+                1. / 6227020800.,
+                -1. / 39916800.,
+                1. / 362880.,
+                -1. / 5040.,
+                1. / 120.,
+            ],
+        )?;
+        let p = self.fmadd(p, rr, low)?;
+        let s_lo = self.fmadd(p, cube, rest)?;
+        self.keep(
+            saved,
+            &[
+                abs, q, tail, one, minus_one, minus_half, rr, neg_err, s_hi, s_lo,
+            ],
+        );
+
+        // cos(r) = 1 - r^2/2 + r^4 Q(r^2). Include the residual of r^2.
+        let c_hi = self.fmadd(rr, minus_half, one)?;
+        let rest = self.fmadd(c_hi, minus_one, one)?;
+        let rest = self.fmadd(rr, minus_half, rest)?;
+        let half = self.imm(0.5f32.to_bits())?;
+        let rest = self.fmadd(neg_err, half, rest)?;
+        let p = self.polynomial(
+            rr,
+            &[
+                1. / 479001600.,
+                -1. / 3628800.,
+                1. / 40320.,
+                -1. / 720.,
+                1. / 24.,
+            ],
+        )?;
+        let p = self.fmadd(p, rr, ZERO)?;
+        let c_lo = self.fmadd(p, rr, rest)?;
+
+        // First-order correction from the reduced angle's low part.
+        let s = self.fmadd(s_hi, one, s_lo)?;
+        let neg_tail = self.fmadd(tail, minus_one, ZERO)?;
+        let c_lo = self.fmadd(s, neg_tail, c_lo)?;
+        let c = self.fmadd(c_hi, one, c_lo)?;
+        let s_lo = self.fmadd(c, tail, s_lo)?;
+        let s = self.fmadd(s_hi, one, s_lo)?;
         self.keep(saved, &[abs, q, s, c]);
         let one = self.imm(1)?;
         let q = if cos { self.add(q, one)? } else { q };

@@ -1,0 +1,21 @@
+{
+  "after": 150,
+  "before": 148,
+  "build": "26B131",
+  "delta_pp": 0.32,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "reduce7_i_1024",
+      "coverage_pct": 23.5,
+      "verified": 149
+    },
+    {
+      "case": "reduce7_f_1024",
+      "coverage_pct": 23.66,
+      "verified": 150
+    }
+  ],
+  "timed_replays": 64
+}

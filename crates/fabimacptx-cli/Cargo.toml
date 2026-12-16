@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Machine-ergonomic, token-frugal JSON CLI for LLM-assisted KIR/PTX kernel development, verification, compilation, and benchmarking on Apple Silicon."
+description = "Machine-ergonomic, token-frugal JSON CLI for LLM-assisted KIR/PTX/AIR kernel development, verification, compilation, and benchmarking on Apple Silicon."
 
 [[bin]]
 name = "fabimacptx"
@@ -21,6 +21,14 @@ agx-iogpu = { path = "../agx-iogpu" }
 [features]
 default = []
 live-iogpu = ["agx-iogpu/live-iogpu"]
+# Opt in to case-bound O3 lowering without enabling hardware submission.
+o3-launch = ["kir-eval/o3-launch", "agx-codegen/o3-uniform"]
+o3-native = ["o3-launch", "agx-codegen/o3-compact"]
+o3-tile = ["o3-native", "agx-codegen/o3-tile"]
+# Add full-warp broadcasts and pipelined paired reads for specialized O3 kernels.
+o3-cooperative = ["o3-tile", "agx-codegen/o3-packet"]
+o3-loops = ["o3-cooperative", "agx-codegen/o3-loops"]
+o3-immediates = ["o3-loops", "agx-codegen/o3-immediates"]
 
 [lints]
 workspace = true

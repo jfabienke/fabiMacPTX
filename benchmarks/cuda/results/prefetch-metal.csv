@@ -1,0 +1,4 @@
+label,size,unit,native_p50_us,native_rate,native_p90_us,native_p99_us,tuned_p50_us,tuned_rate,tuned_p90_us,tuned_p99_us,fixed_p50_us,fixed_rate,fixed_p90_us,fixed_p99_us,fixed_over_native,native_wins_vs_fixed,tuned_over_native,native_wins_vs_tuned
+row_sum,256,GB/s,6.833,0.15,64.666,588.25,6.875,0.15,54.167,1470.625,9.208,0.11,110.792,1427.25,1.348,3,1.006,2
+row_sum,16384,GB/s,13.5,4.85,102.417,1269.542,13.959,4.7,72.75,1766.416,14.375,4.56,105.666,1672.0,1.065,3,1.034,3
+row_sum,32768,GB/s,20.5,6.39,101.334,848.166,21.792,6.01,107.833,841.833,19.0,6.9,121.5,1063.333,0.927,0,1.063,3

@@ -1,0 +1,16 @@
+{
+  "after": 599,
+  "before": 598,
+  "build": "26B131",
+  "delta_pp": 0.16,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "pi_init",
+      "coverage_pct": 94.48,
+      "verified": 599
+    }
+  ],
+  "timed_replays": 32
+}

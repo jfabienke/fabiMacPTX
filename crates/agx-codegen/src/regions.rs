@@ -13,13 +13,18 @@ use kir::ir::{
 use std::collections::BTreeMap;
 
 mod atomic;
+mod compact;
 mod double;
 mod float;
 mod half;
+mod indexed;
 mod integer;
+mod launch;
+mod loops;
 mod matrix;
 mod optimize;
 mod spill;
+mod stream;
 mod texture;
 mod warp;
 
@@ -350,6 +355,10 @@ pub(super) fn cta_stride(k: &Kernel) -> Result<u32> {
 }
 
 struct Emitter {
+    o3: bool,
+    full_warp: bool,
+    uniform_loop: bool,
+    software_exp2: bool,
     cta_stride: u32,
     code: Vec<I>,
     boundaries: Vec<(usize, u128)>,
@@ -358,6 +367,7 @@ struct Emitter {
     types: BTreeMap<ValueId, Type>,
     values: BTreeMap<ValueId, Words>,
     literals: BTreeMap<ValueId, u64>,
+    uniform_bases: BTreeMap<ValueId, UniformReg>,
     pinned: BTreeMap<ValueId, Words>,
     args: Vec<Vec<Words>>,
     tagged: Vec<Space>,
@@ -374,7 +384,7 @@ struct Emitter {
 }
 
 impl Emitter {
-    fn new(k: &Kernel, isolated: bool, spill: bool) -> Result<Self> {
+    fn new(k: &Kernel, isolated: bool, spill: bool, software_exp2: bool) -> Result<Self> {
         let mut types = BTreeMap::new();
         let mut owners = BTreeMap::new();
         let mut literals = BTreeMap::new();
@@ -488,6 +498,10 @@ impl Emitter {
             }
         }
         Ok(Self {
+            o3: false,
+            full_warp: false,
+            uniform_loop: false,
+            software_exp2,
             cta_stride,
             tagged,
             code: Vec::new(),
@@ -497,6 +511,7 @@ impl Emitter {
             types,
             values: BTreeMap::new(),
             literals,
+            uniform_bases: BTreeMap::new(),
             pinned,
             args,
             local,
@@ -689,37 +704,70 @@ impl Emitter {
         Ok(())
     }
 
-    fn block(&mut self, i: usize, b: &kir::ir::Block) -> Result<()> {
+    fn block(
+        &mut self,
+        i: usize,
+        b: &kir::ir::Block,
+        compact: bool,
+        structured: bool,
+    ) -> Result<()> {
         self.values.clone_from(&self.pinned);
         for (arg, regs) in b.args.iter().zip(&self.args[i]) {
             self.values.insert(arg.id, regs.clone());
         }
+        let indexed = if cfg!(feature = "o3-indexed")
+            && self.o3
+            && self.frame.stride == 0
+            && self.static_base.is_none()
+            && self.ticks.is_empty()
+        {
+            indexed::Plan::build(b, self)
+        } else {
+            indexed::Plan::default()
+        };
         let mut last = BTreeMap::new();
         for (pos, inst) in b.insts.iter().enumerate() {
-            for &id in &inst.args {
+            if indexed.skip.contains(&pos) {
+                continue;
+            }
+            if let Some(&(base, index)) = indexed.transfers.get(&pos) {
+                last.insert(base, pos);
+                last.insert(index, pos);
+            }
+            let inputs = if self.immediate_exchange(inst).is_some() {
+                &inst.args[..1]
+            } else {
+                &inst.args
+            };
+            for &id in inputs {
                 last.insert(id, pos);
             }
         }
         for id in term_inputs(&b.term) {
             last.insert(id, b.insts.len());
         }
-        self.set(TMP, i as u32);
-        self.emit(I::Word {
-            op: W::Eq,
-            dst: PRED,
-            a: PC,
-            b: TMP,
-            c: PC,
-        });
-        self.emit(I::Mask {
-            test: PRED,
-            zero: false,
-        });
+        if !structured && !self.uniform_loop {
+            self.set(TMP, i as u32);
+            self.emit(I::Word {
+                op: W::Eq,
+                dst: PRED,
+                a: PC,
+                b: TMP,
+                c: PC,
+            });
+            self.emit(I::Mask {
+                test: PRED,
+                zero: false,
+            });
+        }
         let runs = self.matrix_runs(b);
         let counter = Reg::r32(self.first_free);
         self.first_free += u8::from(!runs.is_empty());
         let mut charged = 0;
         for (pos, inst) in b.insts.iter().enumerate() {
+            if indexed.skip.contains(&pos) {
+                continue;
+            }
             self.values
                 .retain(|id, _| last.get(id).is_some_and(|&n| n >= pos));
             self.occupied = (1u128 << self.first_free) - 1;
@@ -741,10 +789,22 @@ impl Emitter {
                 self.emit(I::LoopHead);
                 self.iteration_mask(counter, 0);
             }
-            let args = inst
-                .args
+            let indexed_addr = indexed.transfers.get(&pos);
+            let exchange = self.immediate_exchange(inst);
+            let inputs = if exchange.is_some() {
+                &inst.args[..1]
+            } else {
+                &inst.args
+            };
+            let args = inputs
                 .iter()
-                .map(|id| {
+                .enumerate()
+                .map(|(i, id)| {
+                    if i == 0
+                        && let Some((base, _)) = indexed_addr
+                    {
+                        return Ok(self.values[base].clone());
+                    }
                     if self.frame.stride != 0 {
                         self.reload(*id)
                     } else {
@@ -759,7 +819,18 @@ impl Emitter {
                     continue;
                 }
             }
-            let results = self.instruction(inst, &args)?;
+            let start = self.code.len();
+            let reserved = self.occupied;
+            let index = indexed_addr
+                .map(|(base, id)| (self.values[id][0], self.uniform_bases.get(base).copied()));
+            let mut results = if let Some(op) = exchange {
+                vec![vec![self.exchange(op, args[0][0])?], vec![self.imm(1)?]]
+            } else {
+                self.instruction(inst, &args, index)?
+            };
+            if compact && run.is_none() && self.frame.stride == 0 {
+                compact::recycle(&mut self.code[start..], reserved, &mut results);
+            }
             if let Some((_, ids)) = run {
                 self.finish_run(counter, ids, &results[0]);
                 continue;
@@ -801,6 +872,34 @@ impl Emitter {
         }
         self.first_free -= u8::from(!runs.is_empty());
         self.tick(b.insts.len() + 1 - charged)?;
+        if self.uniform_loop {
+            match &b.term {
+                Terminator::Branch(e) => self.edge(e)?,
+                Terminator::Cond { pred, yes, no } => {
+                    self.mov(PRED, self.values[pred][0]);
+                    self.emit(I::Mask {
+                        test: PRED,
+                        zero: false,
+                    });
+                    self.edge(yes)?;
+                    self.emit(I::EndMask);
+                    self.emit(I::Repeat { test: PRED });
+                    self.edge(no)?;
+                }
+                Terminator::Return => {}
+                Terminator::Unreachable => return Err(unsupported("unreachable uniform loop")),
+            }
+            return Ok(());
+        }
+        if structured {
+            if let Terminator::Cond { pred, no, .. } = &b.term {
+                self.emit(I::Mask {
+                    test: self.values[pred][0],
+                    zero: no.target.0 == i + 1,
+                });
+            }
+            return Ok(());
+        }
         match &b.term {
             Terminator::Return => self.set(PC, u32::MAX),
             Terminator::Unreachable => return Err(unsupported("unreachable region")),
@@ -873,18 +972,18 @@ impl Emitter {
         Ok(dst)
     }
 
-    fn atomic_pair(&mut self) -> Result<Reg> {
+    fn register_pair(&mut self) -> Result<Reg> {
         let start = (FIRST..LIMIT - 1)
             .step_by(2)
             .find(|n| self.occupied & (3u128 << n) == 0)
-            .ok_or_else(|| unsupported("no atomic source pair"))?;
+            .ok_or_else(|| unsupported("no aligned register pair"))?;
         self.occupied |= 3u128 << start;
         Ok(Reg::r64(start))
     }
 
     /// PTX inc/dec use an inclusive wrap limit. Retry failed CAS lanes only.
     fn atomic_retry(&mut self, address: Reg, limit: Reg, kind: kir::ir::Atomic) -> Result<Reg> {
-        let pair = self.atomic_pair()?;
+        let pair = self.register_pair()?;
         let expected = Reg::r32(pair.index + 1);
         let old = self.temp()?;
         let retry = self.imm(1)?;
@@ -1068,7 +1167,12 @@ impl Emitter {
         Ok(dst)
     }
 
-    fn instruction(&mut self, inst: &Inst, args: &[Words]) -> Result<Vec<Words>> {
+    fn instruction(
+        &mut self,
+        inst: &Inst,
+        args: &[Words],
+        index: Option<(Reg, Option<UniformReg>)>,
+    ) -> Result<Vec<Words>> {
         // The isolated ABI owns a private allocation for one device and
         // synchronizes before host readback. Its entire set of concurrent
         // observers fits in GPU scope. Never do this for external mappings.
@@ -1090,7 +1194,7 @@ impl Emitter {
         let input = inst.args.first().map(|id| self.types[id]);
         let mem = match inst.op {
             Op::Load(mem) | Op::Store(mem) | Op::Atomic { memory: mem, .. } => mem,
-            _ => return self.typed_instruction(inst, args, input),
+            _ => return self.typed_instruction(inst, args, input, None),
         };
         let mut ordered = inst.clone();
         let scoped = matches!(mem.scope, Scope::Cta | Scope::Gpu);
@@ -1164,7 +1268,7 @@ impl Emitter {
                 {
                     memory.scope = Scope::Cta;
                 }
-                let values = self.typed_instruction(&arm, args, Some(Type::Ptr(space)))?;
+                let values = self.typed_instruction(&arm, args, Some(Type::Ptr(space)), None)?;
                 for (&dst, src) in merged.iter().flatten().zip(values.into_iter().flatten()) {
                     self.mov(dst, src);
                 }
@@ -1173,7 +1277,7 @@ impl Emitter {
             }
             merged
         } else {
-            self.typed_instruction(&ordered, args, input)?
+            self.typed_instruction(&ordered, args, input, index)?
         };
         if acquire {
             self.emit(I::MemoryBarrier { scope });
@@ -1186,6 +1290,7 @@ impl Emitter {
         inst: &Inst,
         args: &[Words],
         input: Option<Type>,
+        device_index: Option<(Reg, Option<UniformReg>)>,
     ) -> Result<Vec<Words>> {
         let out = inst.results.first().map(|d| d.ty);
         let ty = out.unwrap_or(Type::I32);
@@ -1537,6 +1642,25 @@ impl Emitter {
                 .zip(&args[2])
                 .map(|(&a, &b)| self.select(args[0][0], a, b))
                 .collect::<Result<_>>()?,
+            Op::Alu { kind: Alu::Mul, .. }
+                if cfg!(feature = "o3-immediates")
+                    && self.o3
+                    && ty == Type::I64
+                    && self
+                        .literals
+                        .get(&inst.args[1])
+                        .is_some_and(|&n| n.is_power_of_two() && (2..=1 << 31).contains(&n)) =>
+            {
+                // Multiplying by 2^s transfers exactly the top s low-word
+                // bits into the high word, including for negative inputs.
+                let shift = self.literals[&inst.args[1]].trailing_zeros();
+                let count = self.imm(32 - shift)?;
+                let carry = self.word(W::Shr, args[0][0], count)?;
+                vec![
+                    self.mad(args[0][0], args[1][0], ZERO)?,
+                    self.mad(args[0][1], args[1][0], carry)?,
+                ]
+            }
             Op::Alu {
                 kind,
                 signed,
@@ -1568,7 +1692,11 @@ impl Emitter {
                 use kir::ir::CopySource;
                 // Complete eagerly. Well-synchronized PTX cannot observe
                 // the destination until its group has been waited on.
-                self.shared = self.shared.max(32768);
+                // Device-backed CTA tiles already reserve the destination
+                // in the arena. Only local stores need threadgroup memory.
+                if self.cta_stride == 0 {
+                    self.shared = self.shared.max(32768);
+                }
                 self.device_address(&args[1], false)?;
                 let n = u32::from(*bytes);
                 let full = *source == CopySource::Full
@@ -1821,7 +1949,7 @@ impl Emitter {
                     self.atomic_retry(address, args[1][0], *kind)?
                 } else {
                     let src = if op == A::CompareExchange {
-                        let pair = self.atomic_pair()?;
+                        let pair = self.register_pair()?;
                         self.mov(Reg::r32(pair.index), args[2][0]);
                         self.mov(Reg::r32(pair.index + 1), args[1][0]);
                         pair
@@ -1873,6 +2001,17 @@ impl Emitter {
                                 > u64::from(self.static_base.unwrap_or(self.param_words))
                         {
                             return Err(unsupported("invalid uniform offset"));
+                        }
+                        // Keep the original value for other uses. Only a
+                        // direct, aligned i64 parameter can replace a base.
+                        if cfg!(feature = "o3-compact")
+                            && self.o3
+                            && access == Type::I64
+                            && off.is_multiple_of(8)
+                            && self.static_base.is_none()
+                        {
+                            self.uniform_bases
+                                .insert(inst.results[0].id, UniformReg((off / 4) as u8));
                         }
                         let mut words = (0..width(access))
                             .map(|n| self.uniform((off / 4) as u8 + n as u8))
@@ -1945,7 +2084,10 @@ impl Emitter {
                         if matches!(space, Space::Const | Space::Param) && out.is_none() {
                             return Err(unsupported("constant store"));
                         }
-                        if matches!(space, Space::Local | Space::Shared) {
+                        let mut base = BaseAddr::RegPair(BASE.index);
+                        if let Some((_, Some(u))) = device_index {
+                            base = BaseAddr::UniformPair(u);
+                        } else if matches!(space, Space::Local | Space::Shared) {
                             let start = if space == Space::Shared {
                                 FIRST + 2
                             } else {
@@ -1965,14 +2107,34 @@ impl Emitter {
                         } else {
                             self.device_address(&args[0], space == Space::Const)?;
                         }
+                        if cfg!(feature = "o3-pair")
+                            && access == Type::Vector(2, Scalar::F32)
+                            && out.is_some()
+                            && let Some((index, _)) = device_index
+                        {
+                            let dst = self.register_pair()?;
+                            self.emit(I::DeviceLoad {
+                                dst,
+                                base,
+                                index,
+                                shift,
+                                format: MemFormat::U64,
+                                scoreboard: 0,
+                            });
+                            self.emit(I::Wait { slot: 0 });
+                            return Ok(vec![vec![Reg::r32(dst.index), Reg::r32(dst.index + 1)]]);
+                        }
                         let mut result = Vec::new();
                         for n in 0..width(access) {
-                            let index = self.imm(n as u32)?;
+                            let index = match device_index {
+                                Some((index, _)) => index,
+                                None => self.imm(n as u32)?,
+                            };
                             if out.is_some() {
                                 let dst = self.temp()?;
                                 self.emit(I::DeviceLoad {
                                     dst,
-                                    base: BaseAddr::RegPair(BASE.index),
+                                    base,
                                     index,
                                     shift,
                                     format,
@@ -1984,7 +2146,7 @@ impl Emitter {
                                     src: *args[1]
                                         .get(n)
                                         .ok_or_else(|| unsupported("store vector length"))?,
-                                    base: BaseAddr::RegPair(BASE.index),
+                                    base,
                                     index,
                                     shift,
                                     format,
@@ -2064,6 +2226,7 @@ impl Emitter {
                     let mag = self.word(W::And, b, abs)?;
                     return Ok(vec![self.word(W::Or, sign, mag)?]);
                 }
+                Alu::Ex2 if self.software_exp2 => return Ok(vec![self.polynomial_exp2(a)?]),
                 Alu::Ex2 | Alu::Lg2 | Alu::Rsqrt => {
                     let op = match kind {
                         Alu::Ex2 => crate::FloatUnary::Exp2,
@@ -2249,15 +2412,59 @@ fn loops(k: &Kernel) -> BTreeMap<usize, usize> {
 }
 
 pub(super) fn compile(k: &Kernel, config: LowerConfig) -> Result<LoweredKernel> {
-    compile_with_abi(k, config, false)
+    compile_frame(k, config, false, false, 0, false).map(|p| p.0)
 }
 
-pub(super) fn compile_with_abi(
-    k: &Kernel,
-    config: LowerConfig,
-    isolated: bool,
-) -> Result<LoweredKernel> {
-    compile_frame(k, config, isolated, false).map(|p| p.0)
+impl Emitter {
+    /// Clear a word-aligned prefix once per CTA. Stride in bytes by the whole
+    /// 3D block, including inactive lanes of the final iteration only in the
+    /// loop test. No lane enters the kernel before all stores are visible.
+    fn init_shared(&mut self, bytes: u32) -> Result<()> {
+        if !bytes.is_multiple_of(4) || bytes > 32_768 || self.cta_stride != 0 {
+            return Err(unsupported(
+                "zero_shared needs word-aligned on-chip storage",
+            ));
+        }
+        self.shared = self.shared.max(bytes);
+        self.occupied = (1u128 << FIRST) - 1;
+        let mut lane = ZERO;
+        let mut stride = self.imm(4)?;
+        for (dim, tid) in [
+            (Special::NtidZ, Special::TidZ),
+            (Special::NtidY, Special::TidY),
+            (Special::NtidX, Special::TidX),
+        ] {
+            let width = self.special(dim)?;
+            let index = self.special(tid)?;
+            lane = self.mad(lane, width, index)?;
+            stride = self.mad(stride, width, ZERO)?;
+        }
+        let four = self.imm(4)?;
+        let offset = self.mad(lane, four, ZERO)?;
+        let end = self.imm(bytes)?;
+        self.emit(I::LoopHead);
+        let valid = self.word(W::Ult, offset, end)?;
+        self.emit(I::Mask {
+            test: valid,
+            zero: false,
+        });
+        self.emit(I::LocalStore {
+            src: ZERO,
+            offset,
+            format: MemFormat::U32,
+        });
+        self.emit(I::Wait { slot: 0 });
+        let next = self.add(offset, stride)?;
+        self.mov(offset, next);
+        self.emit(I::EndMask);
+        let more = self.word(W::Ult, offset, end)?;
+        self.emit(I::Repeat { test: more });
+        self.emit(I::MemoryBarrier {
+            scope: crate::BarrierScope::Threadgroup,
+        });
+        self.emit(I::ThreadgroupBarrier);
+        Ok(())
+    }
 }
 
 pub(super) fn compile_frame(
@@ -2265,27 +2472,119 @@ pub(super) fn compile_frame(
     config: LowerConfig,
     isolated: bool,
     spill: bool,
+    zero_shared: u32,
+    compact: bool,
 ) -> Result<(LoweredKernel, u32)> {
-    let mut e = Emitter::new(k, isolated, spill)?;
+    if cfg!(feature = "o3-loops")
+        && matches!(config.opt_level, crate::OptLevel::O3 { .. })
+        && !isolated
+        && !spill
+        && !requires_arena(k)
+        && !uses_clock(k)
+        && let Some(normal) = loops::normalize(k)
+        && let Ok(result) = emit_frame(&normal, config, false, false, zero_shared, compact, &[])
+    {
+        return Ok(result);
+    }
+    emit_frame(k, config, isolated, spill, zero_shared, compact, &[])
+}
+
+pub(super) fn compile_bound(
+    k: &Kernel,
+    config: LowerConfig,
+    params: &[u8],
+    width: u32,
+) -> Option<LoweredKernel> {
+    if needs_isolation(k) || requires_arena(k) || !needs_regions(k) || cta_stride(k).ok()? != 0 {
+        return None;
+    }
+    let (special, full) = launch::specialize(k, params, width)?;
+    emit_frame(&special, config, false, false, 0, false, &full)
+        .ok()
+        .map(|r| r.0)
+}
+
+fn emit_frame(
+    k: &Kernel,
+    config: LowerConfig,
+    isolated: bool,
+    spill: bool,
+    zero_shared: u32,
+    compact: bool,
+    full: &[bool],
+) -> Result<(LoweredKernel, u32)> {
+    let uniform_loop = !full.is_empty() && launch::uniform_loop(k);
+    let version = if cfg!(feature = "o3-stream")
+        && !uniform_loop
+        && !isolated
+        && !spill
+        && matches!(
+            config.opt_level,
+            crate::OptLevel::O3 {
+                scoreboard: crate::ScoreboardPolicy::BatchSlotZero,
+                ..
+            }
+        )
+        && !uses_clock(k)
+        && !requires_arena(k)
+    {
+        stream::version(k, None)
+    } else {
+        None
+    };
+    let k = version.as_ref().unwrap_or(k);
+    let structured = if cfg!(feature = "o3-structured") && !full.is_empty() {
+        launch::structured(k)
+    } else {
+        None
+    };
+    let k = structured.as_ref().unwrap_or(k);
+    let software_exp2 = match config.opt_level {
+        crate::OptLevel::O3 { fp_policy, .. } => fp_policy == crate::FpPolicy::StrictExp2,
+        crate::OptLevel::Custom(tune) => tune.fp_policy == crate::FpPolicy::StrictExp2,
+        _ => false,
+    };
+    let mut e = Emitter::new(k, isolated, spill, software_exp2)?;
+    e.uniform_loop = uniform_loop;
+    e.o3 = matches!(config.opt_level, crate::OptLevel::O3 { .. });
     let loops = loops(k);
     let mut stack = Vec::new();
+    if zero_shared != 0 {
+        e.set(ZERO, 0);
+        e.init_shared(zero_shared)?;
+    }
     for i in 0..e.local.len() {
         e.set(e.local[i], 0);
     }
     for r in e.ticks.clone() {
         e.set(r, 0);
     }
-    e.set(PC, 0);
+    if structured.is_none() && !uniform_loop {
+        e.set(PC, 0);
+    }
     e.set(ZERO, 0);
     if spill {
         e.init_frame()?;
     }
+    let mut joins = Vec::new();
     for (i, b) in k.blocks.iter().enumerate() {
+        if structured.is_some() {
+            while joins.last() == Some(&i) {
+                joins.pop();
+                e.emit(I::EndMask);
+            }
+            if let Terminator::Cond { yes, no, .. } = &b.term {
+                joins.push(yes.target.0.max(no.target.0));
+            }
+        }
         if let Some(&end) = loops.get(&i) {
-            stack.push((i, end));
+            if !uniform_loop {
+                stack.push((i, end));
+            }
             e.emit(I::LoopHead);
         }
-        e.block(i, b)?;
+        e.full_warp = full.get(i).copied().unwrap_or(false);
+        e.block(i, b, compact, structured.is_some())?;
         while let Some(&(head, end)) = stack.last()
             && end == i
         {
@@ -2303,7 +2602,13 @@ pub(super) fn compile_frame(
     }
     e.emit(I::Stop);
     let uniform_regs = u16::from(e.param_words) + if spill || needs_grid(k) { 6 } else { 3 };
-    let mut opt_report = optimize::run(&mut e.code, &e.boundaries, config.opt_level);
+    let mut opt_report = optimize::run(
+        &mut e.code,
+        &e.boundaries,
+        config.opt_level,
+        structured.is_some()
+            || (uniform_loop && (cfg!(feature = "o3-strip") || full.get(1) == Some(&true))),
+    );
     let binary = AgxBinary::assemble(
         &k.name,
         &e.code,

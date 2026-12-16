@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! `fabimacptx` — machine-ergonomic, token-frugal JSON CLI for LLM-assisted KIR/PTX kernel
+//! `fabimacptx` — machine-ergonomic, token-frugal JSON CLI for LLM-assisted KIR/PTX/AIR kernel
 //! experimentation, verification, Apple G13 compilation, and gated silicon benchmarking.
 
 mod archive;
 mod batch;
 mod evolve;
+mod source;
+
+use source::read_program;
 
 use std::fmt::Write as _;
 use std::fs;
@@ -17,7 +20,7 @@ use kir::interp::FloatMode;
 use kir::ir::Module;
 use kir_eval::{
     CaseSpec, CompareReport, CpuResult, EvalError, case_tg_threads, compare_all_buffers,
-    compile_for_g13, evaluate, evaluate_cpu,
+    compile_for_g13, evaluate_cpu,
     json::{escape, hex_encode},
     load_case, parse_module_auto, run_cpu_case, select_kernel, verify_output_against_case,
 };
@@ -92,6 +95,13 @@ pub(crate) fn err_json(stage: &str, msg: &str) -> String {
     )
 }
 
+fn cache_json(cache: &kir_eval::CacheStats) -> String {
+    format!(
+        r#"{{"parse_hits":{},"parse_misses":{},"compile_hits":{},"compile_misses":{}}}"#,
+        cache.parse_hits, cache.parse_misses, cache.compile_hits, cache.compile_misses
+    )
+}
+
 fn format_f32_json(bits: u32) -> String {
     let v = f32::from_bits(bits);
     if v.is_finite() {
@@ -143,27 +153,26 @@ pub(crate) fn format_mix_json(m: InstMix) -> String {
 
 fn cmd_lower(args: &[String]) -> ExitCode {
     let Some(path) = args.first() else {
-        eprintln!("{}", err_json("args", "usage: fabimacptx lower <in.ptx|->"));
+        eprintln!(
+            "{}",
+            err_json("args", "usage: fabimacptx lower <in.ptx|in.ll|in.air|->")
+        );
         return ExitCode::FAILURE;
     };
-    let src = match read_input(path) {
+    let src = match read_program(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{}", err_json("read", &e));
             return ExitCode::FAILURE;
         }
     };
-    match kir::ptx::lower(src.as_str()) {
-        Ok(m) => {
-            if let Err(e) = m.verify() {
-                eprintln!("{}", err_json("verify", &e.to_string()));
-                return ExitCode::FAILURE;
-            }
+    match parse_module_auto(&src) {
+        Ok((m, _)) => {
             print!("{m}");
             ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("{}", err_json("ptx", &e.to_string()));
+        Err((stage, msg)) => {
+            eprintln!("{}", err_json(stage, &msg));
             ExitCode::FAILURE
         }
     }
@@ -174,7 +183,7 @@ fn cmd_check(args: &[String]) -> ExitCode {
         println!("{}", err_json("args", "usage: fabimacptx check <in|->"));
         return ExitCode::FAILURE;
     };
-    let src = match read_input(path) {
+    let src = match read_program(path) {
         Ok(s) => s,
         Err(e) => {
             println!("{}", err_json("read", &e));
@@ -263,7 +272,7 @@ fn eval_failure(e: EvalError, kernel: &str, mode_label: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn format_interp_fields(cpu: &CpuResult, mode_label: &str) -> String {
+fn format_interp_fields(cpu: &CpuResult, mode_label: &str, show_output: bool) -> String {
     let mut interp_fields = String::new();
     let int_us = cpu.int_us;
     let _ = write!(
@@ -284,6 +293,13 @@ fn format_interp_fields(cpu: &CpuResult, mode_label: &str) -> String {
             interp_fields,
             ",\"max_ulp\":{},\"mismatches\":0",
             rep.max_ulp
+        );
+    }
+    if show_output {
+        let _ = write!(
+            interp_fields,
+            r#","cpu_output_hex":"{}""#,
+            hex_encode(&cpu.output)
         );
     }
     interp_fields
@@ -407,6 +423,10 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     let mut fp_opt: Option<FpPolicy> = None;
     let mut interp_only = false;
     let mut show_hex = false;
+    let mut require_si = None;
+    let mut require_bindings = None;
+    let mut show_output = false;
+    let mut device_output = false;
     let mut live_run = false;
     let mut live_iters: u32 = 16;
 
@@ -466,10 +486,14 @@ fn cmd_eval(args: &[String]) -> ExitCode {
                 i += 1;
                 let fp = match args.get(i).map(String::as_str) {
                     Some("strict") => FpPolicy::Strict,
+                    Some("strict-exp2") => FpPolicy::StrictExp2,
                     Some("contract") => FpPolicy::Contract,
                     Some("fast") => FpPolicy::Fast,
                     _ => {
-                        println!("{}", err_json("args", "--fp expects strict|contract|fast"));
+                        println!(
+                            "{}",
+                            err_json("args", "--fp expects strict|strict-exp2|contract|fast")
+                        );
                         return ExitCode::FAILURE;
                     }
                 };
@@ -477,6 +501,27 @@ fn cmd_eval(args: &[String]) -> ExitCode {
             }
             "--interp-only" => interp_only = true,
             "--hex" => show_hex = true,
+            "--require-si" => {
+                i += 1;
+                let Some(path) = args.get(i) else {
+                    println!("{}", err_json("args", "--require-si expects a binary path"));
+                    return ExitCode::FAILURE;
+                };
+                require_si = Some(path);
+            }
+            "--require-bindings" => {
+                i += 1;
+                let Some(json) = args.get(i) else {
+                    println!(
+                        "{}",
+                        err_json("args", "--require-bindings expects a JSON object")
+                    );
+                    return ExitCode::FAILURE;
+                };
+                require_bindings = Some(json);
+            }
+            "--cpu-output-hex" => show_output = true,
+            "--device-output-hex" => device_output = true,
             "--live" => live_run = true,
             "--iters" => {
                 i += 1;
@@ -523,13 +568,13 @@ fn cmd_eval(args: &[String]) -> ExitCode {
             "{}",
             err_json(
                 "args",
-                "usage: fabimacptx eval <in|-> [--case <f>|--case-json <j>] [--g13] [--O0|--O1|--O2|--O3] [--interp-only] [--hex] [--live] [--iters N]"
+                "usage: fabimacptx eval <in|-> [--case <f>|--case-json <j>] [--g13] [--O0|--O1|--O2|--O3] [--interp-only] [--hex] [--require-si <binary>] [--require-bindings <json>] [--cpu-output-hex] [--device-output-hex] [--live] [--iters N]"
             )
         );
         return ExitCode::FAILURE;
     };
 
-    let src = match read_input(path) {
+    let src = match read_program(path) {
         Ok(s) => s,
         Err(e) => {
             println!("{}", err_json("read", &e));
@@ -566,12 +611,43 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     };
     let mode_label = if g13_mode { "g13" } else { "ptx" };
 
+    if show_output && case.is_none() {
+        println!("{}", err_json("args", "--cpu-output-hex requires a case"));
+        return ExitCode::FAILURE;
+    }
+    if require_bindings.is_some() && (case.is_none() || interp_only) {
+        println!(
+            "{}",
+            err_json("args", "--require-bindings requires a compiled case")
+        );
+        return ExitCode::FAILURE;
+    }
+    if device_output && (case.is_none() || interp_only) {
+        println!(
+            "{}",
+            err_json(
+                "args",
+                "--device-output-hex requires a simulated or live case"
+            )
+        );
+        return ExitCode::FAILURE;
+    }
     let mut interp_fields = String::new();
 
     if interp_only {
+        if require_si.is_some() || live_run {
+            println!(
+                "{}",
+                err_json(
+                    "args",
+                    "silicon checks and live execution require code generation"
+                )
+            );
+            return ExitCode::FAILURE;
+        }
         if let Some(c) = &case {
             match evaluate_cpu(&module, kernel, c, mode, None) {
-                Ok(cpu) => interp_fields = format_interp_fields(&cpu, mode_label),
+                Ok(cpu) => interp_fields = format_interp_fields(&cpu, mode_label, show_output),
                 Err(e) => return eval_failure(e, &kernel.name, mode_label),
             }
         }
@@ -585,11 +661,23 @@ fn cmd_eval(args: &[String]) -> ExitCode {
 
     let mut sim_field = String::new();
     let (cm, cpu_global, uniforms) = if let Some(c) = &case {
-        let result = match evaluate(&module, kernel_name, c, mode, opt_level, None) {
+        let result = match kir_eval::evaluate_with_readback(
+            &module,
+            kernel_name,
+            c,
+            mode,
+            opt_level,
+            None,
+            |bytes| {
+                if device_output && !live_run {
+                    let _ = write!(sim_field, r#","sim_output_hex":"{}""#, hex_encode(bytes));
+                }
+            },
+        ) {
             Ok(r) => r,
             Err(e) => return eval_failure(e, &kernel.name, mode_label),
         };
-        interp_fields = format_interp_fields(&result.cpu, mode_label);
+        interp_fields = format_interp_fields(&result.cpu, mode_label, show_output);
         let sim_rep = result.simulation;
         let _ = write!(
             sim_field,
@@ -611,6 +699,68 @@ fn cmd_eval(args: &[String]) -> ExitCode {
             }
         }
     };
+    // Pin the bytes in this process, before any device setup or submission.
+    if let Some(path) = require_si {
+        match fs::read(path) {
+            Ok(code) if code == cm.silicon.code => {}
+            Ok(_) => {
+                println!(
+                    "{}",
+                    err_json("silicon", "shader differs from reviewed bytes")
+                );
+                return ExitCode::FAILURE;
+            }
+            Err(e) => {
+                println!("{}", err_json("silicon", &e.to_string()));
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    // Expose the relocatable ABI for independent offline replay. These are
+    // arena-relative offsets, before any device addresses are assigned.
+    let mut hex_field = String::new();
+    if show_hex {
+        let _ = write!(hex_field, r#","si_hex":"{}""#, hex_encode(&cm.silicon.code));
+    }
+    if (show_hex || require_bindings.is_some())
+        && let Some(kir_eval::LaunchBindings(template, offsets, arena)) = &uniforms
+    {
+        // A spilled kernel's uniforms contain the argument block address.
+        // Pin the bytes behind it and both scratch strides as well.
+        let mut indirect = String::new();
+        if let Some(storage) = arena
+            && let Some(params) = storage.indirect_params()
+        {
+            let _ = write!(
+                indirect,
+                r#","param_hex":"{}","scratch_stride":{},"cta_stride":{},"arena_bytes":{}"#,
+                hex_encode(params),
+                cm.silicon.scratch_stride,
+                cm.silicon.cta_stride,
+                storage.image().len()
+            );
+        }
+        let binding_json = format!(
+            r#"{{"uniform_hex":"{}","relocations":{:?},"module_arena":{},"usc_hex":"{}"{indirect}}}"#,
+            hex_encode(template),
+            offsets,
+            arena.is_some(),
+            hex_encode(&cm.silicon.usc_descriptor)
+        );
+        if let Some(pin) = require_bindings {
+            let actual = kir_eval::json::parse(&binding_json);
+            if actual.is_err() || kir_eval::json::parse(pin) != actual {
+                println!(
+                    "{}",
+                    err_json("bindings", "launch bindings differ from reviewed layout")
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+        if show_hex {
+            let _ = write!(hex_field, r#","bindings":{binding_json}"#);
+        }
+    }
     let mut live_field = String::new();
     let mut overall_ok = true;
     if live_run {
@@ -662,6 +812,13 @@ fn cmd_eval(args: &[String]) -> ExitCode {
         let rc_delta = rep
             .post_recovery_count
             .saturating_sub(rep.pre_recovery_count);
+        if device_output && live_ok && rc_delta == 0 {
+            let _ = write!(
+                live_field,
+                r#","live_output_hex":"{}""#,
+                hex_encode(&res.output_global)
+            );
+        }
         let buf_bytes: usize = c.buffers().values().map(|(_, l)| *l).sum();
         let gbs = if res.gpu_p50_ns > 0 && buf_bytes > 0 {
             (buf_bytes as f64) / (res.gpu_p50_ns as f64)
@@ -686,6 +843,9 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     }
 
     let mut tuning = schedule_fields(opt_level, cm.schedule_search);
+    if cm.launch_specialized {
+        tuning.push_str(r#","launch_specialized":true"#);
+    }
     if matches!(opt_level, OptLevel::O3 { .. }) {
         let _ = write!(
             tuning,
@@ -693,11 +853,6 @@ fn cmd_eval(args: &[String]) -> ExitCode {
             cm.loads_reused, cm.stores_forwarded, cm.stores_removed
         );
     }
-    let hex_field = if show_hex {
-        format!(",\"si_hex\":\"{}\"", hex_encode(&cm.silicon.code))
-    } else {
-        String::new()
-    };
 
     println!(
         "{{\"ok\":{overall_ok},\"kernel\":{},\"opt\":\"{opt_label}\",\"tier\":\"{tier}\"{tuning}{interp_fields}{sim_field},\"hash\":\"{:016x}\",\"si_b\":{},\"gprs\":{},\"reg_grp\":{},\"occ_pct\":{},\"simds\":{},\"occ_lim\":{},\"u_regs\":{},\"sh_b\":{},\"insts\":{},\"est_cyc\":{},\"stall_cyc\":{},\"mix\":{},\"fma_fused\":{},\"dce\":{},\"cmp_us\":{}{live_field}{hex_field}}}",
@@ -771,7 +926,7 @@ fn cmd_diff(args: &[String]) -> ExitCode {
             "{}",
             err_json(
                 "args",
-                "usage: fabimacptx diff <a.kir|ptx> <b.kir|ptx> [--case <f>|--case-json <j>] [--g13] [--max-ulp N]"
+                "usage: fabimacptx diff <a> <b> [--case <f>|--case-json <j>] [--g13] [--max-ulp N]"
             )
         );
         return ExitCode::FAILURE;
@@ -779,7 +934,7 @@ fn cmd_diff(args: &[String]) -> ExitCode {
 
     let load_one =
         |p: &str, label: &'static str| -> Result<(Module, String), (&'static str, String)> {
-            let src = read_input(p).map_err(|e| (label, e))?;
+            let src = read_program(p).map_err(|e| (label, e))?;
             let (m, _) = parse_module_auto(&src)?;
             let kname = select_kernel(&m, None)
                 .map_err(|e| (label, e))?

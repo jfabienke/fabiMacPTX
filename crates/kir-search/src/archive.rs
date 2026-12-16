@@ -5,9 +5,9 @@ use crate::{batch::CandidateInput, mutate::Rng, parallel_map};
 use agx_codegen::{OptLevel, fnv1a64};
 use kir::ir::Module;
 use kir_eval::{
-    CaseSpec, CompileMetrics, EvalError, FloatMode, evaluate,
+    CaseSpec, CompileMetrics, Compiler, EvalError, FloatMode, evaluate,
     json::{self, Val, escape},
-    load_case, parse_module_auto,
+    load_case,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -428,7 +428,7 @@ pub struct Archive {
 pub struct IngestEval {
     pub id: String,
     thought: String,
-    module: Module,
+    module: std::sync::Arc<Module>,
     pub metrics: CompileMetrics,
     pub uniform_template: kir_eval::LaunchBindings,
     pub cpu_global: Vec<u8>,
@@ -544,18 +544,20 @@ impl Archive {
         }
         let state = &self.state;
         let target_island = island.unwrap_or(state.round as usize) % state.islands;
+        let compiler = Compiler::default();
         let outcomes = parallel_map(candidates, |cand| -> Result<IngestEval, &'static str> {
             let src = cand.src.map_err(|(stage, _)| stage)?;
-            let (module, _) = parse_module_auto(&src).map_err(|(stage, _)| stage)?;
-            let result = evaluate(
-                &module,
-                kernel_name,
-                &self.case,
-                self.mode,
-                opt,
-                Some(&self.baseline),
-            )
-            .map_err(|e| e.stage)?;
+            let module = compiler.parse(&src).map_err(|e| e.stage)?;
+            let result = compiler
+                .evaluate(
+                    &module,
+                    kernel_name,
+                    &self.case,
+                    self.mode,
+                    opt,
+                    Some(&self.baseline),
+                )
+                .map_err(|e| e.stage)?;
             Ok(IngestEval {
                 id: cand.id,
                 thought: cand.thought,

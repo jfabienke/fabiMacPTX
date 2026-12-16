@@ -490,6 +490,42 @@ fn static_globals_and_constants_have_independent_bindings() {
 }
 
 #[test]
+fn case_constants_override_only_the_named_constant_for_one_launch() {
+    let source = r#".version 8.0
+.target sm_80
+.address_size 64
+.global .align 4 .u32 g = 7;
+.const .align 4 .u32 c[2] = {23,55};
+.visible .entry test(.param .u64 dst) {
+    .reg .b64 %rd; .reg .b32 %r<3>;
+    ld.param.u64 %rd, [dst];
+    ld.const.u32 %r1, [c+4];
+    ld.global.u32 %r2, [g];
+    st.global.u32 [%rd], %r1;
+    st.global.u32 [%rd+4], %r2;
+    ret;
+}"#;
+    let (module, _) = parse_module_auto(source).expect("constant symbol");
+    let run = |bindings: &str, expected: u32| {
+        let json = format!(
+            r#"{{"constants":{{{bindings}}},"bufs":{{"z":{{"zeros":8}}}},"params":[{{"buf":"z"}}],"check":{{"buf":"z","u32":[{expected},7]}}}}"#
+        );
+        let case = load_case(&json).expect("valid case syntax");
+        evaluate(&module, None, &case, FloatMode::G13, OptLevel::O0, None)
+    };
+    run(r#""c":{"u32":[1,99]}"#, 99).expect("launch override");
+    run("", 55).expect("module initializer preserved");
+    for invalid in [
+        r#""c":{"u32":[1]}"#,
+        r#""c":{"zeros":12}"#,
+        r#""g":{"u32":[7]}"#,
+        r#""missing":{"zeros":8}"#,
+    ] {
+        assert!(run(invalid, 55).is_err(), "accepted {invalid}");
+    }
+}
+
+#[test]
 fn bounded_atomics_in_masked_regions_return_pre_update_values() {
     check(
         "st.global.u32 [%rd5], %r3; membar.gl; atom.global.inc.u32 %r1, [%rd5], 2; ld.global.u32 %r2, [%rd5]; add.u32 %r4, %r1, %r2;",
@@ -944,6 +980,58 @@ fn wide_division_handles_signs_remainders_and_zero() {
 }
 
 #[test]
+fn fft_rotation_coefficients_match_rounded_sine_and_cosine() {
+    // These rotations feed cancellation-sensitive complex products. Compare
+    // both signs and the adjacent binary32 values around pi/2 and pi.
+    let mut angles: Vec<_> = (0..=8)
+        .map(|i| i as f32 * std::f32::consts::FRAC_PI_8)
+        .collect();
+    for x in [std::f32::consts::FRAC_PI_2, std::f32::consts::PI] {
+        angles.extend([x.next_down(), x.next_up()]);
+    }
+    let inputs: Vec<_> = angles.iter().flat_map(|&x| [x, -x]).collect();
+    let bits: Vec<_> = inputs.iter().map(|x| x.to_bits()).collect();
+    for op in ["sin", "cos"] {
+        let ptx = format!(
+            r#".version 8.0
+.target sm_80
+.address_size 64
+.visible .entry t(.param .u64 src, .param .u64 dst) {{
+.reg .b64 %rd<6>; .reg .b32 %r; .reg .f32 %f<3>;
+ld.param.u64 %rd1,[src];
+ld.param.u64 %rd2,[dst];
+mov.u32 %r,%tid.x;
+mul.wide.u32 %rd3,%r,4;
+add.s64 %rd4,%rd1,%rd3;
+add.s64 %rd5,%rd2,%rd3;
+ld.global.f32 %f1,[%rd4];
+{op}.approx.f32 %f2,%f1;
+st.global.f32 [%rd5],%f2;
+ret;
+}}"#
+        );
+        let expected: Vec<_> = inputs
+            .iter()
+            .map(|&x| {
+                let x = f64::from(x);
+                ((if op == "sin" { x.sin() } else { x.cos() }) as f32).to_bits()
+            })
+            .collect();
+        let (module, _) = parse_module_auto(&ptx).expect("PTX rotation");
+        let case = load_case(&format!(
+            r#"{{"block":[{},1,1],"bufs":{{"x":{{"u32":{bits:?}}},"z":{{"zeros":{}}}}},
+            "params":[{{"buf":"x"}},{{"buf":"z"}}],"check":{{"buf":"z","u32":{expected:?}}}}}"#,
+            inputs.len(),
+            inputs.len() * 4
+        ))
+        .expect("rotation case");
+        for opt in [OptLevel::O0, OptLevel::O2 { unroll_factor: 4 }] {
+            evaluate(&module, None, &case, FloatMode::G13, opt, None).expect("bitwise rotation");
+        }
+    }
+}
+
+#[test]
 fn trigonometry_reduces_large_inputs_and_add_rz_preserves_gradual_underflow() {
     let edge = [
         0u32, 1, 0x80000000, 0x807fffff, 0x00800000, 0x3f000000, 0xbf800000, 0x3fc90fdb,
@@ -1249,6 +1337,52 @@ fn repeated_wmma_in_spilled_block_round_trips_and_rejects_partial_warps() {
             .expect("outlined matrix products");
         assert!(evaluate(&module, None, &case(31), FloatMode::G13, opt, None).is_err());
     }
+
+    // Adjacent rows use the exact integer shortcut and the software fallback
+    // in the same warp. Preserve fractional low bits, signs, and sums that
+    // cross the 2^20 accumulator limit or need more than binary32 precision.
+    let values = [
+        1.0_f64,
+        1023.0,
+        1024.0,
+        -1.0,
+        1.0 + f64::EPSILON,
+        1.5,
+        0.0,
+        16777217.0,
+    ];
+    let words = |v: f64| {
+        let w = v.to_bits();
+        [w as u32, (w >> 32) as u32]
+    };
+    let a = values
+        .iter()
+        .flat_map(|&v| words(v).repeat(4))
+        .collect::<Vec<_>>();
+    let b = words(1023.0).repeat(32);
+    let z = (0..64)
+        .flat_map(|i| {
+            let value = values[i / 8];
+            let mut acc = 0.0;
+            for step in 0..12 {
+                acc = value.mul_add(1023.0, acc);
+                if step == 3 && i % 2 == 0 {
+                    acc += 1.0;
+                }
+            }
+            words(acc)
+        })
+        .collect::<Vec<_>>();
+    let mixed = load_case(&format!(r#"{{"block":[32,1,1],"bufs":{{"a":{{"u32":{a:?}}},"b":{{"u32":{b:?}}},"z":{{"zeros":512}}}},"params":[{{"buf":"a"}},{{"buf":"b"}},{{"buf":"z"}}],"check":{{"buf":"z","u32":{z:?}}}}}"#)).expect("mixed fixture");
+    evaluate(
+        &module,
+        None,
+        &mixed,
+        FloatMode::G13,
+        OptLevel::O2 { unroll_factor: 4 },
+        None,
+    )
+    .expect("mixed fast and full precision lanes");
 }
 
 #[test]
@@ -1392,6 +1526,37 @@ fn linked_heap_reuses_slots_and_checks_size_alignment_and_ownership() {
 }
 
 #[test]
+fn logical_width_projects_an_independent_cta_only() {
+    let source = r#".version 8.0
+.target sm_80
+.address_size 64
+.entry test(.param .u64 out){
+    .reg .b64 %ptr; .reg .b32 %width,%index;
+    ld.param.u64 %ptr,[out];
+    mov.u32 %width,%nctaid.x;
+    mov.u32 %index,%ctaid.x;
+    add.u32 %index,%index,%width;
+    st.global.u32 [%ptr],%index;
+    ret;
+}"#;
+    let case = r#"{"logical_grid_x":1024,"params":[{"buf":"a"}],"bufs":{"a":{"zeros":4}},"check":{"buf":"a","u32":[1024]}}"#;
+    linked_case(source, case, false);
+    for invalid in [
+        case.replacen('{', r#"{"grid":[2,1,1],"#, 1),
+        case.replacen('{', r#"{"grid_sync":"a","#, 1),
+        case.replace("1024", "1"),
+        case.replace("1024", "2147483648"),
+    ] {
+        assert!(matches!(load_case(&invalid), Err(msg) if msg.contains("logical_grid_x")));
+    }
+    let (module, _) = parse_module_auto(&source.replace("%nctaid.x", "%ntid.x")).expect("PTX");
+    let input = load_case(case).expect("case");
+    let err = evaluate(&module, None, &input, FloatMode::G13, OptLevel::O0, None)
+        .expect_err("missing grid width");
+    assert!(err.to_string().contains("grid-width"), "{err}");
+}
+
+#[test]
 fn linked_grid_sync_binds_a_nonzero_single_cta_buffer() {
     let source = r#".version 8.0
 .target sm_80
@@ -1435,4 +1600,236 @@ fn inactive_shuffle_source_uses_the_callers_value_in_a_partial_warp() {
         &[0, 2, 0xffff_fffe, 0, 0xffff_fffe],
         false,
     );
+}
+
+#[test]
+fn explicit_shared_initialization_clears_the_launched_tile() {
+    let (module, _) = parse_module_auto(
+        r#"
+.version 8.0
+.target sm_80
+.address_size 64
+.extern .shared .align 4 .b8 tile[];
+.visible .entry test(.param .u64 dst) {
+    .reg .b64 %rd;
+    .reg .b32 %v, %t;
+    .reg .pred %p;
+    mov.u32 %t, %tid.x;
+    setp.ne.u32 %p, %t, 0;
+    @%p bra EXIT;
+    ld.shared.u32 %v, [tile+124];
+    ld.param.u64 %rd, [dst];
+    st.global.u32 [%rd], %v;
+EXIT:
+    ret;
+}
+"#,
+    )
+    .expect("shared PTX");
+    let case = |block: &str, bytes: usize, clear: &str| {
+        load_case(&format!(
+            r#"{{"block":[{block}],"dynamic_shared":{bytes},"zero_shared":{clear},
+        "bufs":{{"z":{{"u32":[17]}}}},"params":[{{"buf":"z"}}],"check":{{"buf":"z","u32":[0]}}}}"#
+        ))
+    };
+    assert!(case("1,1,1", 128, "1").is_err());
+    let run = |block, bytes, clear| {
+        evaluate(
+            &module,
+            None,
+            &case(block, bytes, clear).expect("case"),
+            FloatMode::G13,
+            OptLevel::O0,
+            None,
+        )
+    };
+    for block in ["1,1,1", "16,1,1", "64,1,1"] {
+        let eval = run(block, 128, "true").expect("shared init");
+        assert!(eval.simulation.ok);
+        let code = agx_codegen::decode_program(&eval.metrics.tier1_binary.code).expect("decode");
+        let store = code
+            .iter()
+            .position(|op| matches!(op, agx_codegen::AgxInst::LocalStore { .. }))
+            .expect("clear store");
+        let sync = code
+            .iter()
+            .position(|op| matches!(op, agx_codegen::AgxInst::ThreadgroupBarrier))
+            .expect("init barrier");
+        let load = code
+            .iter()
+            .position(|op| matches!(op, agx_codegen::AgxInst::LocalLoad { .. }))
+            .expect("shared load");
+        assert!(store < sync && sync < load);
+        assert_ne!(
+            eval.metrics.code_hash,
+            run(block, 128, "false").expect("default").metrics.code_hash
+        );
+    }
+    for bytes in [129, 32772] {
+        let err = run("1,1,1", bytes, "true").expect_err("invalid storage");
+        assert!(err.to_string().contains("zero_shared"), "{err}");
+    }
+}
+
+#[test]
+fn zero_down_distinguishes_absent_lanes_from_out_of_segment_reads() {
+    let source = r#".version 8.0
+.target sm_80
+.address_size 64
+.visible .entry test(.param .u64 dst) {
+    .reg .b64 %rd<4>;
+    .reg .b32 %r<4>;
+    .reg .pred %p;
+    ld.param.u64 %rd1,[dst];
+    mov.u32 %r1,%tid.x;
+    add.u32 %r2,%r1,7;
+    shfl.sync.down.b32 %r3|%p,%r2,1,31,31;
+    selp.u32 %r3,%r3,77,%p;
+    mul.wide.u32 %rd2,%r1,4;
+    add.s64 %rd3,%rd1,%rd2;
+    st.global.u32 [%rd3],%r3;
+    ret;
+}"#;
+    assert!(parse_module_auto(&source.replace(".down.", ".down_zero.")).is_err());
+    let json = r#"{"block":[5,1,1],"bufs":{"z":{"u32_fill":[99,5]}},"params":[{"buf":"z"}],
+        "inactive_shuffle_down":"zero","check":{"buf":"z","u32":[8,9,10,11,0]}}"#;
+    assert!(load_case(&json.replace("\"zero\"", "\"invalid\"")).is_err());
+    for (control, pred, last) in [(31, true, 0), (4, true, 77), (4, false, 11)] {
+        let mut ptx = source.replace(",1,31,31;", &format!(",1,{control},31;"));
+        if !pred {
+            ptx = ptx.replace("selp.u32 %r3,%r3,77,%p;", "");
+        }
+        let (module, _) = parse_module_auto(&ptx).expect("PTX should lower");
+        let case = load_case(&json.replace("11,0]", &format!("11,{last}]"))).expect("case");
+        for opt in [OptLevel::O0, OptLevel::O2 { unroll_factor: 4 }] {
+            evaluate(&module, None, &case, FloatMode::G13, opt, None)
+                .expect("lane mask, segment predicate and value");
+        }
+    }
+}
+
+#[test]
+fn o3_recycles_fp64_scratch_only_when_a_full_group_would_not_fit() {
+    use agx_codegen::opt::{FpPolicy, ScoreboardPolicy};
+    use agx_codegen::{LowerConfig, lower_isolated_for_launch, lower_isolated_to_silicon_bundle};
+    let src = r#".version 8.0
+.target sm_80
+.address_size 64
+.visible .entry t(.param .u64 out) {
+    .reg .b64 %ptr,%offset;
+    .reg .b32 %tid;
+    .reg .f64 %x,%y;
+    ld.param.u64 %ptr,[out];
+    mov.u32 %tid,%tid.x;
+    mul.wide.u32 %offset,%tid,8;
+    add.u64 %ptr,%ptr,%offset;
+    ld.global.f64 %x,[%ptr];
+    add.f64 %y,%x,0d3FF0000000000000;
+    st.global.f64 [%ptr],%y;
+    ret;
+}"#;
+    let (module, _) = parse_module_auto(src).expect("FP64 add");
+    let kernel = &module.kernels[0];
+    let opt = OptLevel::O3 {
+        schedule: None,
+        fp_policy: FpPolicy::Strict,
+        scoreboard: ScoreboardPolicy::RoundRobin,
+    };
+    for opt_level in [OptLevel::O2 { unroll_factor: 4 }, opt] {
+        let config = LowerConfig {
+            opt_level,
+            ..Default::default()
+        };
+        let original = lower_isolated_to_silicon_bundle(kernel, config).expect("baseline");
+        let threads = if opt_level == opt { 512 } else { 1024 };
+        assert_eq!(
+            lower_isolated_for_launch(kernel, config, 0, threads).expect("unchanged"),
+            original
+        );
+        assert!(original.silicon.reg_groups > 13);
+    }
+    let words = |bias: f64| {
+        (0..1024)
+            .flat_map(|i| {
+                let bits = (f64::from(i) * 0.25 - 128.0 + bias).to_bits();
+                [bits as u32, (bits >> 32) as u32]
+            })
+            .collect::<Vec<_>>()
+    };
+    let case = load_case(&format!(
+        r#"{{"block":[1024,1,1],"bufs":{{"z":{{"u32":{:?}}}}},"params":[{{"buf":"z"}}],
+        "check":{{"buf":"z","u32":{:?},"max_ulp":0}}}}"#,
+        words(0.0),
+        words(1.0)
+    ))
+    .expect("one full group");
+    let result =
+        evaluate(&module, None, &case, FloatMode::G13, opt, None).expect("FP64 simulation");
+    assert!(result.metrics.silicon.reg_groups <= 13);
+    assert_eq!(result.metrics.silicon.scratch_stride, 0);
+}
+
+#[test]
+fn strict_exp2_preserves_gradual_underflow_and_option_operands() {
+    use agx_codegen::{FpPolicy, OptTune};
+
+    let source = r#".version 8.0
+.target sm_80
+.address_size 64
+.visible .entry exp(.param .u64 src, .param .u64 dst) {
+    .reg .b64 %rd<5>; .reg .b32 %r; .reg .f32 %f<2>;
+    ld.param.u64 %rd1,[src];
+    ld.param.u64 %rd2,[dst];
+    mov.u32 %r,%tid.x;
+    mul.wide.u32 %rd3,%r,4;
+    add.u64 %rd1,%rd1,%rd3;
+    add.u64 %rd2,%rd2,%rd3;
+    ld.global.f32 %f0,[%rd1];
+    ex2.approx.f32 %f1,%f0;
+    st.global.f32 [%rd2],%f1;
+    ret;
+}"#;
+    let (module, _) = parse_module_auto(source).expect("ex2 PTX");
+    let mut inputs = vec![
+        0xc00e6604,
+        0xbf9ccc08,
+        0xbd8f8e86,
+        0xbf88f8e8,
+        0,
+        0x80000000,
+        1,
+        0x80000001,
+        0xff800000,
+        0x7f800000,
+        0x7fc00000,
+        128f32.to_bits() - 1,
+        (-150f32).to_bits() - 1,
+    ];
+    inputs.extend((-151..=129).map(|n| (n as f32).to_bits()));
+    let output: Vec<_> = inputs
+        .iter()
+        .map(|&v| {
+            let x = f32::from_bits(v);
+            (f64::from(x).exp2() as f32).to_bits()
+        })
+        .collect();
+    let case = load_case(&format!(
+        r#"{{"block":[{},1,1],"bufs":{{"x":{{"u32":{inputs:?}}},"z":{{"zeros":{}}}}},
+        "params":[{{"buf":"x"}},{{"buf":"z"}}],"check":{{"buf":"z","u32":{output:?}}}}}"#,
+        inputs.len(),
+        inputs.len() * 4
+    ))
+    .expect("ex2 inputs");
+    let policy = FpPolicy::StrictExp2;
+    assert!(!policy.allows_fma_contraction());
+    for level in [
+        OptLevel::Custom(OptTune::for_tier(kir::OptimizationTier::O2, policy)),
+        OptLevel::O3 {
+            schedule: None,
+            fp_policy: policy,
+            scoreboard: Default::default(),
+        },
+    ] {
+        evaluate(&module, None, &case, FloatMode::G13, level, None).expect("polynomial exp2");
+    }
 }

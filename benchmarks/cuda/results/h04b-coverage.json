@@ -1,0 +1,111 @@
+{
+  "after": 92,
+  "before": 72,
+  "build": "26B131",
+  "delta_pp": 3.15,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "down4_i_32",
+      "coverage_pct": 11.51,
+      "verified": 73
+    },
+    {
+      "case": "down4_f_32",
+      "coverage_pct": 11.67,
+      "verified": 74
+    },
+    {
+      "case": "down5_i_32",
+      "coverage_pct": 11.83,
+      "verified": 75
+    },
+    {
+      "case": "down5_f_32",
+      "coverage_pct": 11.99,
+      "verified": 76
+    },
+    {
+      "case": "down4_i_64",
+      "coverage_pct": 12.15,
+      "verified": 77
+    },
+    {
+      "case": "down4_f_64",
+      "coverage_pct": 12.3,
+      "verified": 78
+    },
+    {
+      "case": "down5_i_64",
+      "coverage_pct": 12.46,
+      "verified": 79
+    },
+    {
+      "case": "down5_f_64",
+      "coverage_pct": 12.62,
+      "verified": 80
+    },
+    {
+      "case": "down4_i_128",
+      "coverage_pct": 12.78,
+      "verified": 81
+    },
+    {
+      "case": "down4_f_128",
+      "coverage_pct": 12.93,
+      "verified": 82
+    },
+    {
+      "case": "down5_i_128",
+      "coverage_pct": 13.09,
+      "verified": 83
+    },
+    {
+      "case": "down5_f_128",
+      "coverage_pct": 13.25,
+      "verified": 84
+    },
+    {
+      "case": "down4_i_256",
+      "coverage_pct": 13.41,
+      "verified": 85
+    },
+    {
+      "case": "down4_f_256",
+      "coverage_pct": 13.56,
+      "verified": 86
+    },
+    {
+      "case": "down5_i_256",
+      "coverage_pct": 13.72,
+      "verified": 87
+    },
+    {
+      "case": "down5_f_256",
+      "coverage_pct": 13.88,
+      "verified": 88
+    },
+    {
+      "case": "down4_i_512",
+      "coverage_pct": 14.04,
+      "verified": 89
+    },
+    {
+      "case": "down4_f_512",
+      "coverage_pct": 14.2,
+      "verified": 90
+    },
+    {
+      "case": "down5_i_512",
+      "coverage_pct": 14.35,
+      "verified": 91
+    },
+    {
+      "case": "down5_f_512",
+      "coverage_pct": 14.51,
+      "verified": 92
+    }
+  ],
+  "timed_replays": 640
+}

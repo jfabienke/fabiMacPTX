@@ -1,0 +1,36 @@
+{
+  "after": 353,
+  "before": 348,
+  "build": "26B131",
+  "delta_pp": 0.79,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "radix_sum_float",
+      "coverage_pct": 55.05,
+      "verified": 349
+    },
+    {
+      "case": "radix_sum_float_uint",
+      "coverage_pct": 55.21,
+      "verified": 350
+    },
+    {
+      "case": "radix_sum_float_float",
+      "coverage_pct": 55.36,
+      "verified": 351
+    },
+    {
+      "case": "radix_sum_uint",
+      "coverage_pct": 55.52,
+      "verified": 352
+    },
+    {
+      "case": "radix_sum_uint_uint",
+      "coverage_pct": 55.68,
+      "verified": 353
+    }
+  ],
+  "timed_replays": 160
+}

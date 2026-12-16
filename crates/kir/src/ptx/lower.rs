@@ -1807,7 +1807,9 @@ impl Lowerer<'_> {
         match op.base {
             "shfl" => {
                 op.arity(args, 5)?;
-                if op.suffix.as_slice() != ["sync", mode, "b32"] {
+                if !matches!(mode, "idx" | "up" | "down" | "bfly")
+                    || op.suffix.as_slice() != ["sync", mode, "b32"]
+                {
                     return Err(error("invalid shuffle modifiers"));
                 }
                 let values = self.operands(&args[1..], i32)?;

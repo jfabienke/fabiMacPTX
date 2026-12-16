@@ -1,0 +1,21 @@
+{
+  "after": 506,
+  "before": 504,
+  "build": "26B131",
+  "delta_pp": 0.32,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "fast_bicubic",
+      "coverage_pct": 79.65,
+      "verified": 505
+    },
+    {
+      "case": "catrom",
+      "coverage_pct": 79.81,
+      "verified": 506
+    }
+  ],
+  "timed_replays": 64
+}

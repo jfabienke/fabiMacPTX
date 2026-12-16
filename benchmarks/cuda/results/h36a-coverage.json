@@ -1,0 +1,16 @@
+{
+  "after": 490,
+  "before": 489,
+  "build": "26B131",
+  "delta_pp": 0.16,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "nlm_diag",
+      "coverage_pct": 77.29,
+      "verified": 490
+    }
+  ],
+  "timed_replays": 32
+}

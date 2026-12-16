@@ -212,6 +212,7 @@ pub struct ModuleArena {
     dynamic: std::ops::Range<usize>,
     expected_globals: Vec<u8>,
     protected_end: usize,
+    indirect_params: Option<std::ops::Range<usize>>,
     scratch: Option<([u32; 2], [u32; 3], [u32; 3])>,
     fault: usize,
     params: Vec<u8>,
@@ -237,10 +238,12 @@ impl ModuleArena {
         image.extend_from_slice(constants);
         image.resize(image.len().max(constant + 4).next_multiple_of(4), 0);
         let mut offsets = Vec::new();
+        let mut indirect_params = None;
         if indirect {
             let at = image.len().next_multiple_of(256);
             image.resize(at, 0);
             image.extend_from_slice(&params);
+            indirect_params = Some(at..image.len());
             image.resize(image.len().next_multiple_of(4), 0);
             params = (at as u64).to_le_bytes().to_vec();
             offsets.push(0);
@@ -251,6 +254,7 @@ impl ModuleArena {
         params.extend_from_slice(&(constant as u64).to_le_bytes());
         Self {
             protected_end: image.len(),
+            indirect_params,
             image,
             dynamic,
             expected_globals,
@@ -298,6 +302,11 @@ impl ModuleArena {
         self.scratch = Some(([stride, cta_stride], grid, block));
         Ok(self)
     }
+    /// Original packed argument bytes, excluding alignment and device scratch.
+    pub fn indirect_params(&self) -> Option<&[u8]> {
+        self.indirect_params.clone().map(|range| &self.image[range])
+    }
+
     pub fn fields(&self) -> (&[u8], &[usize]) {
         (&self.params, &self.offsets)
     }
@@ -355,6 +364,8 @@ pub struct LiveKernelInput {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiveKernelMetrics {
     pub id: String,
+    /// GPU completion record for the initial checked dispatch, before timing replays.
+    pub verification_interval_ns: (u64, u64),
     pub gpu_min_ns: u64,
     pub gpu_p50_ns: u64,
     pub gpu_p90_ns: u64,
@@ -3985,7 +3996,7 @@ EXIT:
         let mut token_seq: u64 = 0x7777_0000;
         let mut seg_slot: usize = 0;
         let mut dispatch_idx: u32 = 0;
-        let mut submit_and_wait = |slot: usize| -> Result<u64, TransportError> {
+        let mut submit_and_wait = |slot: usize| -> Result<(u64, u64), TransportError> {
             dispatch_idx += 1;
             let cur_seg = seg_shmems[seg_slot];
             seg_slot = (seg_slot + 1) % seg_shmems.len();
@@ -4072,7 +4083,7 @@ EXIT:
                 )));
             }
             fence(Ordering::Acquire);
-            Ok(entry.timestamp_1_ns.saturating_sub(entry.timestamp_0_ns))
+            Ok((entry.timestamp_0_ns, entry.timestamp_1_ns))
         };
 
         let check_guards = |raw: &[u8]| -> bool {
@@ -4091,6 +4102,7 @@ EXIT:
         let mut read_buf = vec![0u8; global_with_guards_len];
 
         for (slot, (id, rebased_u, cdm)) in prepared.into_iter().enumerate() {
+            let mut verification_interval_ns = (0, 0);
             let mut dispatch_once =
                 |guarded: &[u8], read_buf: &mut [u8]| -> Result<(bool, Vec<u8>), TransportError> {
                     for (va, cap, data) in [
@@ -4104,7 +4116,7 @@ EXIT:
                         }
                     }
 
-                    submit_and_wait(slot)?;
+                    verification_interval_ns = submit_and_wait(slot)?;
                     // SAFETY: `res_global.cpu_va` is a live `data_len`-byte mapping and GPU completed.
                     unsafe {
                         read_mapped_bytes(res_global.cpu_va, read_buf)?;
@@ -4176,7 +4188,8 @@ EXIT:
                         write_mapped_prefix(res_global.cpu_va, data_len, initial)?;
                     }
                     let t0 = Instant::now();
-                    let ns = submit_and_wait(slot)?;
+                    let (start, end) = submit_and_wait(slot)?;
+                    let ns = end.saturating_sub(start);
                     let wall = t0.elapsed().as_micros() as u64;
                     // SAFETY: Completion has been observed and read_buf fits the mapping.
                     unsafe {
@@ -4203,6 +4216,7 @@ EXIT:
             let p90_idx = ((gpu_samples.len() * 9) / 10).min(gpu_samples.len().saturating_sub(1));
             results.push(super::LiveKernelMetrics {
                 id,
+                verification_interval_ns,
                 gpu_min_ns: gpu_samples.first().copied().unwrap_or(0),
                 gpu_p50_ns: gpu_samples.get(p50_idx).copied().unwrap_or(0),
                 gpu_p90_ns: gpu_samples.get(p90_idx).copied().unwrap_or(0),

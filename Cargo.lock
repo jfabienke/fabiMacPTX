@@ -50,6 +50,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kir-metal"
+version = "0.1.0"
+dependencies = [
+ "agx-codegen",
+ "agx-iogpu",
+ "kir",
+ "kir-eval",
+]
+
+[[package]]
 name = "kir-runtime"
 version = "0.1.0"
 dependencies = [

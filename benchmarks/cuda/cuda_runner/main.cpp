@@ -1,7 +1,9 @@
 // Standalone CUDA Driver baseline. run.py supplies the same PTX and fixture as G13.
 #include <cuda.h>
+#include "reference.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -18,7 +20,78 @@ static void check(CUresult status) {
     }
 }
 
+struct Device {
+    CUdevice device;
+    CUcontext context;
+    int driver = 0;
+    char name[256] = {};
+
+    Device() {
+        check(cuInit(0));
+        check(cuDeviceGet(&device, 0));
+        check(cuDevicePrimaryCtxRetain(&context, device));
+        check(cuCtxSetCurrent(context));
+        check(cuDriverGetVersion(&driver));
+        check(cuDeviceGetName(name, sizeof(name), device));
+        for (char &ch : name)
+            if (ch && (ch < 32 || ch == '"' || ch == '\\')) ch = '_';
+    }
+};
+
+static int reference(int argc, char **argv) {
+    Reference request(argc, argv, std::cin);
+    Device gpu;
+    int major = 0, minor = 0;
+    check(cuDeviceGetAttribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, gpu.device));
+    check(cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, gpu.device));
+    CUmodule module;
+    CUfunction kernel;
+    check(cuModuleLoad(&module, argv[2]));
+    check(cuModuleGetFunction(&kernel, module, argv[3]));
+    CUdeviceptr base;
+    check(cuMemAlloc(&base, request.arena.size()));
+    check(cuMemcpyHtoD(base, request.arena.data(), request.arena.size()));
+    // Use the driver's offsets and an explicit byte length. Never ask
+    // cuLaunchKernel to walk a pointer array of unknown signature length.
+    std::vector<uint8_t> params;
+    for (size_t i = 0; i < request.args.size(); ++i) {
+        const auto &arg = request.args[i];
+        size_t offset = 0, width = 0;
+        check(cuFuncGetParamInfo(kernel, i, &offset, &width));
+        if (width != (arg.bytes ? sizeof(CUdeviceptr) : sizeof(uint32_t)))
+            throw std::runtime_error("wrong reference parameter width");
+        params.resize(offset + width);
+        if (arg.bytes) {
+            const CUdeviceptr ptr = base + arg.value;
+            std::memcpy(params.data()+offset, &ptr, width);
+        } else {
+            const auto scalar = static_cast<uint32_t>(arg.value);
+            std::memcpy(params.data()+offset, &scalar, width);
+        }
+    }
+    size_t size = params.size();
+    void *extra[] = {CU_LAUNCH_PARAM_BUFFER_POINTER, params.data(),
+                     CU_LAUNCH_PARAM_BUFFER_SIZE, &size, CU_LAUNCH_PARAM_END};
+    const auto &g = request.grid;
+    const auto &b = request.block;
+    check(cuLaunchKernel(kernel, g[0], g[1], g[2], b[0], b[1], b[2],
+                         request.shared, nullptr, nullptr, extra));
+    check(cuCtxSynchronize());
+    check(cuMemcpyDtoH(request.arena.data(), base, request.arena.size()));
+    check(cuMemFree(base));
+    check(cuModuleUnload(module));
+    check(cuDevicePrimaryCtxRelease(gpu.device));
+    const auto output = request.unpack();
+    // One JSON header followed by raw buffers, in argument order.
+    std::cout << R"({"dev":")" << gpu.name << R"(","driver":)" << gpu.driver
+              << R"(,"sm":)" << major*10 + minor
+              << R"(,"guards":true,"bytes":)" << output.size() << "}" << std::endl;
+    std::cout.write(reinterpret_cast<const char *>(output.data()), output.size());
+    return std::cout ? 0 : 1;
+}
+
 int main(int argc, char **argv) try {
+    if (argc > 1 && std::string_view(argv[1]) == "--reference") return reference(argc, argv);
     if (argc != 8) throw std::runtime_error("expected PTX entry lanes active iters a b");
     const int lanes = std::stoi(argv[3]), reps = std::stoi(argv[5]);
     int active = std::stoi(argv[4]);
@@ -34,18 +107,10 @@ int main(int argc, char **argv) try {
     std::cin.read(reinterpret_cast<char *>(expected.data() + 2 * lanes), 4 * lanes);
     if (!std::cin || std::cin.peek() != EOF) throw std::runtime_error("bad fixture length");
 
-    check(cuInit(0));
-    CUdevice device;
-    CUcontext context;
-    check(cuDeviceGet(&device, 0));
-    check(cuDevicePrimaryCtxRetain(&context, device));
-    check(cuCtxSetCurrent(context));
-    int driver = 0;
-    char name[256] = {};
-    check(cuDriverGetVersion(&driver));
-    check(cuDeviceGetName(name, sizeof(name), device));
-    for (char &ch : name)
-        if (ch && (ch < 32 || ch == '"' || ch == '\\')) ch = '_';
+    Device gpu;
+    const auto device = gpu.device;
+    const auto driver = gpu.driver;
+    const auto &name = gpu.name;
 
     CUmodule module;
     CUfunction kernel;

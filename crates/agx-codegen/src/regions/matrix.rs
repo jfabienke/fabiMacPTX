@@ -157,6 +157,75 @@ impl Emitter {
         Ok(result)
     }
 
+    /// Test for a positive integer below 2^bits (bits <= 20). Its low
+    /// binary64 word must be zero. After discarding the sign, exponent
+    /// and e integer fraction bits, every remaining bit must be zero.
+    fn small_integer(&mut self, x: &[Reg], bits: u32) -> Result<Reg> {
+        let saved = self.occupied;
+        let shift = self.imm(20)?;
+        let biased = self.word(W::Shr, x[1], shift)?;
+        let offset = self.imm(1023)?;
+        let e = self.sub(biased, offset)?;
+        let limit = self.imm(bits)?;
+        let in_range = self.word(W::Ult, e, limit)?;
+        let header = self.imm(12)?;
+        let count = self.add(header, e)?;
+        let fraction = self.word(W::Shl, x[1], count)?;
+        let tail = self.word(W::Or, x[0], fraction)?;
+        let exact = self.word(W::Eq, tail, ZERO)?;
+        let ok = self.word(W::And, in_range, exact)?;
+        self.keep(saved, &[ok]);
+        Ok(ok)
+    }
+
+    /// Avoid the software binary64 FMA in tiled GEMMs when the operands
+    /// prove that both product and sum are exact binary32 integers. The
+    /// result is positive and below 2^21, so its binary64 low word is zero.
+    /// Other lanes execute the original full-precision path.
+    fn tiled_double_fma(&mut self, a: Words, b: Words, dst: &[Reg]) -> Result<()> {
+        let saved = self.occupied;
+        let lhs = self.small_integer(&a, 10)?;
+        let rhs = self.small_integer(&b, 10)?;
+        let acc = self.small_integer(dst, 20)?;
+        let both = self.word(W::And, lhs, rhs)?;
+        let fast = self.word(W::And, both, acc)?;
+        self.keep(saved, &[fast]);
+        self.emit(I::Mask {
+            test: fast,
+            zero: false,
+        });
+        let shift = self.imm(3)?;
+        let bias = self.imm((1023 - 127) << 20)?;
+        let mut narrow = |hi| {
+            let word = self.sub(hi, bias)?;
+            self.word(W::Shl, word, shift)
+        };
+        let x = narrow(a[1])?;
+        let y = narrow(b[1])?;
+        let z = narrow(dst[1])?;
+        let sum = self.temp()?;
+        self.emit(I::FFma {
+            dst: sum,
+            a: x,
+            b: y,
+            c: z,
+        });
+        let word = self.word(W::Shr, sum, shift)?;
+        let high = self.add(word, bias)?;
+        self.mov(dst[1], high);
+        self.emit(I::EndMask);
+        self.keep(saved, &[fast]);
+        self.emit(I::Mask {
+            test: fast,
+            zero: true,
+        });
+        let pair = self.double(Alu::Fma, &[a, b, dst.to_vec()])?;
+        self.copies(dst.iter().copied().zip(pair).collect());
+        self.emit(I::EndMask);
+        self.occupied = saved;
+        Ok(())
+    }
+
     pub(super) fn multiply_tile(&mut self, m: M, args: &[Words]) -> Result<Words> {
         let lane = self.special(Special::LaneId)?;
         let shift = self.imm(m.side().trailing_zeros())?;
@@ -179,8 +248,12 @@ impl Emitter {
                     }
                     self.keep(saved, &[a[0], a[1], b[0], b[1]]);
                     let dst = &c[2 * j..2 * j + 2];
-                    let pair = self.double(Alu::Fma, &[a, b, dst.to_vec()])?;
-                    self.copies(dst.iter().copied().zip(pair).collect());
+                    if self.cta_stride != 0 {
+                        self.tiled_double_fma(a, b, dst)?;
+                    } else {
+                        let pair = self.double(Alu::Fma, &[a, b, dst.to_vec()])?;
+                        self.copies(dst.iter().copied().zip(pair).collect());
+                    }
                     self.occupied = saved;
                 }
             }

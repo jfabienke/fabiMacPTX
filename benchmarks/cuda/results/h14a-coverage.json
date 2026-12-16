@@ -1,0 +1,31 @@
+{
+  "after": 364,
+  "before": 360,
+  "build": "26B131",
+  "delta_pp": 0.63,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "modulate",
+      "coverage_pct": 56.94,
+      "verified": 361
+    },
+    {
+      "case": "init_float4",
+      "coverage_pct": 57.1,
+      "verified": 362
+    },
+    {
+      "case": "init_vectors",
+      "coverage_pct": 57.26,
+      "verified": 363
+    },
+    {
+      "case": "mem_map",
+      "coverage_pct": 57.41,
+      "verified": 364
+    }
+  ],
+  "timed_replays": 128
+}

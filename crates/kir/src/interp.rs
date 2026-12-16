@@ -11,6 +11,10 @@ use crate::softfloat::{self, mask, signed};
 use crate::{Error, error};
 
 mod matrix;
+mod rendezvous;
+mod split;
+pub use rendezvous::ordered_rendezvous;
+pub use split::collective_split;
 const WARP: usize = 32;
 
 /// Launch dimensions and the execution budget.
@@ -154,7 +158,7 @@ pub fn run_with_float_mode(
     float_mode: FloatMode,
 ) -> Result<(), Error> {
     kernel.verify()?;
-    execute(kernel, launch, params, global, constant, float_mode)
+    execute(kernel, launch, params, global, constant, float_mode, None)
 }
 
 impl crate::builder::VerifiedKernel {
@@ -172,8 +176,24 @@ impl crate::builder::VerifiedKernel {
         constant: &[u8],
         mode: FloatMode,
     ) -> Result<(), Error> {
-        execute(self.kernel(), launch, params, global, constant, mode)
+        execute(self.kernel(), launch, params, global, constant, mode, None)
     }
+}
+
+trait MemoryAudit {
+    fn barrier(&mut self, _lane: usize, _op: &Op) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn observe(
+        &mut self,
+        pc: Pc,
+        lane: usize,
+        op: &Op,
+        types: [Type; 2],
+        args: &[Value],
+        result: Option<&Value>,
+    ) -> Result<(), Error>;
 }
 
 fn execute(
@@ -183,6 +203,7 @@ fn execute(
     global: &mut [u8],
     constant: &[u8],
     float_mode: FloatMode,
+    mut audit: Option<&mut (dyn MemoryAudit + 'static)>,
 ) -> Result<(), Error> {
     if params.len() != kernel.layout.param || launch.grid.contains(&0) || launch.block.contains(&0)
     {
@@ -230,6 +251,7 @@ fn execute(
                     values.clear();
                 }
                 let mut cta = Cta {
+                    audit: audit.as_deref_mut(),
                     registers: &mut registers,
                     cta_waiting: 0,
                     warp_waiting: 0,
@@ -420,6 +442,7 @@ struct Arrivals {
 }
 
 struct Cta<'a> {
+    audit: Option<&'a mut (dyn MemoryAudit + 'static)>,
     registers: &'a mut Registers,
     cta_waiting: usize,
     warp_waiting: usize,
@@ -623,6 +646,9 @@ impl Cta<'_> {
                     counted,
                     aligned,
                 } => {
+                    if let Some(audit) = &mut self.audit {
+                        audit.barrier(lane, &inst.op)?;
+                    }
                     let args = &inst.args;
                     let count = if *counted {
                         let count = self.registers.get(lane, args[1]).bits()? as usize;
@@ -698,6 +724,9 @@ impl Cta<'_> {
                             .map(|&id| self.registers.get(lane, id).clone()),
                     );
                     let result = self.evaluate(lane, inst, active, operands, types)?;
+                    if let Some(audit) = &mut self.audit {
+                        audit.observe(pc, lane, &inst.op, types, operands, result.as_ref())?;
+                    }
                     self.complete(lane, &inst.results, result);
                 }
             }
@@ -957,16 +986,16 @@ fn warp_results(
                         input(lane, 2)? as i32,
                     );
                     let source = lane / WARP * WARP + source;
-                    // Undefined reads use the caller's bits as a deterministic representative.
-                    let source = if lanes.contains(&source) {
-                        source
+                    // A shuffle transports the selected value, including undefined
+                    // tuple padding. Its bounds predicate depends only on control.
+                    let value = if lanes.contains(&source) {
+                        registers.get(source, inst.args[0]).clone()
+                    } else if valid && mode == Shuffle::DownZero {
+                        Value::Bits(0)
                     } else {
-                        lane
+                        registers.get(lane, inst.args[0]).clone()
                     };
-                    Ok(vec![
-                        Value::Bits(input(source, 0)?),
-                        Value::Bits(u64::from(valid)),
-                    ])
+                    Ok(vec![value, Value::Bits(u64::from(valid))])
                 }
                 Op::Match { all } => {
                     let key = input(lane, 0)?;
@@ -1000,7 +1029,7 @@ fn shuffle_source(mode: Shuffle, lane: i32, offset: i32, control: i32) -> (usize
     let candidate = match mode {
         Shuffle::Idx => base | (offset & !segment),
         Shuffle::Up => lane - offset,
-        Shuffle::Down => lane + offset,
+        Shuffle::Down | Shuffle::DownZero => lane + offset,
         Shuffle::Bfly => lane ^ offset,
     };
     let valid = if mode == Shuffle::Up {
@@ -1122,6 +1151,25 @@ impl Cta<'_> {
         }
         let has_undef = args.iter().any(|arg| matches!(arg, Value::Undef));
         if has_undef {
+            // A short CUB tile can skip a flag load, then OR the flag
+            // predicate with the out-of-range predicate. A known absorbing
+            // operand determines the result for either value of the other bit.
+            if out == Type::PRED
+                && let Op::Alu { kind, .. } = inst.op
+            {
+                let known = match kind {
+                    Alu::Or => Some(1),
+                    Alu::And => Some(0),
+                    _ => None,
+                };
+                if let Some(bit) = known
+                    && args
+                        .iter()
+                        .any(|arg| matches!(arg, Value::Bits(v) if *v == bit))
+                {
+                    return Ok(Some(Value::Bits(bit)));
+                }
+            }
             if matches!(
                 inst.op,
                 Op::Load(_) | Op::Store(_) | Op::Atomic { .. } | Op::AsyncCopy { .. }

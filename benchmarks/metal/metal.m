@@ -1,6 +1,9 @@
 // Standalone Apple compiler and Metal execution baseline. No Rust crate links Metal.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#ifdef KIR_ADAPTER
+#import "adapter-client.h"
+#endif
 #include <time.h>
 
 static void require(BOOL ok, NSString *message) {
@@ -70,6 +73,11 @@ int main(int argc, char **argv) {
         }
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         require(device != nil, @"Metal device unavailable");
+#ifdef KIR_ADAPTER
+        BOOL offline = device.mode != KIRLive;
+#else
+        BOOL offline = NO;
+#endif
         id<MTLCommandQueue> queue = [device newCommandQueue];
         require(queue != nil, @"Metal command queue unavailable");
         uint64_t start = now();
@@ -101,8 +109,8 @@ int main(int argc, char **argv) {
             uint64_t end = now();
             require(cb.status == MTLCommandBufferStatusCompleted, cb.error.localizedDescription ?: @"Metal dispatch failed");
             if (i>=0) {
-                require(cb.GPUEndTime > cb.GPUStartTime, @"GPU timestamps unavailable");
-                gpu[i] = llround((cb.GPUEndTime-cb.GPUStartTime)*1e9);
+                require(offline || cb.GPUEndTime > cb.GPUStartTime, @"GPU timestamps unavailable");
+                gpu[i] = offline ? 0 : llround((cb.GPUEndTime-cb.GPUStartTime)*1e9);
                 wall[i] = end-start;
             }
             if (paired || guarded || i==-1 || i+1==(int)reps) {
@@ -112,9 +120,16 @@ int main(int argc, char **argv) {
         qsort(builds,21,sizeof(uint64_t),compare);
         qsort(gpu,reps,sizeof(uint64_t),compare);
         qsort(wall,reps,sizeof(uint64_t),compare);
+#ifdef KIR_ADAPTER
+        NSDictionary *result = @{@"path":@"kir_adapter", @"dispatches":@(dispatches), @"device":device.name,
+            @"workload":name, @"n":@(n), @"reps":@(reps), @"library_first_ns":@(first),
+            @"library_repeat_ns":@(builds[10]), @"wall_ns":@(wall[reps/2]),
+            @"gpu_ns":offline ? [NSNull null] : @(gpu[reps/2]), @"verified":@YES};
+#else
         NSDictionary *result = @{@"path":generated ? @"kir_msl" : @"metal", @"dispatches":@(dispatches), @"reset_each":@(paired || guarded), @"device":device.name, @"workload":name,
             @"n":@(n), @"reps":@(reps), @"first_ns":@(first), @"compile_ns":@(builds[10]),
             @"gpu_ns":@(gpu[reps/2]), @"gpu_p90_ns":@(gpu[reps*9/10]), @"wall_ns":@(wall[reps/2]), @"verified":@YES};
+#endif
         NSData *json = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
         fwrite(json.bytes,1,json.length,stdout);
         putchar('\n');

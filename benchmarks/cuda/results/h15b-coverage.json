@@ -1,0 +1,31 @@
+{
+  "after": 375,
+  "before": 371,
+  "build": "26B131",
+  "delta_pp": 0.63,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "cube_tiles",
+      "coverage_pct": 58.68,
+      "verified": 372
+    },
+    {
+      "case": "compact_i",
+      "coverage_pct": 58.83,
+      "verified": 373
+    },
+    {
+      "case": "compact_j",
+      "coverage_pct": 58.99,
+      "verified": 374
+    },
+    {
+      "case": "compact_y",
+      "coverage_pct": 59.15,
+      "verified": 375
+    }
+  ],
+  "timed_replays": 128
+}

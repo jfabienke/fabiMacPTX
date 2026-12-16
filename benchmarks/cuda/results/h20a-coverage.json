@@ -1,0 +1,26 @@
+{
+  "after": 406,
+  "before": 403,
+  "build": "26B131",
+  "delta_pp": 0.47,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "array_point",
+      "coverage_pct": 63.72,
+      "verified": 404
+    },
+    {
+      "case": "pitch_linear",
+      "coverage_pct": 63.88,
+      "verified": 405
+    },
+    {
+      "case": "cube",
+      "coverage_pct": 64.04,
+      "verified": 406
+    }
+  ],
+  "timed_replays": 96
+}

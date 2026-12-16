@@ -1,0 +1,214 @@
+{
+  "gemm-128": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000003010000000000000502000000000080000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d09000188"
+    },
+    "evidence": {
+      "arena_sha256": "84b0e80bd3eb98e155b494a7db9a35fa597d4cd985b05760aebf1d2c6c265e11",
+      "fp": "strict",
+      "guarded_case_sha256": "8a5f2866e8ce26b89816b08407d3881ed8c897df3888ff308af81d7c1e9e4889",
+      "shader": "3d2748968f830951",
+      "tier": "O3",
+      "trace": {
+        "instructions": 1462,
+        "load": 4194304,
+        "si_sha256": "ce77e2518ee66bae67a22bf3e506b1e709a40de1d96e24323d9479feb9f366d3",
+        "store": 16384
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "gemm-32": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000013000000000000002500000000000020000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d09000188"
+    },
+    "evidence": {
+      "arena_sha256": "f5bb23b6809e398563dea25e622c3e07c89b678b93515a6f8e45d62729d25262",
+      "fp": "strict",
+      "guarded_case_sha256": "def76d4baa8e15f6daeddb7c46f59e80f407fac56dee5a65ac367a26e42fbb5f",
+      "shader": "5fb0f6a4d99659a1",
+      "tier": "O3",
+      "trace": {
+        "instructions": 382,
+        "load": 65536,
+        "si_sha256": "9ecb5c0a0862ba50b77759cd02f7dc24d777a76b562093d281782dfbbcc3210d",
+        "store": 1024
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "gemm-64": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000043000000000000008500000000000040000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d09000188"
+    },
+    "evidence": {
+      "arena_sha256": "15b7f49eb703c4671a305f7bc443fe894180654647521aa4ebd468a2a1c4566c",
+      "fp": "strict",
+      "guarded_case_sha256": "2ae99c4d32fd9c841a109b1166aad303e9188355770bef3abc1808be60dea3d3",
+      "shader": "c78734c4e328e2f1",
+      "tier": "O3",
+      "trace": {
+        "instructions": 742,
+        "load": 524288,
+        "si_sha256": "ac202e95b1afe233d1278ecf652893397276bec48ae8be185c4abf8aa6073b1c",
+        "store": 4096
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "gemm4-128": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000003010000000000000502000000000080000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d09000188"
+    },
+    "evidence": {
+      "arena_sha256": "84b0e80bd3eb98e155b494a7db9a35fa597d4cd985b05760aebf1d2c6c265e11",
+      "fp": "strict",
+      "guarded_case_sha256": "808f3bf9fcf1f66e3404125a5903a96b5be5c7c0bb6d1f52ff3e95dd80a08810",
+      "shader": "c5df822ec8d44a35",
+      "tier": "O3",
+      "trace": {
+        "instructions": 3451,
+        "load": 2621440,
+        "si_sha256": "f9235d32e05afd3f0f83a7728e3313bcef47a4a208b273ced50c25142fe533d1",
+        "store": 16384
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "gemm4-32": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000013000000000000002500000000000020000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d09000188"
+    },
+    "evidence": {
+      "arena_sha256": "f5bb23b6809e398563dea25e622c3e07c89b678b93515a6f8e45d62729d25262",
+      "fp": "strict",
+      "guarded_case_sha256": "24eeec51d4e2ae24a503e147bbd610f50729c4575a153a947d81122e18e9d4a0",
+      "shader": "eb747d1d91f6c075",
+      "tier": "O3",
+      "trace": {
+        "instructions": 891,
+        "load": 40960,
+        "si_sha256": "f91ff2a6a4e31045f99465a3048b91d7914ed6c93b65c21bd80050aeda6a3b9a",
+        "store": 1024
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "gemm4-64": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000043000000000000008500000000000040000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d09000188"
+    },
+    "evidence": {
+      "arena_sha256": "15b7f49eb703c4671a305f7bc443fe894180654647521aa4ebd468a2a1c4566c",
+      "fp": "strict",
+      "guarded_case_sha256": "de8fa90ba432531cbb0cc3244f793f4dd2c008b05fb12b4ba161a00055181910",
+      "shader": "02f8f2f4281ceb9e",
+      "tier": "O3",
+      "trace": {
+        "instructions": 1744,
+        "load": 327680,
+        "si_sha256": "096405d4d938ae598cb825e6e23f2b105aa951284322e53232cf05591f180412",
+        "store": 4096
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "row_sum-16384": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000003010000000000000502000000000000400000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9100800d0c000000008d0a000188"
+    },
+    "evidence": {
+      "arena_sha256": "f9fe95be9c5f706fbbe2303f942dfa19671ea964096f6dac90e6c0025ff93ed6",
+      "fp": "strict",
+      "guarded_case_sha256": "e21ad7e1ad1373364b9b46787e7f5678dc52a48ccc49f8471c9bade8b7322578",
+      "shader": "e9c23b93c589df12",
+      "tier": "O3",
+      "trace": {
+        "barriers": 1,
+        "instructions": 476,
+        "load": 16384,
+        "shared_high_water": 32,
+        "si_sha256": "86dfa4a0fa92d4a6f0c9f5c21877ef77720d2856cd1a3e4afa92d8e441394776",
+        "store": 1
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "row_sum-32768": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000003020000000000000504000000000000800000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9100800d0c000000008d0a000188"
+    },
+    "evidence": {
+      "arena_sha256": "6049a20879e0e12efdac65dc28b75621112729c385883fff196e5b2a5a841255",
+      "fp": "strict",
+      "guarded_case_sha256": "dcce289250695be53b1a7a0e1030826824b7ed82066bbc153ec81c5fe135c9a1",
+      "shader": "49dd96a68341a272",
+      "tier": "O3",
+      "trace": {
+        "barriers": 1,
+        "instructions": 868,
+        "load": 32768,
+        "shared_high_water": 32,
+        "si_sha256": "a6494aff502f386c9cac2dacceb103011f7ccba4ad33c6376deb1bd419aaf82f",
+        "store": 1
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  }
+}

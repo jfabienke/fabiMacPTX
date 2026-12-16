@@ -1,0 +1,46 @@
+{
+  "after": 391,
+  "before": 384,
+  "build": "26B131",
+  "delta_pp": 1.1,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "multi_gpu",
+      "coverage_pct": 60.73,
+      "verified": 385
+    },
+    {
+      "case": "radix",
+      "coverage_pct": 60.88,
+      "verified": 386
+    },
+    {
+      "case": "tree",
+      "coverage_pct": 61.04,
+      "verified": 387
+    },
+    {
+      "case": "sight",
+      "coverage_pct": 61.2,
+      "verified": 388
+    },
+    {
+      "case": "cubes",
+      "coverage_pct": 61.36,
+      "verified": 389
+    },
+    {
+      "case": "capture",
+      "coverage_pct": 61.51,
+      "verified": 390
+    },
+    {
+      "case": "explicit",
+      "coverage_pct": 61.67,
+      "verified": 391
+    }
+  ],
+  "timed_replays": 224
+}

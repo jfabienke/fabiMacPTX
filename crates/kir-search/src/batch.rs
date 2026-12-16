@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Parallel candidate evaluation, code deduplication and Pareto selection.
 use crate::{LiveResult, parallel_map};
-use kir_eval::{
-    CaseSpec, CompileMetrics, EvalError, FloatMode, OptLevel, compile_for_g13, evaluate,
-    parse_module_auto, select_kernel,
-};
+use kir_eval::{CacheStats, CaseSpec, CompileMetrics, Compiler, EvalError, FloatMode, OptLevel};
 use std::collections::BTreeMap;
 
 /// An in-memory candidate or an input error to count in the failure histogram.
@@ -42,6 +39,7 @@ pub struct EvalSuccess {
 
 #[derive(Debug)]
 pub struct BatchReport {
+    pub cache: CacheStats,
     pub survivors: Vec<EvalSuccess>,
     pub valid_count: usize,
     pub dups: usize,
@@ -59,15 +57,16 @@ pub fn evaluate_batch(
     opt_level: OptLevel,
     retain_outputs: bool,
 ) -> Result<BatchReport, EvalError> {
+    let compiler = Compiler::default();
     let outcomes = parallel_map(candidates, |cand| {
         let run = || -> Result<_, EvalError> {
             let src = cand
                 .src
                 .as_ref()
                 .map_err(|(stage, msg)| EvalError::new(stage, msg))?;
-            let (module, _) = parse_module_auto(src).map_err(|(s, m)| EvalError::new(s, m))?;
+            let module = compiler.parse(src)?;
             if let Some(case) = case {
-                let r = evaluate(&module, kernel_name, case, mode, opt_level, None)?;
+                let r = compiler.evaluate(&module, kernel_name, case, mode, opt_level, None)?;
                 Ok((
                     r.metrics,
                     r.cpu.int_us,
@@ -76,10 +75,9 @@ pub fn evaluate_batch(
                     retain_outputs.then_some(r.cpu.output),
                 ))
             } else {
-                let kernel =
-                    select_kernel(&module, kernel_name).map_err(|e| EvalError::new("kernel", e))?;
-                let metrics = compile_for_g13(kernel, opt_level, kir_eval::case_tg_threads(None))
-                    .map_err(|e| EvalError::new("codegen", e))?;
+                let metrics = compiler
+                    .compile(&module, kernel_name, None, opt_level)?
+                    .into_metrics();
                 Ok((metrics, 0, 0, None, None))
             }
         };
@@ -138,6 +136,7 @@ pub fn evaluate_batch(
     });
     mark_pareto_front(&mut survivors);
     Ok(BatchReport {
+        cache: compiler.stats(),
         survivors,
         valid_count,
         dups,

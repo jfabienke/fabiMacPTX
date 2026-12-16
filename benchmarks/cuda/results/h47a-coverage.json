@@ -1,0 +1,16 @@
+{
+  "after": 518,
+  "before": 517,
+  "build": "26B131",
+  "delta_pp": 0.16,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "sobel_texture",
+      "coverage_pct": 81.7,
+      "verified": 518
+    }
+  ],
+  "timed_replays": 32
+}

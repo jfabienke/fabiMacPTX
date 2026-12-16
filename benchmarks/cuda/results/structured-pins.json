@@ -1,0 +1,86 @@
+{
+  "batch_sum-16384": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000003010000000000000502000000000000010000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9100800d0c000000008d05000188"
+    },
+    "evidence": {
+      "arena_sha256": "0cc104f922c6f0c2219ef8da2a2068ff2d746d54b6223e57122b3d1b485dcd69",
+      "fp": "strict",
+      "guarded_case_sha256": "5affdc9daab85a030acb47fd8a15d6296fb1215e9feab2467b84e041e09550d5",
+      "shader": "b2a2b4680d552de6",
+      "tier": "O3",
+      "trace": {
+        "barriers": 64,
+        "instructions": 94,
+        "load": 16384,
+        "shared_high_water": 32,
+        "si_sha256": "0c86fc1072fb2aa58a1dc101489cf6d2b01f06a5234996c7ad46fbf6013c0db2",
+        "store": 64
+      }
+    },
+    "ptx": "074505a2e5354e12c91f06a459066a54ca724e1b5481615e823693d8c85dd768"
+  },
+  "batch_sum-262144": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000003100000000000000520000000000000010000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9100800d0c000000008d05000188"
+    },
+    "evidence": {
+      "arena_sha256": "54d2aae64fee16dd97c5fd3a92a50d3ca627c1d88cf408eeba9b396c5a09ec2c",
+      "fp": "strict",
+      "guarded_case_sha256": "e7bf469f26ca909bec5f3c836ea34ca39568c55064194e07cf70527983157014",
+      "shader": "b2a2b4680d552de6",
+      "tier": "O3",
+      "trace": {
+        "barriers": 1024,
+        "instructions": 94,
+        "load": 262144,
+        "shared_high_water": 32,
+        "si_sha256": "0c86fc1072fb2aa58a1dc101489cf6d2b01f06a5234996c7ad46fbf6013c0db2",
+        "store": 1024
+      }
+    },
+    "ptx": "074505a2e5354e12c91f06a459066a54ca724e1b5481615e823693d8c85dd768"
+  },
+  "row_sum-256": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000007000000000000000d00000000000000010000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9100800d0c000000008d05000188"
+    },
+    "evidence": {
+      "arena_sha256": "75af3cb1217866eac90224f7b94da38e7248694dc41bdab97cb5b5393c5d6a86",
+      "fp": "strict",
+      "guarded_case_sha256": "b77c73249b3f242b2730e757d1259fa6c5351e0c9ed8cfbaf2a946215ed0eeef",
+      "shader": "b2a2b4680d552de6",
+      "tier": "O3",
+      "trace": {
+        "barriers": 1,
+        "instructions": 94,
+        "load": 256,
+        "shared_high_water": 32,
+        "si_sha256": "0c86fc1072fb2aa58a1dc101489cf6d2b01f06a5234996c7ad46fbf6013c0db2",
+        "store": 1
+      }
+    },
+    "ptx": "074505a2e5354e12c91f06a459066a54ca724e1b5481615e823693d8c85dd768"
+  }
+}

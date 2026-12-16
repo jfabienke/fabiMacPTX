@@ -7,6 +7,9 @@ repository.workspace = true
 authors.workspace = true
 description = "Offline KIR case evaluation, equivalence and G13 differential simulation."
 
+[features]
+o3-launch = ["agx-codegen/o3-butterfly", "agx-codegen/o3-wide"]
+
 [dependencies]
 kir = { path = "../kir" }
 kir-runtime = { path = "../kir-runtime" }

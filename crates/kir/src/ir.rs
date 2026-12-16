@@ -243,7 +243,7 @@ impl Matrix {
     }
 }
 
-tokens!(Shuffle { Idx => "idx", Up => "up", Down => "down", Bfly => "bfly" });
+tokens!(Shuffle { Idx => "idx", Up => "up", Down => "down", DownZero => "down_zero", Bfly => "bfly" });
 tokens!(Vote { All => "all", Any => "any", Uni => "uni", Ballot => "ballot" });
 tokens!(Sample {
     Cube=>"tex.cube.v4.f32.f32", Level2=>"tex.level.2d.v4.f32.f32",

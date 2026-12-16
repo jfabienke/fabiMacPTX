@@ -1,0 +1,21 @@
+{
+  "after": 417,
+  "before": 415,
+  "build": "26B131",
+  "delta_pp": 0.32,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "surface_write",
+      "coverage_pct": 65.62,
+      "verified": 416
+    },
+    {
+      "case": "surface_flip",
+      "coverage_pct": 65.77,
+      "verified": 417
+    }
+  ],
+  "timed_replays": 64
+}

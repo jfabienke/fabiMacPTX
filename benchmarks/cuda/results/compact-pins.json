@@ -1,0 +1,304 @@
+{
+  "batch_sum-16384": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000003010000000000000502000000000000010000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9100800d0c000000008d06000188"
+    },
+    "evidence": {
+      "arena_sha256": "0cc104f922c6f0c2219ef8da2a2068ff2d746d54b6223e57122b3d1b485dcd69",
+      "fp": "strict",
+      "guarded_case_sha256": "5affdc9daab85a030acb47fd8a15d6296fb1215e9feab2467b84e041e09550d5",
+      "shader": "d2552c555ea2cf35",
+      "tier": "O3",
+      "trace": {
+        "barriers": 64,
+        "instructions": 87,
+        "load": 16384,
+        "shared_high_water": 32,
+        "si_sha256": "35651d49f96553c7db7ed3e35d613d8d684f15e90bad920805e6c2be62efc0bd",
+        "store": 64
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "batch_sum-262144": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000003100000000000000520000000000000010000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9100800d0c000000008d06000188"
+    },
+    "evidence": {
+      "arena_sha256": "54d2aae64fee16dd97c5fd3a92a50d3ca627c1d88cf408eeba9b396c5a09ec2c",
+      "fp": "strict",
+      "guarded_case_sha256": "e7bf469f26ca909bec5f3c836ea34ca39568c55064194e07cf70527983157014",
+      "shader": "d2552c555ea2cf35",
+      "tier": "O3",
+      "trace": {
+        "barriers": 1024,
+        "instructions": 87,
+        "load": 262144,
+        "shared_high_water": 32,
+        "si_sha256": "35651d49f96553c7db7ed3e35d613d8d684f15e90bad920805e6c2be62efc0bd",
+        "store": 1024
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "gemm-128": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000003010000000000000502000000000080000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d0a000188"
+    },
+    "evidence": {
+      "arena_sha256": "84b0e80bd3eb98e155b494a7db9a35fa597d4cd985b05760aebf1d2c6c265e11",
+      "fp": "strict",
+      "guarded_case_sha256": "8a5f2866e8ce26b89816b08407d3881ed8c897df3888ff308af81d7c1e9e4889",
+      "shader": "1dbc7aa16260dacb",
+      "tier": "O3",
+      "trace": {
+        "backedges": 7680,
+        "instructions": 110,
+        "load": 4194304,
+        "si_sha256": "d8486310928108c79aa6dd2235cb0b71707bf8fd181362dd29235bfca215e387",
+        "store": 16384
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "gemm-32": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000013000000000000002500000000000020000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d0a000188"
+    },
+    "evidence": {
+      "arena_sha256": "f5bb23b6809e398563dea25e622c3e07c89b678b93515a6f8e45d62729d25262",
+      "fp": "strict",
+      "guarded_case_sha256": "def76d4baa8e15f6daeddb7c46f59e80f407fac56dee5a65ac367a26e42fbb5f",
+      "shader": "1dbc7aa16260dacb",
+      "tier": "O3",
+      "trace": {
+        "backedges": 96,
+        "instructions": 110,
+        "load": 65536,
+        "si_sha256": "d8486310928108c79aa6dd2235cb0b71707bf8fd181362dd29235bfca215e387",
+        "store": 1024
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "gemm-64": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000043000000000000008500000000000040000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d0a000188"
+    },
+    "evidence": {
+      "arena_sha256": "15b7f49eb703c4671a305f7bc443fe894180654647521aa4ebd468a2a1c4566c",
+      "fp": "strict",
+      "guarded_case_sha256": "2ae99c4d32fd9c841a109b1166aad303e9188355770bef3abc1808be60dea3d3",
+      "shader": "1dbc7aa16260dacb",
+      "tier": "O3",
+      "trace": {
+        "backedges": 896,
+        "instructions": 110,
+        "load": 524288,
+        "si_sha256": "d8486310928108c79aa6dd2235cb0b71707bf8fd181362dd29235bfca215e387",
+        "store": 4096
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "gemm4-128": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000003010000000000000502000000000080000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d0a000188"
+    },
+    "evidence": {
+      "arena_sha256": "84b0e80bd3eb98e155b494a7db9a35fa597d4cd985b05760aebf1d2c6c265e11",
+      "fp": "strict",
+      "guarded_case_sha256": "808f3bf9fcf1f66e3404125a5903a96b5be5c7c0bb6d1f52ff3e95dd80a08810",
+      "shader": "3af8e9bad1f93ffe",
+      "tier": "O3",
+      "trace": {
+        "backedges": 8064,
+        "instructions": 111,
+        "load": 2621440,
+        "si_sha256": "a4ad314c544dfe656fbbed6f64ef43c646412bfce4c110bc9aca049470e40812",
+        "store": 16384
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "gemm4-32": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000013000000000000002500000000000020000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d0a000188"
+    },
+    "evidence": {
+      "arena_sha256": "f5bb23b6809e398563dea25e622c3e07c89b678b93515a6f8e45d62729d25262",
+      "fp": "strict",
+      "guarded_case_sha256": "24eeec51d4e2ae24a503e147bbd610f50729c4575a153a947d81122e18e9d4a0",
+      "shader": "3af8e9bad1f93ffe",
+      "tier": "O3",
+      "trace": {
+        "backedges": 120,
+        "instructions": 111,
+        "load": 40960,
+        "si_sha256": "a4ad314c544dfe656fbbed6f64ef43c646412bfce4c110bc9aca049470e40812",
+        "store": 1024
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "gemm4-64": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000043000000000000008500000000000040000000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9000000d0c000000008d0a000188"
+    },
+    "evidence": {
+      "arena_sha256": "15b7f49eb703c4671a305f7bc443fe894180654647521aa4ebd468a2a1c4566c",
+      "fp": "strict",
+      "guarded_case_sha256": "de8fa90ba432531cbb0cc3244f793f4dd2c008b05fb12b4ba161a00055181910",
+      "shader": "3af8e9bad1f93ffe",
+      "tier": "O3",
+      "trace": {
+        "backedges": 992,
+        "instructions": 111,
+        "load": 327680,
+        "si_sha256": "a4ad314c544dfe656fbbed6f64ef43c646412bfce4c110bc9aca049470e40812",
+        "store": 4096
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "row_sum-16384": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000003010000000000000502000000000000400000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9100800d0c000000008d0a000188"
+    },
+    "evidence": {
+      "arena_sha256": "f9fe95be9c5f706fbbe2303f942dfa19671ea964096f6dac90e6c0025ff93ed6",
+      "fp": "strict",
+      "guarded_case_sha256": "e21ad7e1ad1373364b9b46787e7f5678dc52a48ccc49f8471c9bade8b7322578",
+      "shader": "dc588f67759f4dd0",
+      "tier": "O3",
+      "trace": {
+        "barriers": 1,
+        "instructions": 346,
+        "load": 16384,
+        "shared_high_water": 32,
+        "si_sha256": "3b487e1a7eff23f2ea596e0bfc09b2caced998ae3dca0b56d9028735d7053375",
+        "store": 1
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "row_sum-256": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000007000000000000000d00000000000000010000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9100800d0c000000008d06000188"
+    },
+    "evidence": {
+      "arena_sha256": "75af3cb1217866eac90224f7b94da38e7248694dc41bdab97cb5b5393c5d6a86",
+      "fp": "strict",
+      "guarded_case_sha256": "b77c73249b3f242b2730e757d1259fa6c5351e0c9ed8cfbaf2a946215ed0eeef",
+      "shader": "d2552c555ea2cf35",
+      "tier": "O3",
+      "trace": {
+        "barriers": 1,
+        "instructions": 87,
+        "load": 256,
+        "shared_high_water": 32,
+        "si_sha256": "35651d49f96553c7db7ed3e35d613d8d684f15e90bad920805e6c2be62efc0bd",
+        "store": 1
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  },
+  "row_sum-32768": {
+    "bindings": {
+      "module_arena": false,
+      "relocations": [
+        0,
+        8,
+        16
+      ],
+      "uniform_hex": "00010000000000000003020000000000000504000000000000800000000100000100000001000000",
+      "usc_hex": "1d004001000000154d9100800d0c000000008d0a000188"
+    },
+    "evidence": {
+      "arena_sha256": "6049a20879e0e12efdac65dc28b75621112729c385883fff196e5b2a5a841255",
+      "fp": "strict",
+      "guarded_case_sha256": "dcce289250695be53b1a7a0e1030826824b7ed82066bbc153ec81c5fe135c9a1",
+      "shader": "e54cb70b8acf9860",
+      "tier": "O3",
+      "trace": {
+        "barriers": 1,
+        "instructions": 610,
+        "load": 32768,
+        "shared_high_water": 32,
+        "si_sha256": "b6df7f8be93e36f2eeb87280f836760ed2cc07a8698fa9b42a8166a2bcd9149d",
+        "store": 1
+      }
+    },
+    "kir": "f68352015bbf4140459fd6eb2f90592e37b69fc12b6a7cddccec5996ddf94e4c"
+  }
+}

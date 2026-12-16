@@ -38,6 +38,11 @@ jobs:
           cc -Wall -Werror -Icrates/kir-ffi/include crates/kir-ffi/tests/saxpy.c -Ltarget/debug -lkir_ffi -Wl,-rpath,"$PWD/target/debug" -o target/debug/kir-c-test
           target/debug/kir-c-test
           PYTHONPATH=crates/kir-ffi/python python3 -B crates/kir-ffi/tests/test_map.py
+      - name: Objective-C compute adapter (offline)
+        if: runner.os == 'macOS'
+        run: |
+          bash benchmarks/metal/build_adapter.sh
+          python3 -B benchmarks/metal/adapter_cases.py target/metal-adapter/scale --air benchmarks/cuda/workloads/scaling.ll
       - name: Clippy (macOS live-iogpu feature check)
         if: runner.os == 'macOS'
         run: cargo clippy --workspace --features live-iogpu --all-targets -- -D warnings
@@ -64,6 +69,16 @@ jobs:
           cp target/cuda-coverage.jsonl target/m-current.jsonl
           python3 -B benchmarks/cuda/check_samples.py target/cuda-corpus | tee target/m-current.log
           python3 -B benchmarks/cuda/mitigations.py current --check
+          python3 -B benchmarks/cuda/reference.py target/cuda-corpus > target/m25-offline.jsonl
+          python3 -B benchmarks/cuda/orbstack.py target/cuda-corpus --backend g13-sim --preflight > target/n02-preflight.jsonl
+          cmp benchmarks/cuda/results/n02-preflight.jsonl target/n02-preflight.jsonl
+          python3 -B benchmarks/cuda/hardware.py --list-cohorts > target/hardware-cohorts.txt || exit 1
+          while IFS= read -r cohort; do
+            pin=$cohort
+            if [ "$cohort" = h02 ]; then pin=h01; fi
+            python3 -B benchmarks/cuda/hardware.py target/cuda-corpus --cohort "$cohort" > "target/$pin-preflight.jsonl" || exit 1
+            cmp "benchmarks/cuda/results/$pin-preflight.jsonl" "target/$pin-preflight.jsonl" || exit 1
+          done < target/hardware-cohorts.txt
           python3 -B benchmarks/cuda/probe_module.py
           python3 -B benchmarks/cuda/run.py --samples target/cuda-corpus
       - uses: actions/upload-artifact@v4
@@ -74,3 +89,6 @@ jobs:
             target/cuda-coverage.jsonl
             target/m-current.cases.jsonl
             target/m-current.log
+            target/m25-offline.jsonl
+            target/n02-preflight.jsonl
+            target/h*-preflight.jsonl

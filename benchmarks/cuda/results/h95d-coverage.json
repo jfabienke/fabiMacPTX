@@ -1,0 +1,16 @@
+{
+  "after": 629,
+  "before": 628,
+  "build": "26B131",
+  "delta_pp": 0.16,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "bf16_async",
+      "coverage_pct": 99.21,
+      "verified": 629
+    }
+  ],
+  "timed_replays": 32
+}

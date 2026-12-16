@@ -218,7 +218,12 @@ fn simplify(block: &mut VBlock, report: &mut OptReport) {
     }
 }
 
-pub(super) fn run(code: &mut Vec<I>, boundaries: &[(usize, u128)], level: OptLevel) -> OptReport {
+pub(super) fn run(
+    code: &mut Vec<I>,
+    boundaries: &[(usize, u128)],
+    level: OptLevel,
+    allow_pipeline: bool,
+) -> OptReport {
     let mut report = OptReport::default();
     let (schedule, dce) = match level {
         OptLevel::O0 => return report,
@@ -296,8 +301,295 @@ pub(super) fn run(code: &mut Vec<I>, boundaries: &[(usize, u128)], level: OptLev
             &mut out,
         );
     }
+    if cfg!(feature = "o3-indexed")
+        && matches!(
+            level,
+            OptLevel::O3 {
+                scoreboard: crate::ScoreboardPolicy::BatchSlotZero,
+                ..
+            }
+        )
+    {
+        if cfg!(feature = "o3-pipeline") && allow_pipeline {
+            pipeline_loads(&mut out);
+        } else if cfg!(feature = "o3-stream") {
+            group_loads(&mut out);
+        } else {
+            pair_loads(&mut out);
+        }
+    }
     *code = out;
     report
+}
+
+fn word_load(inst: I) -> Option<(Reg, Reg)> {
+    if let I::DeviceLoad {
+        dst,
+        index,
+        base,
+        format: crate::MemFormat::U32,
+        scoreboard: 0,
+        ..
+    } = inst
+        && (base == crate::BaseAddr::RegPair(super::BASE.index)
+            || matches!(base, crate::BaseAddr::UniformPair(_)))
+        && dst.size == crate::RegSize::Bits32
+        && index.size == crate::RegSize::Bits32
+    {
+        Some((dst, index))
+    } else {
+        None
+    }
+}
+
+// Inside a straight-line region or uniform loop body, overlap two groups of loads.
+// Wait only for slots touched by the current instruction. A non-ALU
+// boundary (including a store, mask, fence or stop) drains both slots.
+fn pipeline_loads(code: &mut Vec<I>) {
+    let mut out = Vec::with_capacity(code.len());
+    let mut pending = [0u128; 2];
+    let mut messages = [0; 2];
+    let mut slot = 0;
+    let mut reads = Vec::new();
+    let mut iter = code.iter().copied().peekable();
+    while let Some(mut inst) = iter.next() {
+        let load = match inst {
+            I::DeviceLoad {
+                dst,
+                index,
+                base,
+                format: crate::MemFormat::U64,
+                scoreboard: 0,
+                ..
+            } if cfg!(feature = "o3-pair")
+                && dst.size == crate::RegSize::Bits64
+                && index.size == crate::RegSize::Bits32
+                && (base == crate::BaseAddr::RegPair(super::BASE.index)
+                    || matches!(base, crate::BaseAddr::UniformPair(_))) =>
+            {
+                Some((3u128 << dst.index, index))
+            }
+            _ => word_load(inst).map(|(r, index)| (bit(v(r)), index)),
+        }
+        .filter(|_| iter.peek() == Some(&I::Wait { slot: 0 }));
+        let touched = if let Some((dst, index)) = load {
+            dst | bit(v(index)) | bit(v(super::BASE)) | bit(v(super::HIGH))
+        } else if let I::Warp { dst, src, op } = inst
+            && ((cfg!(feature = "o3-pair") && matches!(op, crate::isa::WarpOp::Xor(_)))
+                || (cfg!(feature = "o3-tile") && matches!(op, crate::isa::WarpOp::Broadcast(_))))
+        {
+            bit(v(dst)) | bit(v(src))
+        } else if let Some(alu) = lift(inst) {
+            reads.clear();
+            alu.uses(&mut reads);
+            reads
+                .iter()
+                .copied()
+                .chain(alu.def())
+                .fold(0, |mask, r| mask | bit(r))
+        } else {
+            u128::MAX
+        };
+        for (i, busy) in pending.iter_mut().enumerate() {
+            if *busy & touched != 0 {
+                out.push(I::Wait { slot: i as u8 });
+                *busy = 0;
+                messages[i] = 0;
+            }
+        }
+        if let Some((mask, _)) = load
+            && let I::DeviceLoad {
+                ref mut scoreboard, ..
+            } = inst
+        {
+            iter.next(); // replace the emitter's immediate wait
+            if messages[slot] == 8 {
+                slot ^= 1;
+            }
+            if messages[slot] == 8 {
+                out.push(I::Wait { slot: slot as u8 });
+                pending[slot] = 0;
+                messages[slot] = 0;
+            }
+            *scoreboard = slot as u8;
+            pending[slot] |= mask;
+            messages[slot] += 1;
+        }
+        out.push(inst);
+    }
+    debug_assert_eq!(pending, [0; 2]); // Stop is a hard boundary.
+    *code = out;
+}
+
+// Batch independent loads, retaining the final drain at its original
+// boundary. A second hardware slot can hold up to eight more loads.
+fn group_loads(code: &mut Vec<I>) {
+    let mut pending = 0u128;
+    let mut last_wait = None;
+    let mut remove = vec![false; code.len()];
+    let mut second = vec![false; code.len()];
+    let mut reads = Vec::new();
+    for (i, &inst) in code.iter().enumerate() {
+        if let Some((dst, index)) = word_load(inst)
+            && code.get(i + 1) == Some(&I::Wait { slot: 0 })
+        {
+            let hazard = [dst, index, super::BASE, super::HIGH]
+                .iter()
+                .any(|r| pending & (1u128 << r.index) != 0);
+            if let Some(wait) = last_wait
+                && !hazard
+                && pending.count_ones() < if cfg!(feature = "o3-wide") { 16 } else { 8 }
+            {
+                remove[wait] = true;
+            } else {
+                pending = 0;
+            }
+            second[i] = pending.count_ones() >= 8;
+            pending |= 1u128 << dst.index;
+            last_wait = Some(i + 1);
+        } else if last_wait.is_some() && last_wait != Some(i) {
+            if let Some(v) = lift(inst) {
+                reads.clear();
+                v.uses(&mut reads);
+                if reads
+                    .iter()
+                    .copied()
+                    .chain(v.def())
+                    .all(|r| pending & bit(r) == 0)
+                {
+                    continue;
+                }
+            }
+            last_wait = None;
+            pending = 0;
+        }
+    }
+    let mut write = 0;
+    for read in 0..code.len() {
+        if remove[read] {
+            continue;
+        }
+        let mut inst = code[read];
+        if second[read]
+            && let I::DeviceLoad {
+                ref mut scoreboard, ..
+            } = inst
+        {
+            *scoreboard = 1;
+        }
+        code[write] = inst;
+        write += 1;
+        if matches!(inst, I::Wait { slot: 0 }) && read > 0 && second[read - 1] {
+            code[write] = I::Wait { slot: 1 };
+            write += 1;
+        }
+    }
+    code.truncate(write);
+}
+
+// Region lowering materializes the next pointer in BASE/HIGH between
+// word loads. Both loads may retire on the second wait if the pending
+// result is neither consumed nor overwritten. Never cross a mask, fence,
+// store, or even a third load. The final verifier also checks hazards.
+fn pair_loads(code: &mut Vec<I>) {
+    let mut read = 0;
+    let mut write = 0;
+    while read < code.len() {
+        if let [
+            I::DeviceLoad {
+                dst: a,
+                base: crate::BaseAddr::RegPair(base),
+                format: crate::MemFormat::U32,
+                scoreboard: 0,
+                ..
+            },
+            I::Wait { slot: 0 },
+            I::Mov {
+                dst: super::BASE,
+                src: Src::Reg(lo),
+            },
+            I::Mov {
+                dst: super::HIGH,
+                src: Src::Reg(hi),
+            },
+            I::DeviceLoad {
+                dst: b,
+                base: crate::BaseAddr::RegPair(next),
+                index,
+                format: crate::MemFormat::U32,
+                scoreboard: 0,
+                ..
+            },
+            I::Wait { slot: 0 },
+            ..,
+        ] = &code[read..]
+            && *base == super::BASE.index
+            && *next == *base
+            && [*a, *b, *lo, *hi, *index]
+                .iter()
+                .all(|r| r.size == crate::RegSize::Bits32)
+            && ![super::BASE, super::HIGH, *lo, *hi, *b, *index].contains(a)
+        {
+            code[write] = code[read];
+            code.copy_within(read + 2..read + 6, write + 1);
+            read += 6;
+            write += 5;
+        } else {
+            code[write] = code[read];
+            read += 1;
+            write += 1;
+        }
+    }
+    code.truncate(write);
+}
+
+#[test]
+fn pipeline_waits_for_dependencies_and_preserves_the_other_slot() {
+    let r = Reg::r32;
+    let load = |dst, index, scoreboard| I::DeviceLoad {
+        dst: r(dst),
+        base: crate::BaseAddr::UniformPair(crate::UniformReg(0)),
+        index: r(index),
+        shift: 2,
+        format: crate::MemFormat::U32,
+        scoreboard,
+    };
+    let wait = |slot| I::Wait { slot };
+    let mut code = Vec::new();
+    for i in 10..26 {
+        code.extend([load(i, 8, 0), wait(0)]);
+    }
+    let add = I::FAdd {
+        dst: r(26),
+        a: r(10),
+        b: r(17),
+    };
+    code.extend([
+        add,
+        load(11, 12, 0),
+        wait(0),
+        load(14, 11, 0),
+        wait(0),                            // address depends on the preceding load
+        I::MovImm32 { dst: r(14), imm: 0 }, // clobber an in-flight result
+        I::Stop,
+    ]);
+    pipeline_loads(&mut code);
+    let loads: Vec<_> = (10..26).map(|i| load(i, 8, u8::from(i >= 18))).collect();
+    assert_eq!(&code[..16], loads);
+    assert_eq!(
+        &code[16..],
+        &[
+            wait(0),
+            add,
+            load(11, 12, 0),
+            wait(0),
+            load(14, 11, 0),
+            wait(0),
+            I::MovImm32 { dst: r(14), imm: 0 },
+            wait(1),
+            I::Stop,
+        ]
+    );
 }
 
 #[test]
@@ -324,13 +616,74 @@ fn mask_boundaries_preserve_inputs_and_kill_dead_copies() {
         I::Wait { slot: 0 },
     ];
     let original = code.clone();
-    run(&mut code, &[], OptLevel::O0);
+    run(&mut code, &[], OptLevel::O0, false);
     assert_eq!(code, original);
-    let stats = run(&mut code, &[], OptLevel::O2 { unroll_factor: 4 });
+    let stats = run(&mut code, &[], OptLevel::O2 { unroll_factor: 4 }, false);
     assert_eq!(code.first(), original.first());
     assert_eq!(&code[code.len() - 2..], &original[5..]);
     assert_eq!(stats.peephole.dead_insts_removed, 1);
     assert_eq!(stats.regalloc.vregs_allocated, 3);
     assert_eq!(code[1], original[2]);
     assert_eq!(code[3], original[4]);
+}
+
+#[test]
+fn pair_only_independent_loads_with_an_immediate_final_wait() {
+    let a = Reg::r32(10);
+    let b = Reg::r32(11);
+    let index = Reg::r32(12);
+    let load = |dst, index| I::DeviceLoad {
+        dst,
+        base: crate::BaseAddr::RegPair(super::BASE.index),
+        index,
+        shift: 2,
+        format: crate::MemFormat::U32,
+        scoreboard: 0,
+    };
+    let wait = I::Wait { slot: 0 };
+    let sequence = [
+        load(a, index),
+        wait,
+        I::Mov {
+            dst: super::BASE,
+            src: Src::Reg(Reg::r32(8)),
+        },
+        I::Mov {
+            dst: super::HIGH,
+            src: Src::Reg(Reg::r32(9)),
+        },
+        load(b, index),
+        wait,
+    ];
+    let mut code = sequence.repeat(3);
+    pair_loads(&mut code);
+    let mut paired = sequence.to_vec();
+    paired.remove(1);
+    assert_eq!(code, paired.repeat(3));
+    for (pos, inst) in [
+        (
+            2,
+            I::Mov {
+                dst: super::BASE,
+                src: Src::Reg(a),
+            },
+        ),
+        (
+            3,
+            I::Mov {
+                dst: super::HIGH,
+                src: Src::Reg(a),
+            },
+        ),
+        (3, I::EndMask),
+        (4, load(b, a)),
+        (4, load(a, index)),
+        (5, I::Wait { slot: 1 }),
+    ] {
+        let mut original = sequence;
+        original[pos] = inst;
+        let mut code = original.to_vec();
+        pair_loads(&mut code);
+        assert_eq!(code, original);
+    }
 }

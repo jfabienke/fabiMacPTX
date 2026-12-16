@@ -1,0 +1,31 @@
+{
+  "after": 302,
+  "before": 298,
+  "build": "26B131",
+  "delta_pp": 0.63,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "single",
+      "coverage_pct": 47.16,
+      "verified": 299
+    },
+    {
+      "case": "chunk",
+      "coverage_pct": 47.32,
+      "verified": 300
+    },
+    {
+      "case": "staged",
+      "coverage_pct": 47.48,
+      "verified": 301
+    },
+    {
+      "case": "staged_chunk",
+      "coverage_pct": 47.63,
+      "verified": 302
+    }
+  ],
+  "timed_replays": 128
+}

@@ -1,0 +1,26 @@
+{
+  "after": 415,
+  "before": 412,
+  "build": "26B131",
+  "delta_pp": 0.47,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "texture",
+      "coverage_pct": 65.14,
+      "verified": 413
+    },
+    {
+      "case": "surface_texture",
+      "coverage_pct": 65.3,
+      "verified": 414
+    },
+    {
+      "case": "driver_texture",
+      "coverage_pct": 65.46,
+      "verified": 415
+    }
+  ],
+  "timed_replays": 96
+}

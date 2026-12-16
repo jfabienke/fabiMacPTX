@@ -1,0 +1,31 @@
+{
+  "after": 49,
+  "before": 45,
+  "build": "26B131",
+  "delta_pp": 0.63,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "driver8",
+      "coverage_pct": 7.26,
+      "verified": 46
+    },
+    {
+      "case": "driver16",
+      "coverage_pct": 7.41,
+      "verified": 47
+    },
+    {
+      "case": "naive",
+      "coverage_pct": 7.57,
+      "verified": 48
+    },
+    {
+      "case": "large_chunk",
+      "coverage_pct": 7.73,
+      "verified": 49
+    }
+  ],
+  "timed_replays": 128
+}

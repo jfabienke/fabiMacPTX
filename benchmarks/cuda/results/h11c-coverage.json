@@ -1,0 +1,61 @@
+{
+  "after": 348,
+  "before": 338,
+  "build": "26B131",
+  "delta_pp": 1.58,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "single_16_0",
+      "coverage_pct": 53.47,
+      "verified": 339
+    },
+    {
+      "case": "single_16_1",
+      "coverage_pct": 53.63,
+      "verified": 340
+    },
+    {
+      "case": "single_8_0",
+      "coverage_pct": 53.79,
+      "verified": 341
+    },
+    {
+      "case": "single_8_1",
+      "coverage_pct": 53.94,
+      "verified": 342
+    },
+    {
+      "case": "single_4_0",
+      "coverage_pct": 54.1,
+      "verified": 343
+    },
+    {
+      "case": "single_4_1",
+      "coverage_pct": 54.26,
+      "verified": 344
+    },
+    {
+      "case": "single_2_0",
+      "coverage_pct": 54.42,
+      "verified": 345
+    },
+    {
+      "case": "single_2_1",
+      "coverage_pct": 54.57,
+      "verified": 346
+    },
+    {
+      "case": "single_1_0",
+      "coverage_pct": 54.73,
+      "verified": 347
+    },
+    {
+      "case": "single_1_1",
+      "coverage_pct": 54.89,
+      "verified": 348
+    }
+  ],
+  "timed_replays": 320
+}

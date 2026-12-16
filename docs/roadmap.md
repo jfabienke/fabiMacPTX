@@ -40,9 +40,9 @@ The [per-step measurements](../benchmarks/cuda/results/mitigations.json) count e
 
 ### Next Apple GPU priorities
 
-Follow the [G13 execution plan](execution-plan.md) for the M23–M26 correctness checkpoints, CUDA Driver API subset and performance experiments. M24f reached 317/634 simulated entries (50%) across 82 sample directories. M25 adds independent NVIDIA reference comparisons.
+Follow the [G13 execution plan](execution-plan.md) for the M23–M26 correctness checkpoints, CUDA Driver API subset and performance experiments. H95 reached 634/634 simulated entries (100%) across 119 sample directories. The [M25a reference suite](../benchmarks/cuda/README.md#cross-checking-original-ptx) checks four controls and 100 reduction probes across O1–O3 offline. The [OrbStack bridge](../benchmarks/cuda/README.md#native-g13-via-the-orbstack-shim) passed 13/13 cases on each of Metal, G13 simulation and native Direct IOGPU. The [H14–H95 hardware checks](../benchmarks/cuda/README.md#guarded-hardware-qualification) raised cumulative hardware coverage from 360/634 to 634/634 (100%) across the pinned corpus. The last nine [GEMMs](../benchmarks/cuda/README.md#h95-tensor-core-tiles) cover CTA zero and the entire reduction dimension. The simulation and hardware totals include ten return-only entries and 100 entries with explicit zero-fill for absent downward shuffle sources. NVIDIA execution remains pending.
 
-- **Execution coverage.** Add fixtures for the [317 entries without passing simulation checks](../benchmarks/cuda/README.md#execution-gaps), prioritizing the 100 partial-warp mismatches and the 58 untested graph segmentation and radix sort entries. Qualify multi-workgroup synchronization and persistent device storage separately. Record the percentage-point change after each step.
+- **Execution coverage.** Add fixtures for the [34 entries without passing simulation checks](../benchmarks/cuda/README.md#execution-gaps), prioritizing random number generation, numerical kernels and synchronization. Qualify multi-workgroup synchronization and persistent device storage separately. Record the percentage-point change after each step.
 - **M1 Ultra reliability.** [Corrected compute state and verified six direct rounds](../benchmarks/metal/g13-recovery.md) on Mac13,2. Validate persistent sessions, extended concurrent workloads and the new layout on M1 Pro.
 - **Shared memory.** Specialize the conservative shared allocation to the launch size. Verify [KIR shared reverse](../examples/kir/shared_reverse.kir), histograms and multi-warp reductions on hardware.
 - **Control flow and grids.** Optimize masked SSA edge copies and loops, verify reconvergence on hardware and extend native dispatch to 2D and 3D grids. Use PTX-compiled tiled SGEMM to exercise these features together.
@@ -83,6 +83,16 @@ The minimum remains one additional working GPU backend beyond Apple. The preferr
 2. Extend coverage to partial workgroups, divergent lanes, synchronization, and floating-point edge cases. Declare numerical tolerances per case.
 3. Document which operations each target implements directly, emulates, or rejects. Resolve assumptions about subgroup width, argument layout, and numeric behavior in the specification before freezing it.
 
-## Exploratory frontends
+## Additional frontends
 
-An Apple AIR importer could test KIR's resource bindings and function specialization against Metal compute kernels. An optional MLIR bridge could translate a subset of the GPU dialect while preserving the standalone Rust build. Both are exploratory and have no scheduled release.
+The [Apple AIR importer](air.md) lowers six Metal scaling kernels through verified KIR to G13. All 23 cases passed [hardware checks on the M1 Ultra](../benchmarks/cuda/air-metal.md) with both Metal and Direct IOGPU. The [optimized O3 build](../benchmarks/cuda/air-parity.md) subsequently led both Apple paths on all 23 median GPU times and retained the fresh compilation advantage.
+
+The [Metal driver discovery study](metal-driver-discovery.md) found no supported system-wide publication path for a third-party Metal accelerator. Keep AIR integration explicit. The [compute client inventory](metal-driver-discovery.md#how-much-metal-do-our-clients-use) identifies 25 protocol calls across the two benchmark clients.
+
+The [Objective-C adapter](metal-compute-adapter.md) runs both clients offline. On Mac13,2, all 23 reviewed scaling cases passed Direct IOGPU through source, linked libraries and textual AIR. Next, measure cold import, first dispatch and steady-state latency separately. Expand independent buffer bindings and persistent command submission under differential tests before widening hardware eligibility.
+
+1. Expand the corpus across compiler versions. Track rejected operations, argument layouts and floating-point edge cases by entry.
+2. Add function constants, vector types and richer resource bindings with explicit validation of each ABI.
+3. Specialize fixed reduction shuffles and simplify loop branches. Replay each changed binary before comparing GPU time and compilation latency on the same fixtures.
+
+An optional MLIR bridge for a subset of the GPU dialect remains exploratory.

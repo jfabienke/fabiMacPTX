@@ -1,0 +1,31 @@
+{
+  "after": 264,
+  "before": 260,
+  "build": "26B131",
+  "delta_pp": 0.63,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "tree0_d",
+      "coverage_pct": 41.17,
+      "verified": 261
+    },
+    {
+      "case": "tree1_d",
+      "coverage_pct": 41.32,
+      "verified": 262
+    },
+    {
+      "case": "tree2_d",
+      "coverage_pct": 41.48,
+      "verified": 263
+    },
+    {
+      "case": "tree3_d",
+      "coverage_pct": 41.64,
+      "verified": 264
+    }
+  ],
+  "timed_replays": 128
+}

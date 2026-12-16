@@ -45,5 +45,5 @@ fn g13_mode_is_opt_in_for_scalar_and_packed_arithmetic() {
         FloatMode::G13,
     )
     .expect("execute G13 mode");
-    assert_eq!(words(native), [0x0080_0000, 1, 0x0000_0200]);
+    assert_eq!(words(native), [0x0080_0000, 1, 0x8000_0200]);
 }

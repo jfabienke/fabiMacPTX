@@ -6,6 +6,8 @@ import shlex
 import subprocess
 import tempfile
 
+import tensor_gemm
+
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -43,7 +45,7 @@ class FixtureRunner:
                    grid=case.get("grid", [1, 1, 1]), block=case.get("block", [1, 1, 1]),
                    dynamic_shared=case.get("dynamic_shared", 0), seed=seed,
                    expected_printf=expected_printf, reference=["interpreter"])
-        for field in ("check", "check_globals"):
+        for field in ("check", "check_globals", "check_buffers"):
             if field in case:
                 row["reference"].append(field)
         if expected_printf is not None:
@@ -64,7 +66,7 @@ class FixtureRunner:
                 result = subprocess.run(
                     [self.cli, "eval", path, "--kernel", name, "--case", case_path,
                      "--g13", "--O2", "--fp", "contract"],
-                    capture_output=True, timeout=120)
+                    capture_output=True, timeout=480 if name in tensor_gemm.ENTRIES else 120)
             row["exit_code"] = result.returncode
             if result.stderr:
                 row["stderr"] = result.stderr.decode(errors="replace")[:2048]

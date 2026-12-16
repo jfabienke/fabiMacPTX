@@ -1,0 +1,4 @@
+size,kernel,blocks,held_out_p50_us,other_p50_us
+32,gemm,4,40.958,60.083
+64,gemm,16,65.166,89.666
+128,gemm,64,120.625,168.042

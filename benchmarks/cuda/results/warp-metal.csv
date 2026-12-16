@@ -1,0 +1,3 @@
+label,size,unit,native_p50_us,native_rate,native_p90_us,native_p99_us,original_p50_us,original_rate,original_p90_us,original_p99_us,metal_p50_us,metal_rate,metal_p90_us,metal_p99_us,metal_over_native,native_wins_vs_metal,original_over_native,native_wins_vs_original
+warp_rows,16384,GB/s,6.709,9.81,10.584,288.875,7.166,9.18,7.417,597.834,11.625,5.66,12.333,2062.833,1.733,3,1.068,3
+warp_rows,262144,GB/s,9.375,112.29,9.625,2247.75,23.959,43.94,106.791,2131.334,25.833,40.75,40.5,2296.042,2.756,3,2.556,3

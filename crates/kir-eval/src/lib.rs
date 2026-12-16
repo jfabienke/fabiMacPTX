@@ -3,6 +3,15 @@
 //! and numerical policy. This crate never opens a device or submits work.
 
 pub mod case;
+mod compiler;
+pub use compiler::{CacheStats, Compilation, Compiler};
+
+/// One parameter of a launch over a single shared byte arena.
+#[derive(Clone, Copy, Debug)]
+pub enum ArenaArg {
+    Offset(usize),
+    Word(u32),
+}
 pub mod json;
 pub use agx_codegen::OptLevel;
 use agx_codegen::{
@@ -16,6 +25,7 @@ use case::{pack_params_with_base, pack_uniform_template};
 use kir::interp::run_with_float_mode;
 pub use kir::interp::{FloatMode, Launch};
 use kir::ir::{Kernel, Module};
+use std::borrow::Cow;
 use std::time::Instant;
 
 fn is_kir_source(src: &str) -> bool {
@@ -25,17 +35,23 @@ fn is_kir_source(src: &str) -> bool {
         .is_some_and(|first| first.starts_with("kir "))
 }
 
-/// Parse and verify textual KIR or PTX, returning the detected format.
+/// Parse and verify textual KIR, Apple AIR or PTX, returning the detected format.
 pub fn parse_module_auto(src: &str) -> Result<(Module, &'static str), (&'static str, String)> {
-    if is_kir_source(src) {
-        let m: Module = src.parse().map_err(|e| ("parse", format!("{e}")))?;
-        m.verify().map_err(|e| ("verify", format!("{e}")))?;
-        Ok((m, "kir"))
+    let (m, fmt) = if is_kir_source(src) {
+        (src.parse().map_err(|e| ("parse", format!("{e}")))?, "kir")
+    } else if kir::air::is_air_source(src) {
+        (
+            kir::air::lower(src).map_err(|e| ("air", e.to_string()))?,
+            "air",
+        )
     } else {
-        let m = kir::ptx::lower(src).map_err(|e| ("ptx", format!("{e}")))?;
-        m.verify().map_err(|e| ("verify", format!("{e}")))?;
-        Ok((m, "ptx"))
-    }
+        (
+            kir::ptx::lower(src).map_err(|e| ("ptx", e.to_string()))?,
+            "ptx",
+        )
+    };
+    // All three parsers verify their result, including SSA dominance.
+    Ok((m, fmt))
 }
 
 pub fn select_kernel<'a>(module: &'a Module, name: Option<&str>) -> Result<&'a Kernel, String> {
@@ -52,6 +68,8 @@ pub fn select_kernel<'a>(module: &'a Module, name: Option<&str>) -> Result<&'a K
 
 #[derive(Clone, Debug)]
 pub struct CompileMetrics {
+    /// Generated code requires this case's scalar arguments and block dimensions.
+    pub launch_specialized: bool,
     pub loads_reused: usize,
     pub stores_forwarded: usize,
     pub stores_removed: usize,
@@ -79,25 +97,64 @@ pub fn compile_for_g13(
     opt_level: OptLevel,
     tg_threads: u32,
 ) -> Result<CompileMetrics, String> {
-    compile_metrics(kernel, opt_level, tg_threads, false)
+    compile_metrics(kernel, opt_level, tg_threads, None, Instant::now())
+}
+
+// These inputs are shared by specialization and its cache key. The current
+// contents of buffers and the launch's expected output never enter codegen.
+#[derive(Clone, PartialEq, Eq)]
+struct Binding {
+    launch: Launch,
+    zero_shared: u32,
+    params: Vec<u8>,
+}
+
+impl Binding {
+    fn new(kernel: &Kernel, case: &CaseSpec) -> Result<Self, String> {
+        Ok(Self {
+            launch: case.launch(),
+            zero_shared: case.zero_shared_bytes(kernel)?,
+            params: pack_params_with_base(kernel, case, 0)?,
+        })
+    }
 }
 
 fn compile_metrics(
     kernel: &Kernel,
     opt_level: OptLevel,
     tg_threads: u32,
-    isolated: bool,
+    isolated: Option<&Binding>,
+    t0: Instant,
 ) -> Result<CompileMetrics, String> {
-    let t0 = Instant::now();
-    let bundle = if isolated {
-        agx_codegen::lower_isolated_to_silicon_bundle(
-            kernel,
-            agx_codegen::LowerConfig {
+    let mut launch_specialized = false;
+    let bundle = if let Some(case) = isolated {
+        let config = agx_codegen::LowerConfig {
+            opt_level,
+            ..Default::default()
+        };
+        let shared = case.zero_shared;
+        if cfg!(feature = "o3-launch")
+            && shared == 0
+            && matches!(
                 opt_level,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| e.to_string())?
+                OptLevel::O3 {
+                    scoreboard: agx_codegen::ScoreboardPolicy::BatchSlotZero,
+                    ..
+                }
+            )
+            && let Some(bound) = agx_codegen::lower_kir::specialize_launch(
+                kernel,
+                config,
+                &case.params,
+                case.launch.block,
+            )
+        {
+            launch_specialized = true;
+            bound
+        } else {
+            agx_codegen::lower_isolated_for_launch(kernel, config, shared, tg_threads)
+                .map_err(|e| e.to_string())?
+        }
     } else {
         kir_runtime::g13::compile(kernel, opt_level)?
     };
@@ -119,6 +176,7 @@ fn compile_metrics(
     let dce = bundle.tier1.opt_report.peephole.dead_insts_removed;
 
     Ok(CompileMetrics {
+        launch_specialized,
         loads_reused: bundle.tier1.opt_report.loads_reused,
         stores_forwarded: bundle.tier1.opt_report.stores_forwarded,
         stores_removed: bundle.tier1.opt_report.stores_removed,
@@ -180,17 +238,19 @@ pub fn run_cpu_case(
     case: &CaseSpec,
     mode: FloatMode,
 ) -> Result<(Vec<u8>, u64), String> {
-    let (bytes, time, _) = run_cpu_logged(module, kernel, case, mode)?;
-    Ok((bytes, time))
+    let (cpu, _) = run_cpu_logged(module, kernel, case, mode)?;
+    Ok((cpu.output, cpu.int_us))
 }
 
-fn run_cpu_logged(
+// Retain the launch binding so that compilation cannot drift from the
+// reference case, and an ordered rendezvous needs only one CPU execution.
+fn run_cpu_logged<'a>(
     module: &Module,
-    kernel: &Kernel,
+    kernel: &'a Kernel,
     case: &CaseSpec,
     mode: FloatMode,
-) -> Result<(Vec<u8>, u64, Vec<String>), String> {
-    let bound = case.bind_grid_sync(module, kernel)?;
+) -> Result<(CpuResult, Cow<'a, Kernel>), String> {
+    let bound = case.bind_kernel(module, kernel)?;
     let kernel = bound.as_ref();
     let mut mem = case.static_memory(module)?;
     let dyn_base = mem.global.len().next_multiple_of(256);
@@ -198,15 +258,35 @@ fn run_cpu_logged(
     mem.global.resize(dyn_base, 0);
     mem.global.extend_from_slice(case.initial_memory());
     let t0 = Instant::now();
-    run_with_float_mode(
-        kernel,
-        case.launch,
-        &params,
-        &mut mem.global,
-        &mem.constant,
-        mode,
-    )
-    .map_err(|e| e.to_string())?;
+    let specialized = if case.ordered_rendezvous() || case.collective_split() {
+        let specialize = if case.collective_split() {
+            kir::interp::collective_split
+        } else {
+            kir::interp::ordered_rendezvous
+        };
+        Some(
+            specialize(
+                kernel,
+                case.launch,
+                &params,
+                &mut mem.global,
+                &mem.constant,
+                mode,
+            )
+            .map_err(|e| e.to_string())?,
+        )
+    } else {
+        run_with_float_mode(
+            kernel,
+            case.launch,
+            &params,
+            &mut mem.global,
+            &mem.constant,
+            mode,
+        )
+        .map_err(|e| e.to_string())?;
+        None
+    };
     let int_us = t0.elapsed().as_micros() as u64;
     case.verify_globals(module, &mem.global[..dyn_base])?;
     let messages = kir::printf::messages(kernel, &mem.global).map_err(|e| e.to_string())?;
@@ -215,7 +295,15 @@ fn run_cpu_logged(
     } else {
         mem.global.split_off(dyn_base)
     };
-    Ok((output, int_us, messages))
+    Ok((
+        CpuResult {
+            output,
+            int_us,
+            messages,
+            check: None,
+        },
+        specialized.map(Cow::Owned).unwrap_or(bound),
+    ))
 }
 
 /// Stage names match the JSON CLI. Comparison failures retain their first mismatch.
@@ -300,24 +388,27 @@ pub fn evaluate_cpu(
     mode: FloatMode,
     baseline: Option<&[u8]>,
 ) -> Result<CpuResult, EvalError> {
-    let (output, int_us, messages) =
+    interpret(module, kernel, case, mode, baseline).map(|(cpu, _)| cpu)
+}
+
+fn interpret<'a>(
+    module: &Module,
+    kernel: &'a Kernel,
+    case: &CaseSpec,
+    mode: FloatMode,
+    baseline: Option<&[u8]>,
+) -> Result<(CpuResult, Cow<'a, Kernel>), EvalError> {
+    let (mut cpu, bound) =
         run_cpu_logged(module, kernel, case, mode).map_err(|e| EvalError::new("interp", e))?;
-    let check = if case.check().is_some() || baseline.is_some() {
-        let report = verify_output_against_case(case, &output, baseline)
+    if case.check().is_some() || baseline.is_some() {
+        let report = verify_output_against_case(case, &cpu.output, baseline)
             .map_err(|e| EvalError::new("check", e))?;
         if !report.ok {
             return Err(EvalError::mismatch("interp", report));
         }
-        Some(report)
-    } else {
-        None
-    };
-    Ok(CpuResult {
-        messages,
-        output,
-        int_us,
-        check,
-    })
+        cpu.check = Some(report);
+    }
+    Ok((cpu, bound))
 }
 
 /// Evaluate alternative launch geometry without changing the saved case or copying its buffers.
@@ -331,9 +422,14 @@ pub fn evaluate_with_launch(
     opt: OptLevel,
     baseline: Option<&[u8]>,
 ) -> Result<Evaluation, EvalError> {
-    let mut trial = case.clone();
-    trial.launch = launch;
-    evaluate(module, entry, &trial, mode, opt, baseline)
+    evaluate(
+        module,
+        entry,
+        &case.with_launch(launch),
+        mode,
+        opt,
+        baseline,
+    )
 }
 
 /// Interpret, compile once and compare the Tier-1 simulator with the interpreter.
@@ -347,14 +443,44 @@ pub fn evaluate(
     opt: OptLevel,
     baseline: Option<&[u8]>,
 ) -> Result<Evaluation, EvalError> {
+    evaluate_with_readback(module, entry, case, mode, opt, baseline, |_| {})
+}
+
+/// Expose the simulator's dynamic arena after a successful differential check.
+/// The callback borrows the original bytes, so ordinary evaluation needs no extra copy.
+pub fn evaluate_with_readback(
+    module: &Module,
+    entry: Option<&str>,
+    case: &CaseSpec,
+    mode: FloatMode,
+    opt: OptLevel,
+    baseline: Option<&[u8]>,
+    readback: impl FnOnce(&[u8]),
+) -> Result<Evaluation, EvalError> {
     let kernel = select_kernel(module, entry).map_err(|e| EvalError::new("kernel", e))?;
-    let cpu = evaluate_cpu(module, kernel, case, mode, baseline)?;
-    let bound = case
-        .bind_grid_sync(module, kernel)
-        .map_err(|e| EvalError::new("codegen", e))?;
+    let (cpu, bound) = interpret(module, kernel, case, mode, baseline)?;
     let kernel = bound.as_ref();
-    let metrics = compile_metrics(kernel, opt, case_tg_threads(Some(case)), true)
-        .map_err(|e| EvalError::new("codegen", e))?;
+    let start = Instant::now();
+    let binding = Binding::new(kernel, case).map_err(|e| EvalError::new("codegen", e))?;
+    let metrics = compile_metrics(
+        kernel,
+        opt,
+        case_tg_threads(Some(case)),
+        Some(&binding),
+        start,
+    )
+    .map_err(|e| EvalError::new("codegen", e))?;
+    finish_evaluation(module, kernel, case, cpu, metrics, readback)
+}
+
+fn finish_evaluation(
+    module: &Module,
+    kernel: &Kernel,
+    case: &CaseSpec,
+    cpu: CpuResult,
+    metrics: CompileMetrics,
+    readback: impl FnOnce(&[u8]),
+) -> Result<Evaluation, EvalError> {
     let binding_error = |e: String| EvalError::new("sim_diff", e);
     let (mut uniforms, device, dynamic) = if !metrics.silicon.requires_module_arena {
         let template = pack_uniform_template(
@@ -463,6 +589,7 @@ pub fn evaluate(
     if !simulation.ok {
         return Err(EvalError::mismatch("sim_diff", simulation));
     }
+    readback(simulated);
     Ok(Evaluation {
         metrics,
         cpu,

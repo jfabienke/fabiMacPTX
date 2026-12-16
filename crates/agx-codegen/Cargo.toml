@@ -7,6 +7,27 @@ repository.workspace = true
 authors.workspace = true
 description = "Clean-room Apple G13 AGX ISA encoder/decoder, -O2 optimizer, 23-byte USC descriptor builder, static hazard verifier, KIR lowerer, and simulator."
 
+[features]
+# Keep prior hardware qualifications reproducible until new binaries are reviewed.
+o3-indexed = []
+o3-butterfly = []
+o3-stream = ["o3-indexed"]
+o3-wide = ["o3-stream"]
+o3-structured = []
+o3-uniform = ["o3-structured", "o3-wide"]
+o3-window = ["o3-uniform"]
+o3-pipeline = ["o3-window"]
+o3-compact = ["o3-pipeline"]
+o3-strip = ["o3-compact"]
+o3-tile = ["o3-compact", "o3-butterfly"]
+o3-prefetch = ["o3-compact"]
+o3-interleave = ["o3-prefetch"]
+o3-stride = ["o3-interleave"]
+o3-pair = ["o3-interleave", "o3-tile"]
+o3-packet = ["o3-pair"]
+o3-loops = ["o3-packet"]
+o3-immediates = ["o3-loops"]
+
 [dependencies]
 kir = { path = "../kir" }
 

@@ -12,6 +12,8 @@ use crate::mir::{VInst, VProgram, VReg, VSrc};
 pub enum FpPolicy {
     /// Preserve exact declared KIR floating-point operations (disables FMA contraction).
     Strict,
+    /// Strict with polynomial FP32 exp2 in the G13 region backend.
+    StrictExp2,
     /// Permit IEEE-754 FMA contraction (`mul + add -> fma`, default for `-O2`).
     #[default]
     Contract,
@@ -24,6 +26,7 @@ impl FpPolicy {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Strict => "strict",
+            Self::StrictExp2 => "strict-exp2",
             Self::Contract => "contract",
             Self::Fast => "fast",
         }
@@ -31,7 +34,7 @@ impl FpPolicy {
 
     #[must_use]
     pub const fn allows_fma_contraction(self) -> bool {
-        !matches!(self, Self::Strict)
+        !matches!(self, Self::Strict | Self::StrictExp2)
     }
 }
 

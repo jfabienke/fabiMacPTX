@@ -13,7 +13,7 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-use crate::{batch::load_candidates_with_resolver, err_json, load_case_opt, read_input};
+use crate::{batch::load_candidates_with_resolver, err_json, load_case_opt, read_program};
 use kir_eval::{EvalError, json::escape, parse_module_auto};
 use kir_search::Seed;
 use kir_search::archive::{
@@ -83,13 +83,13 @@ fn cmd_archive_init(args: &[String]) -> ExitCode {
             "{}",
             err_json(
                 "args",
-                "usage: fabimacptx archive init <dir> --seed <file.kir|ptx> [--case <f>|--case-json <j>] [--islands 3] [--g13]"
+                "usage: fabimacptx archive init <dir> --seed <file.kir|ptx|ll|air> [--case <f>|--case-json <j>] [--islands 3] [--g13]"
             )
         );
         return ExitCode::FAILURE;
     };
 
-    let src = match read_input(seed_str) {
+    let src = match read_program(seed_str) {
         Ok(s) => s,
         Err(e) => {
             println!("{}", err_json("read", &e));
@@ -248,7 +248,7 @@ fn cmd_archive_ingest(args: &[String]) -> ExitCode {
             return fs::read_to_string(&p)
                 .map_err(|e| format!("read archive elite `{}`: {e}", p.display()));
         }
-        fs::read_to_string(parent_ref).map_err(|e| format!("read parent `{parent_ref}`: {e}"))
+        crate::source::read_file(Path::new(parent_ref))
     }) {
         Ok(c) => c,
         Err(e) => {

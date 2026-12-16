@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Parallel batch evaluator (`fabimacptx batch`) for LLM- and GA-driven KIR/PTX variant search.
+//! Parallel batch evaluator (`fabimacptx batch`) for LLM- and GA-driven KIR/PTX/AIR variant search.
 //!
-//! Accepts either a directory of `.kir`/`.ptx` files or NDJSON (`{"id":"...","src":"..."}` /
+//! Accepts either a directory of KIR, PTX or AIR files or NDJSON (`{"id":"...","src":"..."}` /
 //! `{"id":"...","path":"..."}`, including stdin `-`), runs parallel CPU `parse -> verify ->
 //! interp -> G13 compile`, deduplicates identical compiled G13 binaries by 64-bit `code_hash`,
 //! optionally benchmarks the top-`K` unique survivors in a single gated Apple Silicon IOGPU session
 //! (`--live`), and emits one compact Pareto-ranked JSON line with failure histogram.
 
 use crate::LevelArg;
+use crate::source::{is_program, read_file};
 use agx_iogpu::transport::{LiveKernelInput, MAX_LIVE_BATCH_KERNELS};
 use kir::interp::FloatMode;
 use std::fmt::Write as _;
@@ -65,10 +66,7 @@ where
             if !p.is_file() {
                 continue;
             }
-            let Some(ext) = p.extension().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if ext != "kir" && ext != "ptx" {
+            if !is_program(&p) {
                 continue;
             }
             entries.push(p);
@@ -81,8 +79,7 @@ where
                 .and_then(|s| s.to_str())
                 .unwrap_or("unnamed")
                 .to_owned();
-            let src = fs::read_to_string(&p)
-                .map_err(|e| ("read", format!("read `{}` failed: {e}", p.display())));
+            let src = read_file(&p).map_err(|e| ("read", e));
             out.push(CandidateInput {
                 id,
                 thought: String::new(),
@@ -92,20 +89,13 @@ where
         return Ok(out);
     }
 
-    if source_arg != "-"
-        && path.is_file()
-        && matches!(
-            path.extension().and_then(|s| s.to_str()),
-            Some("kir" | "ptx")
-        )
-    {
+    if source_arg != "-" && path.is_file() && is_program(path) {
         let id = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("cand")
             .to_owned();
-        let src = fs::read_to_string(path)
-            .map_err(|e| ("read", format!("read `{source_arg}` failed: {e}")));
+        let src = read_file(path).map_err(|e| ("read", e));
         return Ok(vec![CandidateInput {
             id,
             thought: String::new(),
@@ -154,7 +144,7 @@ where
             out.push(CandidateInput { id, thought, src });
         } else if let Some(path_val) = obj.get("path") {
             let src = match path_val.as_str() {
-                Ok(p) => fs::read_to_string(p).map_err(|e| ("read", format!("read `{p}`: {e}"))),
+                Ok(p) => read_file(Path::new(p)).map_err(|e| ("read", e)),
                 Err(e) => Err(("json", e)),
             };
             out.push(CandidateInput { id, thought, src });
@@ -182,9 +172,7 @@ where
 }
 
 fn load_candidates(source_arg: &str) -> Result<Vec<CandidateInput>, String> {
-    load_candidates_with_resolver(source_arg, |p| {
-        fs::read_to_string(p).map_err(|e| format!("read parent `{p}`: {e}"))
-    })
+    load_candidates_with_resolver(source_arg, |p| read_file(Path::new(p)))
 }
 
 pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
@@ -294,6 +282,7 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
     };
 
     let BatchReport {
+        cache,
         mut survivors,
         valid_count,
         dups,
@@ -313,6 +302,7 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let cache = crate::cache_json(&cache);
     let mut live_meta = String::new();
     if live_run
         && !survivors.is_empty()
@@ -405,7 +395,7 @@ pub(crate) fn cmd_batch(args: &[String]) -> ExitCode {
     let unique = survivors.len();
     let opt_label = level.label();
     let mut out = format!(
-        "{{\"ok\":{},\"opt\":\"{opt_label}\",\"total\":{total},\"valid\":{valid_count},\"unique\":{unique},\"dups\":{dups}{live_meta},\"fails\":{{",
+        "{{\"ok\":{},\"opt\":\"{opt_label}\",\"total\":{total},\"valid\":{valid_count},\"unique\":{unique},\"dups\":{dups}{live_meta},\"cache\":{cache},\"fails\":{{",
         unique > 0
     );
     for (idx, (stage, count)) in fail_hist.iter().enumerate() {

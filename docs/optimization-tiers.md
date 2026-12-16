@@ -14,6 +14,14 @@ These are engineering targets for the four [M1 Ultra pointwise fixtures](../benc
 
 Native [`CompileOptions`](../crates/kir-runtime/src/lib.rs) defaults to `optimize: true, contract: false`. It runs [portable optimization](../crates/kir/src/opt.rs) and a strict [G13 backend](../crates/agx-codegen/src/opt/mod.rs). The CLI supports `--O0` through `--O3`. Its optimized tiers allow contraction by default. Pass `--fp strict` to `eval` for comparison with native defaults. O0 retains simple register assignment. See the [benchmark report](../benchmarks/optimization/README.md) for all implementation steps.
 
+For an FP32 `ex2.approx` whose error is amplified by subtraction, try
+`eval --O3 --fp strict-exp2`. This opt-in G13 region lowering preserves
+strict contraction rules and evaluates the exponential with range reduction
+and explicit FMAs. It adds instructions and can increase register pressure.
+It leaves native logarithm and reciprocal square root unchanged. The
+[Black–Scholes control](../benchmarks/cuda/README.md#h86-blackscholes)
+checks one sensitive pair. Correct rounding for every input remains unproven.
+
 ## Pass selection
 
 ### O1 — Minimize compilation latency
@@ -29,6 +37,31 @@ Preserve the current optimized path for each frontend during migration. Native p
 Add range and alias analysis incrementally. Reuse an earlier load only when the compiler can prove the address is unchanged and no intervening write or synchronization invalidates it. Preserve ordering when proof is unavailable. Cover imported KIR separately from builder programs, whose bindings provide stronger guarantees.
 
 ### O3 — Spend more time on reusable code
+
+The [Native KIR experiments](../benchmarks/cuda/native-optimization.md)
+measure load scheduling, bounded loop expansion and direct uniform addressing
+on G13. Build the CLI with `--features o3-native` and use
+`eval --g13 --O3 --fp strict --sb batch0` with a case. For a specialized
+shader, changing scalar values or block dimensions requires recompilation.
+The one-warp reduction is a separate kernel for full batches of eight rows.
+
+The opt-in `o3-cooperative` CLI feature extends this path for
+[tiled GEMM and paired sums](../benchmarks/cuda/cooperative.md).
+The caller supplies the algorithm in KIR. G13 can lower a constant lane
+shuffle to a broadcast when it proves full participation and a full mask.
+It can also issue an indexed two-word load into an aligned register pair.
+The scheduler tracks both results until the corresponding wait. The
+backend keeps strict FP32 accumulation order. Reuse the compiled shader
+to amortize specialization.
+
+For [AIR compute kernels](../benchmarks/cuda/air-parity.md), `o3-loops`
+recognizes a single-block recurrence with one incoming branch. It expands
+at most 128 iterations and 1,024 copied instructions per arithmetic loop.
+The pass evaluates unsigned integer control and preserves the exact order
+of FP operations. The launch path accepts positive, exact trip counts
+before grouping independent loads. `o3-immediates` includes those changes
+and avoids materializing proven shuffle operands. Use the same `batch0`
+and strict FP settings as above. Both features leave earlier builds available.
 
 The initial implementation compares schedules while holding the arithmetic and scoreboard policy fixed. The [O3 development stages](#o3-development-stages) below extend this baseline. They share one public `--O3` flag.
 

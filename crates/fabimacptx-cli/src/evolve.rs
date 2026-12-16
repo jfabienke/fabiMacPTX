@@ -12,7 +12,7 @@ use agx_codegen::OptTune;
 use agx_iogpu::transport::{LiveKernelInput, MAX_LIVE_BATCH_KERNELS};
 use kir::interp::FloatMode;
 
-use crate::{err_json, format_mix_json, load_case_opt, read_input};
+use crate::{err_json, format_mix_json, load_case_opt, read_program};
 use kir_eval::{json::escape, parse_module_auto};
 use kir_search::{EvaluatedElite, SearchOptions, SearchReport, Seed, ValidationStatus, evolve};
 
@@ -24,8 +24,7 @@ fn load_seed_modules(source: &str, kernel_name: Option<&str>) -> Result<Vec<Seed
         let rd = fs::read_dir(path).map_err(|e| format!("read dir `{source}` failed: {e}"))?;
         for entry in rd {
             let p = entry.map_err(|e| format!("dir entry: {e}"))?.path();
-            if p.is_file() && matches!(p.extension().and_then(|s| s.to_str()), Some("kir" | "ptx"))
-            {
+            if p.is_file() && crate::source::is_program(&p) {
                 files.push(p);
             }
         }
@@ -36,12 +35,11 @@ fn load_seed_modules(source: &str, kernel_name: Option<&str>) -> Result<Vec<Seed
                 .and_then(|s| s.to_str())
                 .unwrap_or("seed")
                 .to_owned();
-            let src = fs::read_to_string(&p)
-                .map_err(|e| format!("read `{}` failed: {e}", p.display()))?;
+            let src = crate::source::read_file(&p)?;
             raw_items.push((id, src));
         }
     } else {
-        let src = read_input(source)?;
+        let src = read_program(source)?;
         let id = if source == "-" {
             "seed".to_owned()
         } else {
@@ -237,7 +235,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
             "{}",
             err_json(
                 "args",
-                "usage: fabimacptx evolve <seed.kir|ptx|dir|-> --case <f>|--case-json <j> [--gens N] [--pop P] [--seed S] [--g13|--ptx] [--tune-block] [--out-dir <dir>] [--top K] [--live] [--live-top L] [--iters I]"
+                "usage: fabimacptx evolve <seed.kir|ptx|ll|air|dir|-> --case <f>|--case-json <j> [--gens N] [--pop P] [--seed S] [--g13|--ptx] [--tune-block] [--out-dir <dir>] [--top K] [--live] [--live-top L] [--iters I]"
             )
         );
         return ExitCode::FAILURE;
@@ -284,6 +282,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
         retain_outputs: live_run,
     };
     let SearchReport {
+        cache,
         baseline,
         mut elites,
         total_evals,
@@ -301,6 +300,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
     };
     let base = &baseline.metrics;
     // Optional gated live Apple Silicon promotion of top unique elites (+ baseline for A/B).
+    let cache = crate::cache_json(&cache);
     let mut live_meta = String::new();
     if live_run && !elites.is_empty() {
         let mut live_inputs: Vec<LiveKernelInput> = Vec::new();
@@ -461,7 +461,7 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
     let d_wait = best.metrics.mix.wait as isize - base.mix.wait as isize;
 
     let mut out = format!(
-        "{{\"ok\":true,\"gens\":{gens},\"pop\":{pop},\"islands\":{n_islands},\"migrations\":{migrations},\"seed\":{seed},\"evals\":{total_evals},\"valid\":{valid_evals},\"unique\":{},\"niches\":{},\"ms\":{elapsed_ms},\"evals_s\":{evals_per_sec:.1}{live_meta},\"baseline\":{{\"hash\":\"{:016x}\",\"si_b\":{},\"gprs\":{},\"occ_pct\":{},\"est_cyc\":{},\"stall_cyc\":{},\"wait\":{}}},\"delta\":{{\"si_b\":{d_si},\"gprs\":{d_gprs},\"est_cyc\":{d_cyc},\"stall_cyc\":{d_stall},\"wait\":{d_wait}}},\"bandit_top\":[",
+        "{{\"ok\":true,\"gens\":{gens},\"pop\":{pop},\"islands\":{n_islands},\"migrations\":{migrations},\"seed\":{seed},\"evals\":{total_evals},\"valid\":{valid_evals},\"unique\":{},\"niches\":{},\"ms\":{elapsed_ms},\"evals_s\":{evals_per_sec:.1}{live_meta},\"cache\":{cache},\"baseline\":{{\"hash\":\"{:016x}\",\"si_b\":{},\"gprs\":{},\"occ_pct\":{},\"est_cyc\":{},\"stall_cyc\":{},\"wait\":{}}},\"delta\":{{\"si_b\":{d_si},\"gprs\":{d_gprs},\"est_cyc\":{d_cyc},\"stall_cyc\":{d_stall},\"wait\":{d_wait}}},\"bandit_top\":[",
         unique,
         elites.len(),
         base.code_hash,

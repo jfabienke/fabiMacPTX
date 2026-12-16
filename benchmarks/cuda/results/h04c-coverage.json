@@ -1,0 +1,106 @@
+{
+  "after": 111,
+  "before": 92,
+  "build": "26B131",
+  "delta_pp": 3.0,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "stride_i_32_0",
+      "coverage_pct": 14.67,
+      "verified": 93
+    },
+    {
+      "case": "stride_f_32_0",
+      "coverage_pct": 14.83,
+      "verified": 94
+    },
+    {
+      "case": "stride_i_32_1",
+      "coverage_pct": 14.98,
+      "verified": 95
+    },
+    {
+      "case": "stride_f_32_1",
+      "coverage_pct": 15.14,
+      "verified": 96
+    },
+    {
+      "case": "stride_f_64_0",
+      "coverage_pct": 15.3,
+      "verified": 97
+    },
+    {
+      "case": "stride_i_64_1",
+      "coverage_pct": 15.46,
+      "verified": 98
+    },
+    {
+      "case": "stride_f_64_1",
+      "coverage_pct": 15.62,
+      "verified": 99
+    },
+    {
+      "case": "stride_i_128_0",
+      "coverage_pct": 15.77,
+      "verified": 100
+    },
+    {
+      "case": "stride_f_128_0",
+      "coverage_pct": 15.93,
+      "verified": 101
+    },
+    {
+      "case": "stride_i_128_1",
+      "coverage_pct": 16.09,
+      "verified": 102
+    },
+    {
+      "case": "stride_f_128_1",
+      "coverage_pct": 16.25,
+      "verified": 103
+    },
+    {
+      "case": "stride_i_256_0",
+      "coverage_pct": 16.4,
+      "verified": 104
+    },
+    {
+      "case": "stride_f_256_0",
+      "coverage_pct": 16.56,
+      "verified": 105
+    },
+    {
+      "case": "stride_i_256_1",
+      "coverage_pct": 16.72,
+      "verified": 106
+    },
+    {
+      "case": "stride_f_256_1",
+      "coverage_pct": 16.88,
+      "verified": 107
+    },
+    {
+      "case": "stride_i_512_0",
+      "coverage_pct": 17.03,
+      "verified": 108
+    },
+    {
+      "case": "stride_f_512_0",
+      "coverage_pct": 17.19,
+      "verified": 109
+    },
+    {
+      "case": "stride_i_512_1",
+      "coverage_pct": 17.35,
+      "verified": 110
+    },
+    {
+      "case": "stride_f_512_1",
+      "coverage_pct": 17.51,
+      "verified": 111
+    }
+  ],
+  "timed_replays": 608
+}

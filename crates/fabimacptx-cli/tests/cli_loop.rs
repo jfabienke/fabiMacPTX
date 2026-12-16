@@ -279,6 +279,12 @@ fn batch_evaluates_ndjson_deduplicates_and_histograms_failures() {
     assert!(out_o0.contains("\"total\":5"), "{out_o0}");
     assert!(out_o0.contains("\"valid\":3"), "{out_o0}");
     assert!(out_o0.contains("\"unique\":2"), "{out_o0}");
+    assert!(
+        out_o0.contains(
+            r#""cache":{"parse_hits":1,"parse_misses":4,"compile_hits":1,"compile_misses":2}"#
+        ),
+        "{out_o0}"
+    );
     assert!(out_o0.contains("\"dups\":1"), "{out_o0}");
     assert!(out_o0.contains("\"interp\":1"), "{out_o0}");
     assert!(out_o0.contains("\"parse\":1"), "{out_o0}");
@@ -1360,5 +1366,229 @@ fn o3_memory_reuse_survives_schedule_override_and_respects_effects() {
     assert!(
         ok && text.contains(r#""sim_ulp":0"#) && text.contains(r#""loads_reused":1"#),
         "{text}"
+    );
+}
+
+#[test]
+fn cpu_output_hex_requires_opt_in_and_returns_full_dynamic_arena() {
+    let source = r#".version 8.0
+.target sm_80
+.address_size 64
+.entry write(.param .u64 dst) {
+    .reg .b64 %ptr;
+    .reg .b32 %v;
+    ld.param.u64 %ptr,[dst];
+    mov.u32 %v,0x12345678;
+    st.global.u32 [%ptr],%v;
+    ret;
+}"#;
+    let case = r#"{"bufs":{"a":{"u32":[7]},"z":{"zeros":4}},"params":[{"buf":"z"}]}"#;
+    let (ok, output, _) = run_cli(&["eval", "-", "--case-json", case], Some(source));
+    assert!(ok && !output.contains("cpu_output_hex"), "{output}");
+    let (ok, output, _) = run_cli(&["eval", "-", "--cpu-output-hex"], Some(source));
+    assert!(!ok && output.contains("requires a case"), "{output}");
+    let (ok, output, _) = run_cli(
+        &[
+            "eval",
+            "-",
+            "--interp-only",
+            "--case-json",
+            case,
+            "--device-output-hex",
+        ],
+        Some(source),
+    );
+    assert!(
+        !ok && output.contains("requires a simulated or live case"),
+        "{output}"
+    );
+    let (ok, output, _) = run_cli(
+        &[
+            "eval",
+            "-",
+            "--case-json",
+            case,
+            "--g13",
+            "--O3",
+            "--device-output-hex",
+        ],
+        Some(source),
+    );
+    let sim = format!(r#""sim_output_hex":"07000000{}78563412""#, "00".repeat(252));
+    assert!(ok && output.contains(&sim), "{output}");
+    assert!(!output.contains("cpu_output_hex") && !output.contains("live_output_hex"));
+    for flag in ["--interp-only", "--O1", "--O2", "--O3"] {
+        let (ok, output, _) = run_cli(
+            &[
+                "eval",
+                "-",
+                "--case-json",
+                case,
+                "--g13",
+                flag,
+                "--cpu-output-hex",
+            ],
+            Some(source),
+        );
+        let expected = format!(r#""cpu_output_hex":"07000000{}78563412""#, "00".repeat(252));
+        assert!(ok && output.contains(&expected), "{output}");
+    }
+}
+
+#[test]
+fn eval_rejects_changed_silicon_before_live_setup() {
+    let source = examples_dir().join("vec_add.kir");
+    let case = examples_dir().join("vec_add.case.json");
+    let args = [
+        "eval",
+        source.to_str().expect("source"),
+        "--case",
+        case.to_str().expect("case"),
+        "--g13",
+    ];
+    let (ok, output, _) = run_cli(&[&args[..], &["--hex"]].concat(), None);
+    assert!(ok, "{output}");
+    let hex = output
+        .split_once("\"si_hex\":\"")
+        .expect("shader")
+        .1
+        .split('"')
+        .next()
+        .expect("hex");
+    let mut bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("byte"))
+        .collect::<Vec<_>>();
+    let path = std::env::temp_dir().join(format!("fabi-si-{}.bin", std::process::id()));
+    std::fs::write(&path, &bytes).expect("write pin");
+    let pinned = [&args[..], &["--require-si", path.to_str().expect("path")]].concat();
+    assert!(run_cli(&pinned, None).0);
+    let (_, bindings) = output.split_once("\"bindings\":").expect("launch layout");
+    let bindings = bindings.trim().strip_suffix('}').expect("outer object");
+    assert!(
+        run_cli(
+            &[&pinned[..], &["--require-bindings", bindings]].concat(),
+            None
+        )
+        .0
+    );
+    let changed = bindings.replace("\"module_arena\":false", "\"module_arena\":true");
+    let (ok, rejected, _) = run_cli(
+        &[&pinned[..], &["--require-bindings", &changed, "--live"]].concat(),
+        None,
+    );
+    assert!(
+        !ok && rejected.contains("\"stage\":\"bindings\""),
+        "{rejected}"
+    );
+    bytes[0] ^= 1;
+    std::fs::write(&path, bytes).expect("change pin");
+    let (ok, output, _) = run_cli(&[&pinned[..], &["--live"]].concat(), None);
+    std::fs::remove_file(path).expect("cleanup");
+    assert!(!ok && output.contains("\"stage\":\"silicon\""), "{output}");
+}
+
+#[test]
+fn indirect_bindings_pin_parameter_bytes_and_scratch_before_device_setup() {
+    let source = r#".version 8.0
+.target sm_80
+.address_size 64
+.visible .entry t(.param .u64 dst, .param .u32 value) {
+    .shared .align 4 .b8 buf[34304];
+    .reg .b64 %ptr;
+    .reg .b32 %v;
+    ld.param.u32 %v,[value];
+    st.shared.u32 [buf+34000],%v;
+    bar.sync 0;
+    ld.shared.u32 %v,[buf+34000];
+    ld.param.u64 %ptr,[dst];
+    st.global.u32 [%ptr],%v;
+    ret;
+}"#;
+    let case = r#"{"bufs":{"z":{"zeros":4}},"params":[{"buf":"z"},{"u32":19}],"check":{"buf":"z","u32":[19]}}"#;
+    let args = ["eval", "-", "--g13", "--case-json", case];
+    let (ok, output, _) = run_cli(&[&args[..], &["--hex"]].concat(), Some(source));
+    assert!(ok, "{output}");
+    let (_, bindings) = output.split_once("\"bindings\":").expect("launch layout");
+    let bindings = bindings.trim().strip_suffix('}').expect("outer object");
+    assert!(
+        bindings.contains(r#""param_hex":"000000000000000013000000""#),
+        "{bindings}"
+    );
+    assert!(bindings.contains(r#""cta_stride":34304"#), "{bindings}");
+    assert!(
+        run_cli(
+            &[&args[..], &["--require-bindings", bindings]].concat(),
+            Some(source)
+        )
+        .0
+    );
+    for changed in [
+        bindings.replace("13000000\"", "14000000\""),
+        bindings.replace("34304", "34048"),
+        bindings.replace("scratch_stride", "wrong_stride"),
+        bindings.replace("arena_bytes", "wrong_size"),
+    ] {
+        let (ok, rejected, _) = run_cli(
+            &[&args[..], &["--require-bindings", &changed, "--live"]].concat(),
+            Some(source),
+        );
+        assert!(
+            !ok && rejected.contains(r#""stage":"bindings""#),
+            "{rejected}"
+        );
+    }
+}
+
+#[test]
+fn air_lower_check_eval_and_diff_share_the_frontend() {
+    let source = include_str!("../../../examples/air/pointwise.ll");
+    let (ok, lowered, err) = run_cli(&["lower", "-"], Some(source));
+    assert!(ok, "{err}");
+    assert_eq!(lowered.matches("\nkernel ").count(), 2);
+    let ex = examples_dir();
+    let air = ex.join("../air/pointwise.ll");
+    let air = air.to_str().expect("path");
+    let (ok, out, _) = run_cli(&["check", air], None);
+    assert!(ok && out.contains(r#""in":"air""#), "{out}");
+    let (ok, out, _) = run_cli(
+        &[
+            "eval",
+            air,
+            "--kernel",
+            "saxpy",
+            "--case",
+            ex.join("../air/saxpy.case.json").to_str().expect("path"),
+            "--g13",
+            "--O3",
+            "--fp",
+            "strict",
+        ],
+        None,
+    );
+    assert!(
+        ok && out.contains(r#""sim_ok":true"#) && out.contains(r#""sim_ulp":0"#),
+        "{out}"
+    );
+    let (ok, out, _) = run_cli(
+        &[
+            "diff",
+            air,
+            ex.join("vec_add.kir").to_str().expect("path"),
+            "--case",
+            ex.join("vec_add.case.json").to_str().expect("path"),
+            "--g13",
+            "--O3",
+        ],
+        None,
+    );
+    assert!(ok && out.contains(r#""equiv":true"#), "{out}");
+    let (ok, out, err) = run_cli(
+        &["lower", "-"],
+        Some(&source.replace("air.fma.f32", "unsupported")),
+    );
+    assert!(
+        !ok && out.is_empty() && err.contains(r#""stage":"air""#),
+        "{err}"
     );
 }

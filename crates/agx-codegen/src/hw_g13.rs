@@ -1640,7 +1640,12 @@ fn pack_si_dev_mem(
     scoreboard: u8,
     reg_shift_offset: u8,
 ) -> Result<[u8; 8], CodecError> {
-    let fmt = u64::from(format as u8);
+    // A Tier-1 paired load uses the word format and XY component mask.
+    let fmt = if cfg!(feature = "o3-pair") && format == MemFormat::U64 && op == HW_OP_DEVICE_LOAD {
+        u64::from(MemFormat::U32 as u8)
+    } else {
+        u64::from(format as u8)
+    };
     let fmt_log2: u8 = match format {
         MemFormat::U8 => 0,
         MemFormat::U16 => 1,
@@ -2086,6 +2091,15 @@ pub fn encode_silicon_g13(insts: &[AgxInst]) -> Result<(Vec<u8>, u8), CodecError
             } => {
                 let r_half = map_r(dst, idx, &mut max_hw_reg)?;
                 let idx_half = map_r(index, idx, &mut max_hw_reg)?;
+                if cfg!(feature = "o3-pair") && format == MemFormat::U64 {
+                    if dst.size != crate::RegSize::Bits64 || !r_half.is_multiple_of(4) {
+                        return Err(CodecError::InvalidField {
+                            offset: idx,
+                            detail: "paired load requires an aligned destination pair",
+                        });
+                    }
+                    map_r(Reg::r32(dst.index + 1), idx, &mut max_hw_reg)?;
+                }
                 code.extend_from_slice(&pack_si_dev_mem(
                     HW_OP_DEVICE_LOAD,
                     r_half,

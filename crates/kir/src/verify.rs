@@ -248,7 +248,7 @@ fn memory_type(ty: Type) -> bool {
     !matches!(ty, Type::Fragment(..) | Type::Scalar(Scalar::Pred))
 }
 
-fn reverse_postorder(kernel: &Kernel) -> Vec<usize> {
+pub(crate) fn reverse_postorder(kernel: &Kernel) -> Vec<usize> {
     let mut visited = vec![false; kernel.blocks.len()];
     let mut stack = vec![(0, false)];
     let mut order = Vec::new();

@@ -1,0 +1,31 @@
+{
+  "after": 308,
+  "before": 304,
+  "build": "26B131",
+  "delta_pp": 0.63,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "wmma_tf32",
+      "coverage_pct": 48.11,
+      "verified": 305
+    },
+    {
+      "case": "wmma_imma",
+      "coverage_pct": 48.26,
+      "verified": 306
+    },
+    {
+      "case": "wmma_bf16",
+      "coverage_pct": 48.42,
+      "verified": 307
+    },
+    {
+      "case": "wmma_cuda",
+      "coverage_pct": 48.58,
+      "verified": 308
+    }
+  ],
+  "timed_replays": 128
+}

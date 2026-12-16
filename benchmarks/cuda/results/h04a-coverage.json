@@ -1,0 +1,51 @@
+{
+  "after": 72,
+  "before": 64,
+  "build": "26B131",
+  "delta_pp": 1.26,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "tree0_i",
+      "coverage_pct": 10.25,
+      "verified": 65
+    },
+    {
+      "case": "tree0_f",
+      "coverage_pct": 10.41,
+      "verified": 66
+    },
+    {
+      "case": "tree1_i",
+      "coverage_pct": 10.57,
+      "verified": 67
+    },
+    {
+      "case": "tree1_f",
+      "coverage_pct": 10.73,
+      "verified": 68
+    },
+    {
+      "case": "tree2_i",
+      "coverage_pct": 10.88,
+      "verified": 69
+    },
+    {
+      "case": "tree2_f",
+      "coverage_pct": 11.04,
+      "verified": 70
+    },
+    {
+      "case": "tree3_i",
+      "coverage_pct": 11.2,
+      "verified": 71
+    },
+    {
+      "case": "tree3_f",
+      "coverage_pct": 11.36,
+      "verified": 72
+    }
+  ],
+  "timed_replays": 256
+}

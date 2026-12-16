@@ -10,18 +10,18 @@
 >
 > [All 634 entries in the pinned CUDA Samples corpus compile to G13](docs/roadmap.md#full-compiler-coverage-of-the-pinned-cuda-samples-corpus) and pass offline Direct IOGPU preflight. At this milestone, 204 entries had passed differential simulation and five had passed hardware tests.
 
-`fabiMacPTX` is a clean-room, zero-dependency Rust stack (`MIT OR Apache-2.0`) that lowers NVIDIA PTX into a typed SSA kernel IR (`kir`), optimizes and encodes native Apple G13 GPU machine code (`agx-codegen`) with Tier-1 hazard verification and offline differential simulation, checks resource ownership, descriptors, CDM stream structure, and shader termination before submission (`agx-iogpu`), and dispatches compute streams directly through macOS `IOKit` — without linking `Metal.framework` or invoking Apple's XPC shader compiler.
+`fabiMacPTX` is a clean-room, zero-dependency Rust stack (`MIT OR Apache-2.0`) that lowers NVIDIA PTX and a [compute subset of Apple AIR](docs/air.md) into a typed SSA kernel IR (`kir`), optimizes and encodes native Apple G13 GPU machine code (`agx-codegen`) with Tier-1 hazard verification and offline differential simulation, checks resource ownership, descriptors, CDM stream structure, and shader termination before submission (`agx-iogpu`), and dispatches compute streams directly through macOS `IOKit` — without linking `Metal.framework` or invoking Apple's XPC shader compiler.
 
 ---
 
 ## Architecture
 
 ```text
-  NVIDIA PTX (.entry)
+  NVIDIA PTX (.entry) or Apple AIR (!air.kernel)
          │
          ▼
   ┌──────────────┐
-  │ crates/kir   │  PTX parser -> typed SSA KIR -> verifier -> IEEE-754 softfloat interpreter
+  │ crates/kir   │  PTX/AIR frontends -> typed SSA KIR -> verifier -> IEEE-754 softfloat interpreter
   └──────┬───────┘
          │
          ▼
@@ -42,7 +42,48 @@
 
 ---
 
+## Apple AIR frontend
+
+[Import Metal compute kernels](docs/air.md) from textual AIR or binary `.air` objects. Text runs offline using Rust alone. Binary input uses `llvm-dis` from `PATH`.
+
+Objective-C clients can opt into the [KIR compute adapter](docs/metal-compute-adapter.md). It accepts textual AIR, Metal source and a compute-only subset of linked `.metallib` files. Run `bash benchmarks/metal/build_adapter.sh` on macOS for the offline smoke test. Apple's default device and other applications are unchanged.
+
+```sh
+cargo run --release -p fabimacptx-cli -- eval examples/air/pointwise.ll \
+  --kernel saxpy --case examples/air/saxpy.case.json --g13 --O3 --fp strict
+```
+
+On the [M1 Ultra AIR benchmark](benchmarks/cuda/air-parity.md), KIR led both Apple Metal paths in all 23 median GPU times by a geometric mean of **1.92×**. Fresh binary AIR builds were **2.94× faster** across eight distinct shaders. Apple's library path retained a small lead on previously seen binary exports. Use `--features o3-immediates` and `eval --g13 --O3 --fp strict --sb batch0` with a case. The [generic baseline](benchmarks/cuda/air-metal.md) remains available separately.
+
 ## Native Metal comparison
+
+The [cooperative Native KIR kernels](benchmarks/cuda/cooperative.md) led
+fixed-width Metal on median GPU time in **9 of 9** cases on the 48-core
+M1 Ultra. The geometric mean speedup was **1.16×** over Metal and
+**1.44×** over the previous KIR build. With the same tiling and paired
+loads implemented in Metal, KIR led by **1.13×** across the eight changed
+programs and sizes. These experiments use explicit KIR kernels and the
+opt-in `o3-cooperative` feature. Compilation took longer, and fixed-width
+Metal led at p90 in six of the nine cases.
+
+The [earlier Native KIR optimization results](benchmarks/cuda/native-optimization.md)
+on the 48-core M1 Ultra show **1.14×** geometric mean speedup over the
+original Native KIR across 23 cases and **1.30×** across the 11 changed
+cases. Tuned KIR led the original Metal controls by **2.09×** on median
+GPU time. In a separate nine-case comparison, giving Metal the loop
+width at compile time put **Metal ahead by 1.22×**. Metal won all six
+matrix products in that run.
+
+The earlier [three-way FP32 benchmark](benchmarks/cuda/native-scaling.md) runs
+Rust-built Native KIR, NVCC PTX and hand-written Metal on the same M1 Ultra.
+Native KIR and PTX both led Metal on median GPU time in all 23 cases, with
+geometric mean speedups of **1.87×** and **1.85×** respectively. Both used
+the opt-in `o3-launch` feature and Direct IOGPU.
+
+In the earlier two-way run, Direct G13 beat hand-written Metal on
+median GPU time in all 23 FP32 cases on the 48-core M1 Ultra, with a **1.83×**
+geometric mean speedup. It led in 21 cases at p90 and 19 at p99. See the
+[measurements and build instructions](benchmarks/cuda/metal-parity.md).
 
 The [three-way M1 Ultra comparison](benchmarks/metal/g13-recovery.md#three-way-comparison) covers hand-written Metal, KIR-generated Metal and native G13 via direct IOGPU. All eight cases passed six rounds on the corrected compute-state layout. Keep these results separate from the M1 Pro measurements below.
 
@@ -67,11 +108,12 @@ Measured back-to-back on an Apple M1 Pro (`AGXG13X`, 16 GiB) with bit-exact (`0 
 
 | Crate | Purpose | Platforms |
 |---|---|---|
-| [`crates/kir`](crates/kir) | NVIDIA PTX parser/lowerer, typed SSA IR ([KIR v1 Preliminary Spec](docs/kir-spec.md)), verifier, deterministic softfloat CPU interpreter | Any (macOS, Linux, Windows) |
+| [`crates/kir`](crates/kir) | NVIDIA PTX and Apple AIR frontends, typed SSA IR ([KIR v1 Preliminary Spec](docs/kir-spec.md)), verifier, deterministic softfloat CPU interpreter | Any (macOS, Linux, Windows) |
 | [`crates/kir-runtime`](crates/kir-runtime) | [Native KIR](docs/native-kir.md) execution, typed buffers, compilation cache, optional Clang object emission | Offline CPU and G13 simulation, gated live G13 on macOS |
 | [`crates/kir-eval`](crates/kir-eval) | Case loading, CPU reference execution, G13 compiler metrics and differential checks | Offline |
 | [`crates/kir-search`](crates/kir-search) | Batch ranking, MAP-Elites evolution, mutation and persistent archives | Offline, accepts caller-supplied measurements |
 | [`crates/kir-ffi`](crates/kir-ffi) | Experimental C and Python bindings for pointwise float kernels | Offline |
+| [`crates/kir-metal`](crates/kir-metal) | Opt-in Objective-C compute API for AIR with synchronous command buffers | macOS, offline by default and gated Direct IOGPU for reviewed cases |
 | [`crates/agx-codegen`](crates/agx-codegen) | Apple G13 ISA encoder/decoder, `-O2` optimizer, 23-byte USC descriptor builder, static hazard verifier, functional G13 simulator | Any |
 | [`crates/agx-iogpu`](crates/agx-iogpu) | `IOGPUFamily`/`AGXG13X` compute wire structs, CDM stream builder/verifier, pre-submit address/shader verifier, opt-in live IOKit probe | Offline on any OS; live IOKit on macOS Apple Silicon |
 | [`crates/fabimacptx-cli`](crates/fabimacptx-cli) | Machine-ergonomic, token-frugal 1-line JSON CLI (`fabimacptx`) + portable [LLM Agent Skill](skills/fabimacptx-kir/SKILL.md) for KIR/PTX kernel synthesis & optimization | Any (live `live-bench` gated on macOS) |
@@ -110,11 +152,31 @@ cargo run --release -p fabimacptx-cli -- archive init /tmp/arch --seed examples/
 cargo run --release -p fabimacptx-cli -- archive sample /tmp/arch --inspirations 2
 ```
 
+### Reusing compiled kernels
+
+`batch`, `evolve` and `archive ingest` share a bounded in-memory compiler
+cache across workers within each command. `batch` and `evolve` report
+parse and compilation hits and misses under `cache`. Verification still
+runs for each input. Separate CLI invocations start empty. In Rust, keep
+a [compiler session](docs/native-kir.md#compiler-sessions) alive across calls.
+
+On the M1 Ultra, [repeated compiler requests](benchmarks/cuda/compile-scaling.md#compiler-cache)
+took 1.64 µs for cached KIR and 47.23 µs for Metal across nine cases.
+These are API timings with identical source, excluding GPU execution.
+
 ### Case validation
 
-A named `check.buf` declares the only writable buffer. Its expected array must cover the entire buffer. The CLI checks all other buffers and alignment padding byte for byte against their initial contents. For multiple writable buffers, omit `check` and use a reference kernel with `diff` or a seed with `evolve` or `archive`. An interpreter-only run without a check supplies no independent correctness verdict.
+Set `"buffer_guards": true` to reserve 256 canary bytes on each side of every buffer. Guarded cases change buffer offsets and arena size. The CLI checks the guards with the rest of the padding. Enable guards when a kernel compares an input pointer with null. Without a static prefix or guards, the first dynamic buffer can have arena offset zero and select the null branch.
 
-Use `u32` for exact bits. The `max_ulp` tolerance applies only to finite `f32` comparisons. In float mode, signed zeros compare equal, any two NaNs compare equal and infinities must match signs. When the CLI has both an expectation and a reference, it checks both. The serial G13 simulator rejects threadgroup and memory barriers before execution.
+A named `check.buf` declares the primary output. To check additional outputs, add a top-level field such as `"check_buffers": {"count": {"u32": [549, 0]}}`. Supply a complete expected array for each output. Additional outputs must match bit for bit, even when the primary check allows a ULP tolerance. The CLI checks all other buffers and alignment padding against their initial bytes. An interpreter-only run without a check supplies no independent correctness verdict.
+
+For deterministic shared-memory initialization in a G13 evaluation, set `"zero_shared": true` in the case. The compiler emits a clearing loop and a threadgroup barrier for the static and dynamic allocation. This opt-in requires 4–32,768 bytes of word-aligned on-chip storage. The [H05 checks](benchmarks/cuda/README.md#h05-masked-reductions-and-shared-initialization) exercise it on small blocks.
+
+For byte-level debugging, pass `--cpu-output-hex` to `eval` with a case. The optional `cpu_output_hex` field contains the interpreter’s complete dynamic buffer arena after execution, including inputs and alignment padding. Use `--device-output-hex` for the verified `sim_output_hex` arena or, with `--live`, `live_output_hex` from hardware.
+
+With a case, `eval --hex` returns the shader in `si_hex` and the relocatable uniform layout and USC descriptor in `bindings`. Use `--require-si <binary>` and `--require-bindings '<json>'` to check the reviewed shader bytes and bindings before device setup. The benchmark separately pins the module, case and launch geometry.
+
+Use `u32` for exact bits. The `max_ulp` tolerance applies only to finite `f32` comparisons. In float mode, signed zeros compare equal, any two NaNs compare equal and infinities must match signs. When the CLI has both an expectation and a reference, it checks both. The G13 simulator coordinates lanes within each threadgroup and runs threadgroups serially. It cannot establish cross-group progress.
 
 ---
 
@@ -129,7 +191,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-This runs all PTX→KIR lowering tests, softfloat interpreter tests, G13 ISA golden-vector & round-trip tests, `-O2` optimizer checks, CDM stream checks, and offline pre-submit address/shader verification.
+This runs PTX and AIR lowering tests, softfloat interpreter tests, G13 ISA golden-vector & round-trip tests, `-O2` optimizer checks, CDM stream checks, and offline pre-submit address/shader verification.
 
 ### 2. Gated Live Hardware Probe (Dedicated Test Mac Only)
 
@@ -161,7 +223,9 @@ Available probes include `s1` (read-only capabilities), `s2` (queue lifecycle), 
 
 ## Current Scope & Roadmap
 
-**Offline compiler coverage.** On the [pinned CUDA Samples corpus](benchmarks/cuda/README.md), **634 of 634 entries (100%)** lower to verified KIR without opaque operations, emit both Tier-1 and G13 code and pass offline Direct IOGPU preflight. The simulator checks [347 cases across 317 entries (50%)](benchmarks/cuda/README.md#execution-gaps). Five corpus entries passed gated hardware tests on the M1 Ultra (0.79%). See the [standalone G13 bindings](docs/kir-spec.md#61-standalone-g13-bindings) for emulation and launch limits.
+**OrbStack CUDA.** The [Linux-to-macOS runner](benchmarks/cuda/README.md#orbstack-cuda-on-apple-silicon) uses the sibling fabiGPU CUDA shim. On the M1 Ultra, all 13 full-module cases passed through the updated Metal backend and separately through G13 simulation. Native Direct IOGPU also passed [13/13](benchmarks/cuda/README.md#native-g13-via-the-orbstack-shim) in two rounds of 128 timed replays per case. NVIDIA results remain pending.
+
+**CUDA Samples coverage.** On the [pinned CUDA Samples corpus](benchmarks/cuda/README.md), **634 of 634 entries (100%)** lower to verified KIR without opaque operations, emit both Tier-1 and G13 code and pass offline Direct IOGPU preflight. The simulator checks [744 cases across 634 entries (100%)](benchmarks/cuda/README.md#execution-gaps). [All 634 corpus entries](benchmarks/cuda/README.md#guarded-hardware-qualification) passed gated hardware tests on the M1 Ultra (100%). The last [nine Tensor Core GEMMs](benchmarks/cuda/README.md#h95-tensor-core-tiles) ran one complete output tile each. This measures entry coverage on fixed cases. Full grids, complete applications and NVIDIA equivalence remain separate checks. The [Black–Scholes case](benchmarks/cuda/README.md#h86-blackscholes) uses `--fp strict-exp2`. Both counts include ten return-only entries and 100 [partial-warp reductions](benchmarks/cuda/README.md#partial-warp-reductions) with explicit zero-fill for missing shuffle sources. Twelve cooperative reductions use a [checked warp rendezvous](benchmarks/cuda/README.md#h69-cooperative-reductions). See the [standalone G13 bindings](docs/kir-spec.md#61-standalone-g13-bindings) for emulation and launch limits.
 
 **Working live on Apple M1 Pro (`G13`):**
 - End-to-end `PTX → KIR → -O2 → G13 ISA` straight-line and early-exit predicated 32-bit compute kernels (`if_icmp` / `jmp_exec_none` / `pop_exec`), with explicit capability validation and offline Tier-1 differential simulation against the KIR CPU interpreter

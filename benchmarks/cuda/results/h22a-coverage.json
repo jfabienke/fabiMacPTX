@@ -1,0 +1,31 @@
+{
+  "after": 425,
+  "before": 421,
+  "build": "26B131",
+  "delta_pp": 0.63,
+  "entries": 634,
+  "model": "Mac13,2",
+  "steps": [
+    {
+      "case": "if_true",
+      "coverage_pct": 66.56,
+      "verified": 422
+    },
+    {
+      "case": "if_false",
+      "coverage_pct": 66.72,
+      "verified": 423
+    },
+    {
+      "case": "do_body",
+      "coverage_pct": 66.88,
+      "verified": 424
+    },
+    {
+      "case": "captured_body",
+      "coverage_pct": 67.03,
+      "verified": 425
+    }
+  ],
+  "timed_replays": 128
+}

@@ -6,6 +6,7 @@ members = [
     "crates/kir-eval",
     "crates/kir-search",
     "crates/kir-ffi",
+    "crates/kir-metal",
     "crates/agx-codegen",
     "crates/agx-iogpu",
     "crates/fabimacptx-cli",

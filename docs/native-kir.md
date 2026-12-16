@@ -45,6 +45,27 @@ fn saxpy() -> Result<Vec<f32>, Box<dyn std::error::Error>> {
 }
 ```
 
+## Native KIR benchmarks
+
+The [FP32 example](../crates/kir/examples/native_scaling.rs) builds vector
+addition, two FMA workloads, row reduction and two matrix products directly
+in Rust. It emits [textual KIR](../benchmarks/cuda/workloads/scaling.kir)
+for the guarded CLI. See the [three-way comparison](../benchmarks/cuda/native-scaling.md)
+for timing against NVCC PTX on G13 and hand-written Metal on the same inputs.
+The [optimization follow-up](../benchmarks/cuda/native-optimization.md)
+includes an alternate 256-element row reduction. Generate it with
+`cargo run -p kir --example native_scaling -- --warp-rows`. Launch one
+256-thread group per eight rows. The caller must provide complete groups.
+
+Generate [cooperative variants](../benchmarks/cuda/cooperative.md) with
+`cargo run -p kir --example native_scaling -- --tile` or `--pairs`.
+Use 256 threads per group. For square power-of-two matrices of width
+`n >= 32`, launch `n²/256` groups for `gemm` and `n²/1024` for `gemm4`.
+The paired sum needs an eight-byte aligned input and complete 512-element
+chunks. Launch one group per row. The guarded runner limits hardware
+execution to the reviewed sizes. Choose these kernels explicitly and
+enable `o3-cooperative` for the G13 CLI.
+
 ## Interfaces and responsibilities
 
 | Layer | Implementation | Contract |
@@ -68,9 +89,46 @@ Run the [offline example](../crates/kir-search/examples/optimize.rs) with `cargo
 | Optimize a kernel | [`kir_search::evolve`](../crates/kir-search/src/evolve.rs) | A seed baseline and ranked elites. Use `SearchOptions::seed` to repeat the search. Each candidate must agree with the first seed on the supplied case. |
 | Keep a search across runs | [`kir_search::archive`](../crates/kir-search/src/archive.rs) | Use `initialize` in a fresh directory, then `Archive::open` and `ingest` for each round. The CLI and library share the same single-writer archive format. |
 
-For a native program, pass `program.module()` and `Some(&program.kernel().name)` to the evaluator. For text input, `parse_module_auto` accepts KIR or PTX. Use `evaluate_cpu` for interpreter-only workloads and `evaluate_with_launch` to try another grid or block size. The [case rules](../README.md#case-validation) apply to all three paths.
+For a native program, pass `program.module()` and `Some(&program.kernel().name)` to the evaluator. For text input, `parse_module_auto` accepts KIR, PTX and [Apple AIR](air.md). Use `evaluate_cpu` for interpreter-only workloads and `evaluate_with_launch` to try another grid or block size. The [case rules](../README.md#case-validation) apply to all three paths.
 
 Static ranking uses estimated cycles. Validate winners on additional cases before drawing performance conclusions. To measure finalists separately, enable `SearchOptions::retain_outputs` and supply verified timings to `promote_elites` in rank order. For an archive round, call `prepare`, measure the returned prefix and pass one verdict per planned candidate to `finish`. An incomplete round leaves the saved archive unchanged. Neither library submits GPU work.
+
+### Compiler sessions
+
+Keep one [`kir_eval::Compiler`](../crates/kir-eval/src/compiler.rs) per
+session for repeated KIR, PTX or AIR builds. Share it across workers. The
+following example assumes `source`, a loaded `case`, and an `opt` level.
+
+```rust
+let compiler = kir_eval::Compiler::default();
+let module = compiler.parse(source)?;
+let first = compiler.compile(&module, Some("saxpy"), Some(&case), opt)?;
+let again = compiler.compile(&module, Some("saxpy"), Some(&case), opt)?;
+assert!(!first.cache_hit && again.cache_hit);
+let checked = compiler.evaluate(&module, Some("saxpy"), &case,
+                                kir_eval::FloatMode::G13, opt, None)?;
+assert!(checked.simulation.ok);
+```
+
+Parsing uses exact source text. The compiled entry matches the bound kernel,
+entry name, full optimization policy, packed arguments, launch geometry
+and shared initialization. Changing input buffer contents can reuse code.
+`evaluate` rebuilds bindings and reruns the CPU, baseline and simulator
+checks. Use it for interpreter-dependent launch bindings such as ordered
+rendezvous. `compile` performs no dispatch or output verification.
+
+Each cache retains the 64 most recently used entries by default.
+`Compiler::new(n)` controls both capacities, including zero to disable
+retention. `stats()` returns counters. `clear()` evicts entries and resets
+counters while existing handles remain usable. A shared compilation's
+`metrics.compile_us` records the original build cost. Owned metrics from
+`into_metrics()` and `evaluate` report zero compile time on hits.
+
+The CLI shares a session per batch, evolution run or archive ingestion.
+Evolution starts with parsed genomes, so its parse counters stay zero.
+Failed builds can be retried. No compiled artifacts persist across
+processes. The separate `kir_runtime::Device` cache still serves typed
+builder programs.
 
 ### Verification and numerical behavior
 
