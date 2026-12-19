@@ -1,0 +1,15 @@
+[package]
+name = "amd-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Offline native Rust AMD CDNA3/RDNA4 compiler, verifier, HSACO V5 writer, and decoded simulator"
+
+[dependencies]
+amd-isa = { path = "../amd-isa" }
+kir = { path = "../kir" }
+
+[lints]
+workspace = true

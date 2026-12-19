@@ -17,6 +17,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "amd-codegen"
+version = "0.1.0"
+dependencies = [
+ "amd-isa",
+ "kir",
+]
+
+[[package]]
+name = "amd-isa"
+version = "0.1.0"
+
+[[package]]
 name = "fabimacptx-cli"
 version = "0.1.0"
 dependencies = [
@@ -65,6 +77,8 @@ version = "0.1.0"
 dependencies = [
  "agx-codegen",
  "agx-iogpu",
+ "amd-codegen",
+ "amd-isa",
  "kir",
 ]
 

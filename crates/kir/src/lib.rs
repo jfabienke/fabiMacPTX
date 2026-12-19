@@ -7,6 +7,7 @@ pub mod ir;
 mod opt;
 pub mod printf;
 pub mod ptx;
+pub mod requirements;
 mod softfloat;
 mod text;
 pub mod texture;

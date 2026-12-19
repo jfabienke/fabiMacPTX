@@ -9,6 +9,8 @@ members = [
     "crates/kir-metal",
     "crates/agx-codegen",
     "crates/agx-iogpu",
+    "crates/amd-isa",
+    "crates/amd-codegen",
     "crates/fabimacptx-cli",
 ]
 

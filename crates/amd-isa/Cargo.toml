@@ -1,0 +1,11 @@
+[package]
+name = "amd-isa"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Safe, zero-dependency AMD CDNA3 (gfx942) and RDNA4 (gfx1201) ISA codec and disassembler"
+
+[lints]
+workspace = true

@@ -9,6 +9,8 @@ repository.workspace = true
 kir = { path = "../kir" }
 agx-codegen = { path = "../agx-codegen" }
 agx-iogpu = { path = "../agx-iogpu" }
+amd-isa = { path = "../amd-isa" }
+amd-codegen = { path = "../amd-codegen" }
 
 [features]
 default = []

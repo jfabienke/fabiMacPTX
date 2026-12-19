@@ -9,6 +9,9 @@ use crate::ir::{
 };
 use crate::{Error, error};
 
+mod subgroup;
+pub use subgroup::{SubgroupSum, SubgroupWidth};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Dtype {
     F32,
@@ -409,7 +412,11 @@ impl KernelBuilder {
         self.value(id)
     }
 
-    pub fn finish(mut self) -> Result<VerifiedKernel, Error> {
+    pub fn finish(self) -> Result<VerifiedKernel, Error> {
+        self.finish_verified(true)
+    }
+
+    fn finish_verified(mut self, pointwise: bool) -> Result<VerifiedKernel, Error> {
         if let Some(e) = self.invalid {
             return Err(e);
         }
@@ -428,7 +435,7 @@ impl KernelBuilder {
             module,
             entry: 0,
             bindings: self.bindings,
-            pointwise: true,
+            pointwise,
             limit: self.limit,
         })))
     }

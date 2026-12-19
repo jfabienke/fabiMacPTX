@@ -1,0 +1,5 @@
+# AMD Specification Agreements are included on page 2 of each manual.
+/manuals/*.pdf
+
+# Local copies extracted from the pinned archive.
+/isa/*.xml

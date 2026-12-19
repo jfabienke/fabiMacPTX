@@ -84,7 +84,9 @@ fn lanes(launch: Launch) -> Result<usize, Error> {
         ));
     }
     gx.checked_mul(bx)
-        .filter(|n| *n > 0 && *n <= i32::MAX as u32 && bx <= 1024)
+        .filter(|n| {
+            *n > 0 && *n <= i32::MAX as u32 && bx <= crate::capability::MAX_WORKGROUP_THREADS
+        })
         .map(|n| n as usize)
         .ok_or_else(|| InvalidBinding("invalid block or signed index range".into()))
 }

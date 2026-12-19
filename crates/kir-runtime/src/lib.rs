@@ -1,10 +1,14 @@
 //! In-process, synchronous KIR compilation and execution. All default targets are offline.
+pub mod amd;
+pub mod capability;
 pub mod cross;
 mod dispatch;
 pub mod g13;
 pub use dispatch::{Argument, Buffer, Report};
 pub use kir::OptimizationTier;
-pub use kir::builder::{Binding, Dtype, Element, KernelBuilder, VerifiedKernel};
+pub use kir::builder::{
+    Binding, Dtype, Element, KernelBuilder, SubgroupSum, SubgroupWidth, VerifiedKernel,
+};
 pub use kir::interp::{FloatMode, Launch};
 
 use agx_codegen::{FpPolicy, LoweredSiliconKernel, OptLevel, OptTune};
@@ -161,9 +165,9 @@ impl Backend for Device {
         let cpu = matches!(self.target, Target::Cpu(_));
         let hardware = !cpu && self.target != Target::G13Simulator;
         Capabilities {
-            max_block_x: 1024,
-            max_parameter_bytes: (!cpu).then_some(112),
-            logical_warp_size: 32,
+            max_block_x: capability::MAX_WORKGROUP_THREADS,
+            max_parameter_bytes: (!cpu).then_some(capability::G13_DIRECT_PARAMETER_BYTES),
+            logical_warp_size: kir::requirements::LOGICAL_WARP_SIZE,
             accepts_raw_imports: !hardware,
             hardware,
         }

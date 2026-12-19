@@ -1,0 +1,94 @@
+{
+  "retrieved_utc": "2026-12-19",
+  "files": {
+    "LICENSES/AMD-ISA.txt": {
+      "sha256": "c1c61d08b99fb3f3ffd3f21e75b8ef4fb41d676b4f22789875200dda174b1949",
+      "bytes": 1105,
+      "origin": "MIT notice with copyright from the ISA XML Document headers"
+    },
+    "LICENSES/LLVM.txt": {
+      "sha256": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee",
+      "bytes": 15141,
+      "url": "https://raw.githubusercontent.com/llvm/llvm-project/main/llvm/LICENSE.TXT"
+    },
+    "LICENSES/isa_spec_manager.txt": {
+      "sha256": "6a86faf98a4909cc6341592da475f17fc2f9e18d21b59f30a5a62314c6a8c216",
+      "bytes": 1106,
+      "archive": "tools/isa_spec_manager-5230a5a67163a59095940def9fbf20011d4b8f17.tar.gz",
+      "member": "isa_spec_manager-5230a5a67163a59095940def9fbf20011d4b8f17/LICENSE"
+    },
+    "abi/AMDGPUUsage.html": {
+      "sha256": "589a9828cc95c3f10151a2b44237702ecfd8d78dbc3d40bdf3aea78eef1a26e1",
+      "bytes": 1413752,
+      "url": "https://llvm.org/docs/AMDGPUUsage.html",
+      "edition": "LLVM 24.0.0git",
+      "updated": "2026-12-19",
+      "license": "LICENSES/LLVM.txt"
+    },
+    "isa/amdgpu_isa_cdna3.xml": {
+      "sha256": "af24feb95c9230a87f694c814b0035e7448a57f8503b059f0282dba1e5f20d9c",
+      "bytes": 7986028,
+      "archive": "isa/machine-readable-isa.zip",
+      "member": "amdgpu_isa_cdna3.xml",
+      "release": "2026-02-20",
+      "schema": "1.1.1",
+      "license": "LICENSES/AMD-ISA.txt",
+      "instructions": 1150,
+      "encodings": 32
+    },
+    "isa/amdgpu_isa_rdna4.xml": {
+      "sha256": "f8a290c8471e26a1071b08b61a33e4d9efa46ec6cedcdb8e5ba57d7969b60692",
+      "bytes": 12518755,
+      "archive": "isa/machine-readable-isa.zip",
+      "member": "amdgpu_isa_rdna4.xml",
+      "release": "2026-02-20",
+      "schema": "1.1.1",
+      "license": "LICENSES/AMD-ISA.txt",
+      "instructions": 1264,
+      "encodings": 46
+    },
+    "isa/machine-readable-isa.zip": {
+      "sha256": "82404f1126761b7877595b622afa7e1f311f2f41e89a3abe9aaf8ad045c082e2",
+      "bytes": 2294639,
+      "url": "https://gpuopen.com/download/machine-readable-isa/latest/",
+      "license": "LICENSES/AMD-ISA.txt",
+      "members": [
+        "amdgpu_isa_cdna1.xml",
+        "amdgpu_isa_cdna2.xml",
+        "amdgpu_isa_cdna3.xml",
+        "amdgpu_isa_cdna4.xml",
+        "amdgpu_isa_cdna5.xml",
+        "amdgpu_isa_rdna1.xml",
+        "amdgpu_isa_rdna2.xml",
+        "amdgpu_isa_rdna3.xml",
+        "amdgpu_isa_rdna3_5.xml",
+        "amdgpu_isa_rdna4.xml"
+      ]
+    },
+    "manuals/amd-instinct-mi300-cdna3-instruction-set-architecture.pdf": {
+      "sha256": "0cec4237cd93ce7dd76ee8502771429eb2308ab47dfa389f5bcc34f5903a6e2a",
+      "bytes": 4440087,
+      "url": "https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-mi300-cdna3-instruction-set-architecture.pdf",
+      "release": "2025-08-05",
+      "pages": 561,
+      "terms": "AMD Specification Agreement on page 2",
+      "local_only": true
+    },
+    "manuals/rdna4-instruction-set-architecture.pdf": {
+      "sha256": "96dc97df3468a4e63a13095e2540ba13aaa75cf4635a29516b59760695e25e0c",
+      "bytes": 3821925,
+      "url": "https://gpuopen.com/download/rdna4-instruction-set-architecture.pdf",
+      "release": "2025-04-07",
+      "pages": 707,
+      "terms": "AMD Specification Agreement on page 2",
+      "local_only": true
+    },
+    "tools/isa_spec_manager-5230a5a67163a59095940def9fbf20011d4b8f17.tar.gz": {
+      "sha256": "2e45167512ab16d5ac11ac04ff77321e765ab1a5d036fefec501d91fdc337d37",
+      "bytes": 452902,
+      "url": "https://codeload.github.com/GPUOpen-Tools/isa_spec_manager/tar.gz/5230a5a67163a59095940def9fbf20011d4b8f17",
+      "commit": "5230a5a67163a59095940def9fbf20011d4b8f17",
+      "license": "LICENSES/isa_spec_manager.txt"
+    }
+  }
+}
