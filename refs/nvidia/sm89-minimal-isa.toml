@@ -1,0 +1,838 @@
+# Clean-room machine-readable ISA specification for the 12 minimal NV01 bring-up
+# instruction families (23 canonical sub-forms) on sm_89 (Ada) and sm_80 (Ampere).
+#
+# Invariants verified per [[form]]:
+#   1. (fixed_lo & ~mask_lo) == 0 and (fixed_hi & ~mask_hi) == 0
+#   2. mask_lo and variable lo fields form an exact disjoint partition of lo[63:0]
+#   3. mask_hi and variable hi fields form an exact disjoint partition of hi[40:0]
+#   4. Scheduling control word hi[63:41] (0xfffffe0000000000) is excluded from mask_hi
+#   5. Every form carries an empirical evidence_id and epistemic status tag
+
+spec_version = "0.1.0-nv01"
+instruction_bytes = 16
+targets = ["sm_89", "sm_80"]
+
+# ---------------------------------------------------------------------------
+# 1. NOP
+# ---------------------------------------------------------------------------
+[[form]]
+name = "nop"
+mnemonic = "NOP"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-03,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_2"
+fixed_lo = "0x0000000000000918"
+mask_lo  = "0xffffffffffff0fff"
+fixed_hi = "0x0000000000000000"
+mask_hi  = "0x000001ffffffffff"
+fields = [
+  { name = "guard", word = "lo", lsb = 12, width = 4, kind = "pred_guard", default = 7 },
+]
+
+# ---------------------------------------------------------------------------
+# 2. EXIT
+# ---------------------------------------------------------------------------
+[[form]]
+name = "exit"
+mnemonic = "EXIT"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-03,EV-ISA-15"
+status = "observed"
+barrier_class = "forbidden"
+opex_table = "opex_0"
+fixed_lo = "0x000000000000094d"
+mask_lo  = "0xffffffffffff0fff"
+fixed_hi = "0x0000000003800000"
+mask_hi  = "0x000001ffffffffff"
+fields = [
+  { name = "guard", word = "lo", lsb = 12, width = 4, kind = "pred_guard", default = 7 },
+]
+
+# ---------------------------------------------------------------------------
+# 3. S2R
+# ---------------------------------------------------------------------------
+[[form]]
+name = "s2r"
+mnemonic = "S2R"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-03,EV-ISA-15"
+status = "observed"
+barrier_class = "var_wr_rd"
+opex_table = "opex_0"
+fixed_lo = "0x0000000000000919"
+mask_lo  = "0xffffffffff000fff"
+fixed_hi = "0x0000000000000000"
+mask_hi  = "0x000001ffffff00ff"
+fields = [
+  { name = "guard", word = "lo", lsb = 12, width = 4, kind = "pred_guard", default = 7 },
+  { name = "rd",    word = "lo", lsb = 16, width = 8, kind = "gpr" },
+  { name = "sr",    word = "hi", lsb = 8,  width = 8, kind = "sreg" },
+]
+
+# ---------------------------------------------------------------------------
+# 4. MOV (reg, imm32, cbuf)
+# ---------------------------------------------------------------------------
+[[form]]
+name = "mov_reg"
+mnemonic = "MOV"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-06,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_3"
+fixed_lo = "0x0000000000000202"
+mask_lo  = "0xffffff00ff000fff"
+fixed_hi = "0x0000000000000f00"
+mask_hi  = "0x000001ffffffffff"
+fields = [
+  { name = "guard", word = "lo", lsb = 12, width = 4, kind = "pred_guard", default = 7 },
+  { name = "rd",    word = "lo", lsb = 16, width = 8, kind = "gpr" },
+  { name = "ra",    word = "lo", lsb = 32, width = 8, kind = "gpr" },
+]
+
+[[form]]
+name = "mov_imm"
+mnemonic = "MOV"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-06,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_2"
+fixed_lo = "0x0000000000000802"
+mask_lo  = "0x00000000ff000fff"
+fixed_hi = "0x0000000000000f00"
+mask_hi  = "0x000001ffffffffff"
+fields = [
+  { name = "guard", word = "lo", lsb = 12, width = 4,  kind = "pred_guard", default = 7 },
+  { name = "rd",    word = "lo", lsb = 16, width = 8,  kind = "gpr" },
+  { name = "imm32", word = "lo", lsb = 32, width = 32, kind = "u32" },
+]
+
+[[form]]
+name = "mov_cbuf"
+mnemonic = "MOV"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-06,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_2"
+fixed_lo = "0x0000000000000a02"
+mask_lo  = "0xf80000ffff000fff"
+fixed_hi = "0x0000000000000f00"
+mask_hi  = "0x000001ffffffffff"
+fields = [
+  { name = "guard",      word = "lo", lsb = 12, width = 4,  kind = "pred_guard", default = 7 },
+  { name = "rd",         word = "lo", lsb = 16, width = 8,  kind = "gpr" },
+  { name = "cbuf_off_w", word = "lo", lsb = 40, width = 14, kind = "cbuf_word_s14" },
+  { name = "cbuf_bank",  word = "lo", lsb = 54, width = 5,  kind = "cbuf_bank", default = 0 },
+]
+
+# ---------------------------------------------------------------------------
+# 5. ULDC (32-bit, 64-bit)
+# ---------------------------------------------------------------------------
+[[form]]
+name = "uldc_32"
+mnemonic = "ULDC"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-07,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_2"
+fixed_lo = "0x0000000000000ab9"
+mask_lo  = "0xf800003fffc00fff"
+fixed_hi = "0x0000000000000800"
+mask_hi  = "0x000001ffffffffff"
+fields = [
+  { name = "uguard",     word = "lo", lsb = 12, width = 4,  kind = "upred_guard", default = 7 },
+  { name = "urd",        word = "lo", lsb = 16, width = 6,  kind = "ugpr" },
+  { name = "cbuf_off_b", word = "lo", lsb = 38, width = 16, kind = "cbuf_byte_s16" },
+  { name = "cbuf_bank",  word = "lo", lsb = 54, width = 5,  kind = "cbuf_bank", default = 0 },
+]
+
+[[form]]
+name = "uldc_64"
+mnemonic = "ULDC.64"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-07,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_2"
+requires_even_urd = true
+fixed_lo = "0x0000000000000ab9"
+mask_lo  = "0xf800003fffc00fff"
+fixed_hi = "0x0000000000000a00"
+mask_hi  = "0x000001ffffffffff"
+fields = [
+  { name = "uguard",     word = "lo", lsb = 12, width = 4,  kind = "upred_guard", default = 7 },
+  { name = "urd",        word = "lo", lsb = 16, width = 6,  kind = "ugpr_even" },
+  { name = "cbuf_off_b", word = "lo", lsb = 38, width = 16, kind = "cbuf_byte_s16_align8" },
+  { name = "cbuf_bank",  word = "lo", lsb = 54, width = 5,  kind = "cbuf_bank", default = 0 },
+]
+
+# ---------------------------------------------------------------------------
+# 6. IADD3 (reg, imm32, cbuf; supports carry-out Pd0/Pd1 and .X carry-in Ps0/Ps1)
+# ---------------------------------------------------------------------------
+[[form]]
+name = "iadd3_reg"
+mnemonic = "IADD3"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-08,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_7"
+fixed_lo = "0x0000000000000210"
+mask_lo  = "0x7fffff0000000fff"
+fixed_hi = "0x0000000000000000"
+mask_hi  = "0x000001fff8001200"
+fields = [
+  { name = "guard",      word = "lo", lsb = 12, width = 4, kind = "pred_guard", default = 7 },
+  { name = "rd",         word = "lo", lsb = 16, width = 8, kind = "gpr" },
+  { name = "ra",         word = "lo", lsb = 24, width = 8, kind = "gpr" },
+  { name = "rb",         word = "lo", lsb = 32, width = 8, kind = "gpr" },
+  { name = "neg_b",      word = "lo", lsb = 63, width = 1, kind = "bool", default = 0 },
+  { name = "rc",         word = "hi", lsb = 0,  width = 8, kind = "gpr" },
+  { name = "neg_a",      word = "hi", lsb = 8,  width = 1, kind = "bool", default = 0 },
+  { name = "carry_in_x", word = "hi", lsb = 10, width = 1, kind = "bool", default = 0 },
+  { name = "neg_c",      word = "hi", lsb = 11, width = 1, kind = "bool", default = 0 },
+  { name = "ps1",        word = "hi", lsb = 13, width = 4, kind = "pred_src", default = 15 },
+  { name = "pd0",        word = "hi", lsb = 17, width = 3, kind = "pred_dst", default = 7 },
+  { name = "pd1",        word = "hi", lsb = 20, width = 3, kind = "pred_dst", default = 7 },
+  { name = "ps0",        word = "hi", lsb = 23, width = 4, kind = "pred_src", default = 15 },
+]
+
+[[form]]
+name = "iadd3_imm"
+mnemonic = "IADD3"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-08,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_7"
+fixed_lo = "0x0000000000000810"
+mask_lo  = "0x0000000000000fff"
+fixed_hi = "0x0000000000000000"
+mask_hi  = "0x000001fff8001200"
+fields = [
+  { name = "guard",      word = "lo", lsb = 12, width = 4,  kind = "pred_guard", default = 7 },
+  { name = "rd",         word = "lo", lsb = 16, width = 8,  kind = "gpr" },
+  { name = "ra",         word = "lo", lsb = 24, width = 8,  kind = "gpr" },
+  { name = "imm32",      word = "lo", lsb = 32, width = 32, kind = "s32" },
+  { name = "rc",         word = "hi", lsb = 0,  width = 8,  kind = "gpr" },
+  { name = "neg_a",      word = "hi", lsb = 8,  width = 1,  kind = "bool", default = 0 },
+  { name = "carry_in_x", word = "hi", lsb = 10, width = 1,  kind = "bool", default = 0 },
+  { name = "neg_c",      word = "hi", lsb = 11, width = 1,  kind = "bool", default = 0 },
+  { name = "ps1",        word = "hi", lsb = 13, width = 4,  kind = "pred_src", default = 15 },
+  { name = "pd0",        word = "hi", lsb = 17, width = 3,  kind = "pred_dst", default = 7 },
+  { name = "pd1",        word = "hi", lsb = 20, width = 3,  kind = "pred_dst", default = 7 },
+  { name = "ps0",        word = "hi", lsb = 23, width = 4,  kind = "pred_src", default = 15 },
+]
+
+[[form]]
+name = "iadd3_cbuf"
+mnemonic = "IADD3"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-08,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_7"
+fixed_lo = "0x0000000000000a10"
+mask_lo  = "0x780000ff00000fff"
+fixed_hi = "0x0000000000000000"
+mask_hi  = "0x000001fff8001200"
+fields = [
+  { name = "guard",      word = "lo", lsb = 12, width = 4,  kind = "pred_guard", default = 7 },
+  { name = "rd",         word = "lo", lsb = 16, width = 8,  kind = "gpr" },
+  { name = "ra",         word = "lo", lsb = 24, width = 8,  kind = "gpr" },
+  { name = "cbuf_off_w", word = "lo", lsb = 40, width = 14, kind = "cbuf_word_s14" },
+  { name = "cbuf_bank",  word = "lo", lsb = 54, width = 5,  kind = "cbuf_bank", default = 0 },
+  { name = "neg_b",      word = "lo", lsb = 63, width = 1,  kind = "bool", default = 0 },
+  { name = "rc",         word = "hi", lsb = 0,  width = 8,  kind = "gpr" },
+  { name = "neg_a",      word = "hi", lsb = 8,  width = 1,  kind = "bool", default = 0 },
+  { name = "carry_in_x", word = "hi", lsb = 10, width = 1,  kind = "bool", default = 0 },
+  { name = "neg_c",      word = "hi", lsb = 11, width = 1,  kind = "bool", default = 0 },
+  { name = "ps1",        word = "hi", lsb = 13, width = 4,  kind = "pred_src", default = 15 },
+  { name = "pd0",        word = "hi", lsb = 17, width = 3,  kind = "pred_dst", default = 7 },
+  { name = "pd1",        word = "hi", lsb = 20, width = 3,  kind = "pred_dst", default = 7 },
+  { name = "ps0",        word = "hi", lsb = 23, width = 4,  kind = "pred_src", default = 15 },
+]
+
+# ---------------------------------------------------------------------------
+# 7. IMAD (32-bit: reg, imm32, cbuf)
+# ---------------------------------------------------------------------------
+[[form]]
+name = "imad_reg"
+mnemonic = "IMAD"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-04,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_7"
+fixed_lo = "0x0000000000000224"
+mask_lo  = "0xffffff0000000fff"
+fixed_hi = "0x00000000078e0000"
+mask_hi  = "0x000001fffffff500"
+fields = [
+  { name = "guard",      word = "lo", lsb = 12, width = 4, kind = "pred_guard", default = 7 },
+  { name = "rd",         word = "lo", lsb = 16, width = 8, kind = "gpr" },
+  { name = "ra",         word = "lo", lsb = 24, width = 8, kind = "gpr" },
+  { name = "rb",         word = "lo", lsb = 32, width = 8, kind = "gpr" },
+  { name = "rc",         word = "hi", lsb = 0,  width = 8, kind = "gpr" },
+  { name = "signed_s32", word = "hi", lsb = 9,  width = 1, kind = "bool", default = 0 },
+  { name = "neg_c",      word = "hi", lsb = 11, width = 1, kind = "bool", default = 0 },
+]
+
+[[form]]
+name = "imad_imm"
+mnemonic = "IMAD"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-04,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_7"
+fixed_lo = "0x0000000000000824"
+mask_lo  = "0x0000000000000fff"
+fixed_hi = "0x00000000078e0000"
+mask_hi  = "0x000001fffffff500"
+fields = [
+  { name = "guard",      word = "lo", lsb = 12, width = 4,  kind = "pred_guard", default = 7 },
+  { name = "rd",         word = "lo", lsb = 16, width = 8,  kind = "gpr" },
+  { name = "ra",         word = "lo", lsb = 24, width = 8,  kind = "gpr" },
+  { name = "imm32",      word = "lo", lsb = 32, width = 32, kind = "u32" },
+  { name = "rc",         word = "hi", lsb = 0,  width = 8,  kind = "gpr" },
+  { name = "signed_s32", word = "hi", lsb = 9,  width = 1,  kind = "bool", default = 0 },
+  { name = "neg_c",      word = "hi", lsb = 11, width = 1,  kind = "bool", default = 0 },
+]
+
+[[form]]
+name = "imad_cbuf"
+mnemonic = "IMAD"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-04,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_7"
+fixed_lo = "0x0000000000000a24"
+mask_lo  = "0xf80000ff00000fff"
+fixed_hi = "0x00000000078e0000"
+mask_hi  = "0x000001fffffff500"
+fields = [
+  { name = "guard",      word = "lo", lsb = 12, width = 4,  kind = "pred_guard", default = 7 },
+  { name = "rd",         word = "lo", lsb = 16, width = 8,  kind = "gpr" },
+  { name = "ra",         word = "lo", lsb = 24, width = 8,  kind = "gpr" },
+  { name = "cbuf_off_w", word = "lo", lsb = 40, width = 14, kind = "cbuf_word_s14" },
+  { name = "cbuf_bank",  word = "lo", lsb = 54, width = 5,  kind = "cbuf_bank", default = 0 },
+  { name = "rc",         word = "hi", lsb = 0,  width = 8,  kind = "gpr" },
+  { name = "signed_s32", word = "hi", lsb = 9,  width = 1,  kind = "bool", default = 0 },
+  { name = "neg_c",      word = "hi", lsb = 11, width = 1,  kind = "bool", default = 0 },
+]
+
+# ---------------------------------------------------------------------------
+# 8. IMAD.WIDE (32x32 + 64 -> 64: reg, imm32, cbuf; Rd and Rc MUST be even pairs or RZ)
+# ---------------------------------------------------------------------------
+[[form]]
+name = "imad_wide_reg"
+mnemonic = "IMAD.WIDE"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-09,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_7"
+requires_even_rd = true
+requires_even_rc = true
+fixed_lo = "0x0000000000000225"
+mask_lo  = "0xffffff0000000fff"
+fixed_hi = "0x00000000078e0000"
+mask_hi  = "0x000001fffffff500"
+fields = [
+  { name = "guard",      word = "lo", lsb = 12, width = 4, kind = "pred_guard", default = 7 },
+  { name = "rd",         word = "lo", lsb = 16, width = 8, kind = "gpr_even" },
+  { name = "ra",         word = "lo", lsb = 24, width = 8, kind = "gpr" },
+  { name = "rb",         word = "lo", lsb = 32, width = 8, kind = "gpr" },
+  { name = "rc",         word = "hi", lsb = 0,  width = 8, kind = "gpr_even" },
+  { name = "signed_s32", word = "hi", lsb = 9,  width = 1, kind = "bool", default = 0 },
+  { name = "neg_c",      word = "hi", lsb = 11, width = 1, kind = "bool", default = 0 },
+]
+
+[[form]]
+name = "imad_wide_imm"
+mnemonic = "IMAD.WIDE"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-09,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_7"
+requires_even_rd = true
+requires_even_rc = true
+fixed_lo = "0x0000000000000825"
+mask_lo  = "0x0000000000000fff"
+fixed_hi = "0x00000000078e0000"
+mask_hi  = "0x000001fffffff500"
+fields = [
+  { name = "guard",      word = "lo", lsb = 12, width = 4,  kind = "pred_guard", default = 7 },
+  { name = "rd",         word = "lo", lsb = 16, width = 8,  kind = "gpr_even" },
+  { name = "ra",         word = "lo", lsb = 24, width = 8,  kind = "gpr" },
+  { name = "imm32",      word = "lo", lsb = 32, width = 32, kind = "u32" },
+  { name = "rc",         word = "hi", lsb = 0,  width = 8,  kind = "gpr_even" },
+  { name = "signed_s32", word = "hi", lsb = 9,  width = 1,  kind = "bool", default = 0 },
+  { name = "neg_c",      word = "hi", lsb = 11, width = 1,  kind = "bool", default = 0 },
+]
+
+[[form]]
+name = "imad_wide_cbuf"
+mnemonic = "IMAD.WIDE"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-09,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_8"
+requires_even_rd = true
+requires_even_rc = true
+fixed_lo = "0x0000000000000a25"
+mask_lo  = "0xf80000ff00000fff"
+fixed_hi = "0x00000000078e0000"
+mask_hi  = "0x000001fffffff500"
+fields = [
+  { name = "guard",      word = "lo", lsb = 12, width = 4,  kind = "pred_guard", default = 7 },
+  { name = "rd",         word = "lo", lsb = 16, width = 8,  kind = "gpr_even" },
+  { name = "ra",         word = "lo", lsb = 24, width = 8,  kind = "gpr" },
+  { name = "cbuf_off_w", word = "lo", lsb = 40, width = 14, kind = "cbuf_word_s14" },
+  { name = "cbuf_bank",  word = "lo", lsb = 54, width = 5,  kind = "cbuf_bank", default = 0 },
+  { name = "rc",         word = "hi", lsb = 0,  width = 8,  kind = "gpr_even" },
+  { name = "signed_s32", word = "hi", lsb = 9,  width = 1,  kind = "bool", default = 0 },
+  { name = "neg_c",      word = "hi", lsb = 11, width = 1,  kind = "bool", default = 0 },
+]
+
+# ---------------------------------------------------------------------------
+# 9. ISETP (reg, imm32, cbuf)
+# ---------------------------------------------------------------------------
+[[form]]
+name = "isetp_reg"
+mnemonic = "ISETP"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-03,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_8"
+fixed_lo = "0x000000000000020c"
+mask_lo  = "0xffffff0000ff0fff"
+fixed_hi = "0x0000000000000070"
+mask_hi  = "0x000001fff80181ff"
+fields = [
+  { name = "guard",      word = "lo", lsb = 12, width = 4, kind = "pred_guard", default = 7 },
+  { name = "ra",         word = "lo", lsb = 24, width = 8, kind = "gpr" },
+  { name = "rb",         word = "lo", lsb = 32, width = 8, kind = "gpr" },
+  { name = "signed_s32", word = "hi", lsb = 9,  width = 1, kind = "bool", default = 0 },
+  { name = "bool_op",    word = "hi", lsb = 10, width = 2, kind = "bool_op", default = 0 },
+  { name = "cmp_op",     word = "hi", lsb = 12, width = 3, kind = "icmp_op" },
+  { name = "pd",         word = "hi", lsb = 17, width = 3, kind = "pred_dst" },
+  { name = "qd",         word = "hi", lsb = 20, width = 3, kind = "pred_dst", default = 7 },
+  { name = "pp",         word = "hi", lsb = 23, width = 4, kind = "pred_src", default = 7 },
+]
+
+[[form]]
+name = "isetp_imm"
+mnemonic = "ISETP"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-03,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_8"
+fixed_lo = "0x000000000000080c"
+mask_lo  = "0x0000000000ff0fff"
+fixed_hi = "0x0000000000000070"
+mask_hi  = "0x000001fff80181ff"
+fields = [
+  { name = "guard",      word = "lo", lsb = 12, width = 4,  kind = "pred_guard", default = 7 },
+  { name = "ra",         word = "lo", lsb = 24, width = 8,  kind = "gpr" },
+  { name = "imm32",      word = "lo", lsb = 32, width = 32, kind = "s32" },
+  { name = "signed_s32", word = "hi", lsb = 9,  width = 1,  kind = "bool", default = 0 },
+  { name = "bool_op",    word = "hi", lsb = 10, width = 2,  kind = "bool_op", default = 0 },
+  { name = "cmp_op",     word = "hi", lsb = 12, width = 3,  kind = "icmp_op" },
+  { name = "pd",         word = "hi", lsb = 17, width = 3,  kind = "pred_dst" },
+  { name = "qd",         word = "hi", lsb = 20, width = 3,  kind = "pred_dst", default = 7 },
+  { name = "pp",         word = "hi", lsb = 23, width = 4,  kind = "pred_src", default = 7 },
+]
+
+[[form]]
+name = "isetp_cbuf"
+mnemonic = "ISETP"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-03,EV-ISA-15"
+status = "observed"
+barrier_class = "fixed"
+opex_table = "opex_8"
+fixed_lo = "0x0000000000000a0c"
+mask_lo  = "0xf80000ff00ff0fff"
+fixed_hi = "0x0000000000000070"
+mask_hi  = "0x000001fff80181ff"
+fields = [
+  { name = "guard",      word = "lo", lsb = 12, width = 4,  kind = "pred_guard", default = 7 },
+  { name = "ra",         word = "lo", lsb = 24, width = 8,  kind = "gpr" },
+  { name = "cbuf_off_w", word = "lo", lsb = 40, width = 14, kind = "cbuf_word_s14" },
+  { name = "cbuf_bank",  word = "lo", lsb = 54, width = 5,  kind = "cbuf_bank", default = 0 },
+  { name = "signed_s32", word = "hi", lsb = 9,  width = 1,  kind = "bool", default = 0 },
+  { name = "bool_op",    word = "hi", lsb = 10, width = 2,  kind = "bool_op", default = 0 },
+  { name = "cmp_op",     word = "hi", lsb = 12, width = 3,  kind = "icmp_op" },
+  { name = "pd",         word = "hi", lsb = 17, width = 3,  kind = "pred_dst" },
+  { name = "qd",         word = "hi", lsb = 20, width = 3,  kind = "pred_dst", default = 7 },
+  { name = "pp",         word = "hi", lsb = 23, width = 4,  kind = "pred_src", default = 7 },
+]
+
+# ---------------------------------------------------------------------------
+# 10. LDG.E (32-bit / 64-bit global load; Raddr64 and .64 Rd MUST be even pairs or RZ)
+# ---------------------------------------------------------------------------
+[[form]]
+name = "ldg_e"
+mnemonic = "LDG.E"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-10,EV-ISA-15"
+status = "observed"
+barrier_class = "var_wr_rd"
+opex_table = "opex_0"
+requires_even_raddr = true
+fixed_lo = "0x0000000000000981"
+mask_lo  = "0x000000c000000fff"
+fixed_hi = "0x000000000c1e1100"
+mask_hi  = "0x000001fffffe11ff"
+fields = [
+  { name = "guard",   word = "lo", lsb = 12, width = 4,  kind = "pred_guard", default = 7 },
+  { name = "rd",      word = "lo", lsb = 16, width = 8,  kind = "gpr" },
+  { name = "raddr",   word = "lo", lsb = 24, width = 8,  kind = "gpr_even" },
+  { name = "ur_desc", word = "lo", lsb = 32, width = 6,  kind = "ugpr", default = 63 },
+  { name = "off_s24", word = "lo", lsb = 40, width = 24, kind = "s24", default = 0 },
+  { name = "size",    word = "hi", lsb = 9,  width = 3,  kind = "mem_size", default = 4 },
+  { name = "scope",   word = "hi", lsb = 13, width = 4,  kind = "mem_scope", default = 0 },
+]
+
+# ---------------------------------------------------------------------------
+# 11. STG.E (32-bit / 64-bit global store; wr_bar MUST be 7; Raddr64 and .64 Rval even or RZ)
+# ---------------------------------------------------------------------------
+[[form]]
+name = "stg_e"
+mnemonic = "STG.E"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-10,EV-ISA-15"
+status = "observed"
+barrier_class = "var_rd_only"
+opex_table = "opex_0"
+requires_even_raddr = true
+fixed_lo = "0x0000000000000986"
+mask_lo  = "0x0000000000ff0fff"
+fixed_hi = "0x000000000c101100"
+mask_hi  = "0x000001fffffe11c0"
+fields = [
+  { name = "guard",   word = "lo", lsb = 12, width = 4,  kind = "pred_guard", default = 7 },
+  { name = "raddr",   word = "lo", lsb = 24, width = 8,  kind = "gpr_even" },
+  { name = "rval",    word = "lo", lsb = 32, width = 8,  kind = "gpr" },
+  { name = "off_s24", word = "lo", lsb = 40, width = 24, kind = "s24", default = 0 },
+  { name = "ur_desc", word = "hi", lsb = 0,  width = 6,  kind = "ugpr", default = 63 },
+  { name = "size",    word = "hi", lsb = 9,  width = 3,  kind = "mem_size", default = 4 },
+  { name = "scope",   word = "hi", lsb = 13, width = 4,  kind = "mem_scope", default = 0 },
+]
+
+# ---------------------------------------------------------------------------
+# 12. BRA (50-bit signed byte displacement relative to PC + 16; wr_bar=rd_bar=7)
+# ---------------------------------------------------------------------------
+[[form]]
+name = "bra"
+mnemonic = "BRA"
+targets = ["sm_89", "sm_80"]
+evidence_id = "EV-ISA-01,EV-ISA-02,EV-ISA-11,EV-ISA-15"
+status = "observed"
+barrier_class = "forbidden"
+opex_table = "opex_0"
+fixed_lo = "0x0000000000000947"
+mask_lo  = "0x00000003ffff0fff"
+fixed_hi = "0x0000000003800000"
+mask_hi  = "0x000001fffffc0000"
+fields = [
+  { name = "guard",     word = "lo", lsb = 12, width = 4,  kind = "pred_guard", default = 7 },
+  { name = "disp_lo30", word = "lo", lsb = 34, width = 30, kind = "disp_31_2" },
+  { name = "disp_hi18", word = "hi", lsb = 0,  width = 18, kind = "disp_49_32_signed" },
+]
+
+# ---------------------------------------------------------------------------
+# Golden reference vectors (all empirically verified on SM89 and SM80 with
+# neutral scheduling control word hi[63:41] = 0x000fe2, i.e., 0x000fe20000000000)
+# ---------------------------------------------------------------------------
+[[vector]]
+form = "nop"
+label = "NOP"
+lo = "0x0000000000007918"
+hi = "0x000fe20000000000"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "exit"
+label = "EXIT"
+lo = "0x000000000000794d"
+hi = "0x000fe20003800000"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "exit"
+label = "@P0 EXIT"
+lo = "0x000000000000094d"
+hi = "0x000fe20003800000"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "exit"
+label = "@!P0 EXIT"
+lo = "0x000000000000894d"
+hi = "0x000fe20003800000"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "s2r"
+label = "S2R R2, SR_TID.X"
+lo = "0x0000000000027919"
+hi = "0x000fe20000002100"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "s2r"
+label = "S2R R2, SR_CTAID.Z"
+lo = "0x0000000000027919"
+hi = "0x000fe20000002700"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "s2r"
+label = "S2R R2, SR_LANEID"
+lo = "0x0000000000027919"
+hi = "0x000fe20000000000"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "mov_reg"
+label = "MOV R5, R15"
+lo = "0x0000000f00057202"
+hi = "0x000fe20000000f00"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "mov_imm"
+label = "MOV R7, 0x12345678"
+lo = "0x1234567800077802"
+hi = "0x000fe20000000f00"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "mov_cbuf"
+label = "MOV R3, c[0x0][0x160]"
+lo = "0x0000580000037a02"
+hi = "0x000fe20000000f00"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "uldc_32"
+label = "ULDC UR4, c[0x0][0x160]"
+lo = "0x0000580000047ab9"
+hi = "0x000fe20000000800"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "uldc_64"
+label = "ULDC.64 UR4, c[0x0][0x118]"
+lo = "0x0000460000047ab9"
+hi = "0x000fe20000000a00"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "uldc_32"
+label = "ULDC URZ, c[0x0][0x160]"
+lo = "0x00005800003f7ab9"
+hi = "0x000fe20000000800"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "iadd3_reg"
+label = "IADD3 R0, R1, R15, R254"
+lo = "0x0000000f01007210"
+hi = "0x000fe20007ffe0fe"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "iadd3_imm"
+label = "IADD3 R4, R2, 0x12345678, R6"
+lo = "0x1234567802047810"
+hi = "0x000fe20007ffe006"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "iadd3_cbuf"
+label = "IADD3 R4, R2, c[0x0][0x168], R6"
+lo = "0x00005a0002047a10"
+hi = "0x000fe20007ffe006"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "iadd3_reg"
+label = "IADD3 R4, P0, R2, R6, RZ"
+lo = "0x0000000602047210"
+hi = "0x000fe20007f1e0ff"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "iadd3_reg"
+label = "IADD3.X R5, R3, R7, RZ, P0, !PT"
+lo = "0x0000000703057210"
+hi = "0x000fe200007fe4ff"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "imad_reg"
+label = "IMAD.U32 R4, R2, R3, R6"
+lo = "0x0000000302047224"
+hi = "0x000fe200078e0006"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "imad_reg"
+label = "IMAD R4, R2, R3, R6"
+lo = "0x0000000302047224"
+hi = "0x000fe200078e0206"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "imad_imm"
+label = "IMAD.U32 R4, R2, 0x12345678, R6"
+lo = "0x1234567802047824"
+hi = "0x000fe200078e0006"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "imad_cbuf"
+label = "IMAD.U32 R4, R2, c[0x0][0x168], R6"
+lo = "0x00005a0002047a24"
+hi = "0x000fe200078e0006"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "imad_wide_reg"
+label = "IMAD.WIDE.U32 R4, R2, R3, R6"
+lo = "0x0000000302047225"
+hi = "0x000fe200078e0006"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "imad_wide_imm"
+label = "IMAD.WIDE.U32 R4, R2, 0x4, R6"
+lo = "0x0000000402047825"
+hi = "0x000fe200078e0006"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "imad_wide_cbuf"
+label = "IMAD.WIDE.U32 R4, R2, c[0x0][0x168], R6"
+lo = "0x00005a0002047a25"
+hi = "0x000fe200078e0006"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "isetp_reg"
+label = "ISETP.LT.U32.AND P0, PT, R2, R3, PT"
+lo = "0x000000030200720c"
+hi = "0x000fe20003f01070"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "isetp_imm"
+label = "ISETP.GE.AND P1, PT, R2, 0x12345678, PT"
+lo = "0x123456780200780c"
+hi = "0x000fe20003f26270"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "isetp_cbuf"
+label = "ISETP.NE.U32.AND P6, PT, R2, c[0x0][0x168], PT"
+lo = "0x00005a0002007a0c"
+hi = "0x000fe20003fc5070"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "ldg_e"
+label = "LDG.E R4, [R2.64] (URZ)"
+lo = "0x0000003f02047981"
+hi = "0x000fe2000c1e1900"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "ldg_e"
+label = "LDG.E.64.STRONG.GPU R4, [R2.64+-0x10] (UR4)"
+lo = "0xfffff00402047981"
+hi = "0x000fe2000c1efb00"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "stg_e"
+label = "STG.E [R2.64+0x10], R4 (URZ)"
+lo = "0x0000100402007986"
+hi = "0x000fe2000c10193f"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "stg_e"
+label = "STG.E.64.STRONG.GPU [R2.64+-0x10], R4 (UR4)"
+lo = "0xfffff00402007986"
+hi = "0x000fe2000c10fb04"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "bra"
+label = "BRA +0x20 (target PC + 0x30)"
+lo = "0x0000002000007947"
+hi = "0x000fe20003800000"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "bra"
+label = "@P0 BRA -0x10 (self-branch target PC)"
+lo = "0xfffffff000000947"
+hi = "0x000fe2000383ffff"
+evidence_id = "EV-ISA-14"
+status = "observed"
+
+[[vector]]
+form = "bra"
+label = "@!P0 BRA -0x20 (target PC - 0x10)"
+lo = "0xffffffe000008947"
+hi = "0x000fe2000383ffff"
+evidence_id = "EV-ISA-14"
+status = "observed"

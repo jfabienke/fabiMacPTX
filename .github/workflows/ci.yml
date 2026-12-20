@@ -13,6 +13,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: NVIDIA clean-room hygiene and provenance audit
+        run: |
+          python3 -B tools/check_nv_hygiene.py
+          python3 -B -m unittest discover -s tools -p 'test_check_nv_hygiene.py' -v
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

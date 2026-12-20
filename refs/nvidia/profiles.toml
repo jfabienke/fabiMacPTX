@@ -1,0 +1,195 @@
+# Clean-room declarative target, ELF ABI, Launch ABI, and scheduling control
+# facts for NV01 (sm_89 Ada Lovelace and sm_80 Ampere).
+#
+# All entries are code-free hardware facts backed by empirical evidence IDs.
+# Epistemic status: "observed" (toolchain/disassembler), "inferred" (deduced),
+# or "verified" (confirmed on physical GPU silicon).
+
+spec_version = "0.1.0-nv01"
+evidence_basis = "CUDA compilation tools V13.1.80 (ptxas, nvdisasm, cuobjdump, readelf)"
+
+[targets.sm_89]
+name = "sm_89"
+family = "ada"
+sm_number = 89
+warp_size = 32
+max_threads_per_block = 1024
+max_gprs = 255
+rz_index = 255
+max_ugprs = 63
+urz_index = 63
+num_predicates = 7
+pt_index = 7
+num_uniform_predicates = 7
+upt_index = 7
+num_scoreboard_barriers = 6
+barrier_none = 7
+barrier_invalid = 6
+nwarpid_const = 48
+emits_sw2861232_war = false
+has_dmma_884 = false
+has_aux_ctrl_hi_39_38 = true
+evidence_id = "EV-ELF-02,EV-ABI-02,EV-CTRL-07"
+status = "observed"
+
+[targets.sm_80]
+name = "sm_80"
+family = "ampere"
+sm_number = 80
+warp_size = 32
+max_threads_per_block = 1024
+max_gprs = 255
+rz_index = 255
+max_ugprs = 63
+urz_index = 63
+num_predicates = 7
+pt_index = 7
+num_uniform_predicates = 7
+upt_index = 7
+num_scoreboard_barriers = 6
+barrier_none = 7
+barrier_invalid = 6
+nwarpid_const = 64
+emits_sw2861232_war = true
+has_dmma_884 = true
+has_aux_ctrl_hi_39_38 = false
+evidence_id = "EV-ELF-02,EV-ABI-02,EV-TLV-06,EV-CTRL-07"
+status = "observed"
+
+[cubin_abi.v8]
+name = "CubinAbiV8"
+elf_class = 2
+elf_data = 1
+elf_version = 1
+ei_osabi = 65                 # 0x41 (CUDA Standard ELF)
+ei_abiversion = 8             # 0x08
+e_type_exec = 2               # ET_EXEC
+e_machine = 190               # 0x00be (EM_CUDA)
+e_version = 1
+e_flags_native_bit = 4        # bit 2 (0x04) for native SASS sm_75..sm_90a
+e_flags_accel_bit = 8         # bit 3 (0x08) EF_CUDA_ACCELERATORS (sm_XXa)
+e_flags_sm_shift = 8          # bits [23:8] = 16-bit SM number
+e_flags_cuinfo_shndx_shift = 24  # bits [31:24] = section index of .note.nv.cuinfo
+e_flags_sm89_default = "0x06005904"
+e_flags_sm80_default = "0x06005004"
+requires_cuinfo_note = true
+cuinfo_note_type = 1000       # 0x03e8
+cuinfo_note_version = 2
+cuinfo_toolkit_version = 131  # 0x83 (13.1)
+text_align = 128              # 0x80
+text_extra_guard_cacheline = 128  # sh_size = align_up(bra_off + 16, 128) + 128
+barriers_in_eiattr = true     # EIATTR_NUM_BARRIERS (0x4c), NOT .text sh_flags
+regcount_in_text_sh_info = true  # sh_info = (regs << 24) | entry_sym_idx
+user_param_base = 352         # 0x160
+evidence_id = "EV-ELF-01,EV-ELF-03,EV-SEC-04,EV-SEC-05,EV-TAIL-02"
+status = "observed"
+
+[cubin_abi.v7]
+name = "CubinAbiV7"
+elf_class = 2
+elf_data = 1
+elf_version = 1
+ei_osabi = 51                 # 0x33 (legacy CUDA ELF)
+ei_abiversion = 7             # 0x07
+e_type_exec = 2
+e_machine = 190
+e_version = 1
+e_flags_sm89_default = "0x00590559"  # (sm << 16) | 0x0500 | sm
+e_flags_sm80_default = "0x00500550"
+requires_cuinfo_note = false
+text_align = 128
+text_extra_guard_cacheline = 128
+barriers_in_eiattr = true
+regcount_in_text_sh_info = true
+user_param_base = 352         # 0x160
+evidence_id = "EV-ELF-05"
+status = "observed"
+
+[launch_abi.cbank0]
+# Identical on sm_89 and sm_80 (EV-ABI-01..04, status = "observed")
+ntid_x = 0x000
+ntid_y = 0x004
+ntid_z = 0x008
+nctaid_x = 0x00c
+nctaid_y = 0x010
+nctaid_z = 0x014
+shared_aperture_base = 0x018  # 8B u64
+local_aperture_base = 0x020   # 8B u64
+initial_stack_ptr = 0x028     # 4B u32 (loaded into R1 at PC 0x0000)
+dynamic_smem_size = 0x02c     # 4B u32
+gridid = 0x030                # 8B u64
+const3_generic_base = 0x050   # 8B u64
+envreg0_base = 0x088          # 32 x 4B (0x088..0x107)
+nsmid = 0x10c                 # 4B u32
+smem_reserved_bias = 0x114    # 4B u32
+global_desc_base = 0x118      # 8B u64 (ULDC.64 UR4, c[0x0][0x118] for LDG/STG)
+user_param_base = 0x160
+evidence_id = "EV-ABI-01,EV-ABI-03,EV-ABI-04"
+status = "observed"
+
+[launch_abi.special_registers]
+sr_laneid = 0x00
+sr_virtid = 0x03
+sr_tid_x = 0x21
+sr_tid_y = 0x22
+sr_tid_z = 0x23
+sr_ctaid_x = 0x25
+sr_ctaid_y = 0x26
+sr_ctaid_z = 0x27
+sr_smemsz = 0x32
+sr_eqmask = 0x38
+sr_ltmask = 0x39
+sr_lemask = 0x3a
+sr_gtmask = 0x3b
+sr_gemask = 0x3c
+sr_virtualsmid = 0x43
+sr_clocklo = 0x50
+sr_clockhi = 0x51
+sr_globaltimerlo = 0x52
+evidence_id = "EV-ABI-02,EV-ISA-03"
+status = "observed"
+
+[launch_abi.text_tail]
+# Mandatory tail emitted immediately after final EXIT on sm_89 and sm_80
+bra_self_lo = "0xfffffff000007947"
+bra_self_hi = "0x000fc0000383ffff"
+nop_pad_lo = "0x0000000000007918"
+nop_pad_hi = "0x000fc00000000000"
+align_bytes = 128
+extra_guard_bytes = 128
+evidence_id = "EV-TAIL-01,EV-TAIL-02"
+status = "observed"
+
+[scheduling.control_word]
+# Complete empirical bit breakdown of hi[63:38] (EV-CTRL-02..07, status = "observed")
+aux_sm86_lsb = 38             # 2 bits hi[39:38]: active on SM86+ (SM89), ignored SM80; MUST emit 0b00
+aux_sm86_width = 2
+reserved_40_lsb = 40          # 1 bit hi[40]: ignored; MUST emit 0
+stall_lsb = 41                # 4 bits hi[44:41]
+stall_width = 4
+no_yield_lsb = 45             # 1 bit hi[45]: 0 = yield enabled, 1 = no-yield
+no_yield_width = 1
+wr_bar_lsb = 46               # 3 bits hi[48:46]: 0..5 = B0..B5, 7 = none, 6 = INVALID (never emit)
+wr_bar_width = 3
+rd_bar_lsb = 49               # 3 bits hi[51:49]: 0..5 = B0..B5, 7 = none, 6 = INVALID (never emit)
+rd_bar_width = 3
+wait_mask_lsb = 52            # 6 bits hi[57:52]: bit i = wait on Bi (i=0..5)
+wait_mask_width = 6
+reuse_lsb = 58                # 3 bits hi[60:58]: Ra/Rb/Rc reuse ONLY when no_yield == 1
+reuse_width = 3
+reserved_top_lsb = 61         # 3 bits hi[63:61]: ignored across SM75..SM90; MUST emit 0b000
+reserved_top_width = 3
+max_stall_yield_enabled = 15  # stall in 0..=15 when no_yield == 0 and reuse == 0
+max_stall_no_yield = 11       # stall in 1..=11 ONLY when no_yield == 1 (0 and 12..=15 are HARD decode errors!)
+evidence_id = "EV-CTRL-02,EV-CTRL-03,EV-CTRL-04,EV-CTRL-05,EV-CTRL-06,EV-CTRL-07"
+status = "observed"
+
+[scheduling.conservative_presets]
+# Exact hi[63:0] control masks (with hi[40:0] == 0) matching observed conservative baseline (EV-HAZ-06, EV-HAZ-08)
+fixed_or_exit_hi = "0x003fde0000000000"  # st=15, no_yield=0, wr=7, rd=7, wt=0x03, reuse=0
+var_wr_rd_hi = "0x00321e0000000000"      # st=15, no_yield=0, wr=0, rd=1, wt=0x03, reuse=0 (LDG, S2R)
+var_store_hi = "0x0033de0000000000"      # st=15, no_yield=0, wr=7, rd=1, wt=0x03, reuse=0 (STG)
+tail_nop_bra_hi = "0x000fc00000000000"   # st=0,  no_yield=0, wr=7, rd=7, wt=0x00, reuse=0
+neutral_test_hi = "0x000fe20000000000"   # st=1,  no_yield=1, wr=7, rd=7, wt=0x00, reuse=0
+evidence_id = "EV-HAZ-06,EV-HAZ-08"
+status = "observed"

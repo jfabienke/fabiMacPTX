@@ -1,3 +1,21 @@
 /target
 **/*.rs.bk
 .DS_Store
+
+# Dirty-room NVIDIA collateral (must live outside this repo; denied here as defense-in-depth)
+dirty-room/
+**/dirty-room/
+refs/nvidia/dirty/
+refs/nvidia/probes/
+refs/nvidia/vendor/
+tools/nv-isa-gen/dirty/
+benchmarks/nvidia/dirty/
+benchmarks/nvidia/probes/
+benchmarks/nvidia/vendor/
+*.cubin
+*.fatbin
+*.sass
+*.nvdisasm
+*.cuobjdump
+*.vendor.ptx
+*.nvcc.ptx

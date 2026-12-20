@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "spec_version": "0.1.0-nv01",
+  "clean_room_boundary": true,
+  "reviewed": true,
+  "targets": [
+    "sm_89",
+    "sm_80"
+  ],
+  "evidence_basis": "Empirical dirty-room specification study using CUDA 13.1 V13.1.80 (ptxas, nvdisasm, cuobjdump, readelf); zero vendor binaries or upstream code included.",
+  "files": {
+    "cubin-format.md": {
+      "sha256": "2c549958210526dfe4b1aa86290ae732e2a67c4782c252239e5c56961afa1cea",
+      "bytes": 14739,
+      "kind": "container_spec",
+      "description": "Standalone EM_CUDA=190 ELF64 .cubin format (ABI v8 and v7), section/symbol/TLV layouts, EIATTR_KPARAM_INFO bitfields, and 10 verifier invariants (NV-R07)."
+    },
+    "launch-abi.md": {
+      "sha256": "9612b84a6d599c9cc467e867488863991ea7065afa9ac3f037a1e40ddad3b093",
+      "bytes": 11423,
+      "kind": "abi_spec",
+      "description": "Five-part target/ABI/compatibility/qualification model (NV-R05) and complete 9-point NvLaunchAbi contract (NV-R03) for libcuda.so and direct QMD."
+    },
+    "nv-oracle-contract.md": {
+      "sha256": "08d4f86386dee7496d3b027ed26569271ad60870c33398bb11c829bd2872211d",
+      "bytes": 6761,
+      "kind": "oracle_spec",
+      "description": "Four-level black-box validation oracle contract (NV-R01), clean-room emit_vectors.rs JSON schema, and Codex handoff checklist for NV02-NV04."
+    },
+    "profiles.toml": {
+      "sha256": "7b6228435f23b8dd9f1aea2d6a8eb1c95e606f8dbee988e531a6d33f926674e3",
+      "bytes": 6608,
+      "kind": "profile_spec",
+      "description": "Declarative target, ELF ABI v8/v7, Launch ABI c[0], special register, tail padding, and scheduling control-word facts for sm_89 and sm_80."
+    },
+    "sm89-hazards.md": {
+      "sha256": "89cb36f4164968e79c8b2915b4c5d888819c0fef1c14ea06427715c7ae1a5f0a",
+      "bytes": 9600,
+      "kind": "hazard_spec",
+      "description": "Resolved 20+3 scheduling control-word bit map (NV-R02), TABLES_opex constraints, 4 hardware barrier classes, 3 scheduling policies, memory semantics separation (NV-R08), and negative verifier tests."
+    },
+    "sm89-minimal-isa.md": {
+      "sha256": "865cbb0ca28b650c25bca3738ae00d27c7c1ef3ba3bc4912e39e4b1647bbc168",
+      "bytes": 7589,
+      "kind": "isa_doc",
+      "description": "Human-readable companion specification for the 12 minimal sm_89/sm_80 instruction families, operand legality rules, and zero-delta sm_80 audit."
+    },
+    "sm89-minimal-isa.toml": {
+      "sha256": "510c43412c19a3ac6aab60582940b714d6fa57cd2373c2305851f1155ed55c8d",
+      "bytes": 30173,
+      "kind": "isa_spec",
+      "description": "Machine-readable disjoint bit-slice specification for all 12 minimal NV01 bring-up instructions (23 canonical sub-forms) and 35 golden vectors on sm_89 and sm_80."
+    },
+    "sm89-semantics.md": {
+      "sha256": "4f68cb1f0b2d764b98db723f06c83fca739e887526d256125f48e63987c736e9",
+      "bytes": 7712,
+      "kind": "semantics_spec",
+      "description": "Lane-level 32-lane warp execution semantics for decoded simulation (sim.rs), dynamic barrier readiness poisoning model, and shared cross-vendor numerical policy (NV-R09)."
+    }
+  }
+}
