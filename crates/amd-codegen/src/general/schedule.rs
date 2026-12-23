@@ -310,6 +310,49 @@ fn schedule_reads(
 }
 
 use super::{Kind, Step};
+pub(super) fn reload_region(s: &Step) -> bool {
+    !matches!(
+        s.kind,
+        Kind::PanelScale(_)
+            | Kind::Ballot
+            | Kind::Exchange
+            | Kind::Guard(..)
+            | Kind::GuardLt(..)
+            | Kind::Repeat(..)
+            | Kind::Latch
+            | Kind::SkipIf
+            | Kind::EndSkip
+            | Kind::SharedSync
+            | Kind::ConditionalSync
+            | Kind::ConditionalWarp
+            | Kind::ScopedSync(..)
+            | Kind::SegmentSync(_)
+    )
+}
+
+// Store the next instruction using each spilled operand. Latches have
+// variable arity and end the region. All ordinary operations have at
+// most three inputs. Scan equal operands in reverse source order too.
+pub(super) fn next_reloads(steps: &[Step], live: &[bool], spilled: &[bool]) -> Vec<[usize; 3]> {
+    let mut next = vec![[usize::MAX; 3]; steps.len()];
+    let mut future = HashMap::new();
+    for (i, s) in steps.iter().enumerate().rev() {
+        if !live[i] {
+            continue;
+        }
+        if !reload_region(s) {
+            future.clear();
+            continue;
+        }
+        for (slot, &r) in next[i].iter_mut().zip(&s.inputs).rev() {
+            if spilled[r] {
+                *slot = future.insert(r, i).unwrap_or(usize::MAX);
+            }
+        }
+    }
+    next
+}
+
 // Delay pure materializations until the first read in the same EXEC region.
 // Preserve the order of every other instruction, including adjacent load
 // pairs and their high-word projection. A latch target is a definition.
@@ -793,6 +836,33 @@ mod tests {
     }
 
     #[test]
+    fn reload_lookahead_stops_at_masks_and_loop_edges() {
+        let read = step(Kind::Binary(Alu::Add, false), &[0, 0]);
+        for boundary in [
+            Kind::Guard(false),
+            Kind::SharedSync,
+            Kind::SkipIf,
+            Kind::Latch,
+        ] {
+            let steps = [
+                step(Kind::Thread, &[]),
+                read.clone(),
+                read.clone(),
+                read.clone(),
+                step(boundary, &[]),
+                read.clone(),
+            ];
+            let live = [true, true, false, true, true, true];
+            let next = super::next_reloads(&steps, &live, &[true; 6]);
+            assert_eq!(next[1], [1, 3, usize::MAX]);
+            assert_eq!(next[3], [3, usize::MAX, usize::MAX]);
+            assert_eq!(next[4], [usize::MAX; 3]);
+            let resident = super::next_reloads(&steps, &live, &[false; 6]);
+            assert_eq!(resident, [[usize::MAX; 3]; 6]);
+        }
+    }
+
+    #[test]
     fn spill_reuse_reduces_lds_and_global_reads_and_preserves_writes() -> Result<(), String> {
         let mut steps = vec![step(Kind::Thread, &[]), step(Kind::Literal(3), &[])];
         for _ in 0..270 {
@@ -835,7 +905,10 @@ mod tests {
             assert!(trial.spills > 0);
             assert_eq!(trial.spills, base.spills);
             assert_eq!(trial.stores, base.stores);
-            assert_eq!(trial.loads * 3, base.loads);
+            // The final spilled definition remains in v7 across all three
+            // reads. Other spills need one reload each. Synchronization
+            // still forces a fresh read of every value, including v7.
+            assert_eq!((trial.loads + 1) * 3, base.loads);
             assert_eq!(trial.frame, base.frame);
             assert_eq!(trial.frame > 0, threads == 1024);
             if threads == 64 {
@@ -873,6 +946,59 @@ mod tests {
                     .count();
                 assert_eq!((report.loads, report.stores), (loads, stores));
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn spill_recipes_inline_only_encodable_final_sources() -> Result<(), String> {
+        let target = AmdTarget::mi350x();
+        for n in [17, 0x1234_5678] {
+            let mut steps = vec![step(Kind::Thread, &[])];
+            steps.extend((0..250).map(|_| step(Kind::Literal(n), &[])));
+            let mut sum = 0;
+            for r in 1..=250 {
+                steps.push(step(Kind::Binary(Alu::Add, false), &[r, sum]));
+                sum = steps.len() - 1;
+            }
+            steps.push(step(Kind::Store(4, 4), &[0, sum]));
+            let (code, allocation) = emit(
+                target,
+                &steps,
+                &reusable_abi(),
+                64,
+                0,
+                &mut HashMap::new(),
+                Some(super::super::RuntimeEmit {
+                    global_spills: true,
+                    group_stores: false,
+                    branches: None,
+                    pressure_limit: Some(0),
+                    pack: false,
+                    prefetch: &[],
+                    direct_tid: true,
+                }),
+            )?;
+            amd_isa::encode_program(target.arch(), &code).map_err(|e| e.to_string())?;
+            assert_eq!(allocation.spills, 0);
+            let inline = code
+                .iter()
+                .filter(|inst| {
+                    matches!(
+                        inst,
+                        I::VAddU32 {
+                            lhs: X::Scalar(amd_isa::ScalarSrc::InlineInt(17)),
+                            ..
+                        }
+                    )
+                })
+                .count();
+            // The first add takes over a dying register. Only the eight
+            // values above the 242-word limit need rematerialization.
+            assert_eq!(
+                (inline, allocation.recreated),
+                if n == 17 { (8, 0) } else { (0, 8) }
+            );
         }
         Ok(())
     }

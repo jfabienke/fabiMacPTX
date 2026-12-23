@@ -1252,7 +1252,24 @@ fn emit(
             if !wide(s) && last[i] > i {
                 victims.insert(victim(i, last[i]));
             }
-            while pressure > 242 {
+            // At a copy or single-instruction ALU operation the allocator
+            // can hand a dying source register directly to the result.
+            // Count that overlap for this instruction only.
+            let transfer = pressure_aware
+                && opt::level() >= 17
+                && pressure > 242
+                && matches!(
+                    s.kind,
+                    Kind::Copy
+                        | Kind::Binary(..)
+                        | Kind::ScalarBinary(..)
+                        | Kind::Ternary(..)
+                        | Kind::Fma
+                )
+                && s.inputs
+                    .iter()
+                    .any(|&r| last[r] == i && !spilled[r] && !pinned(r) && !wide(&steps[r]));
+            while pressure > 242 + usize::from(transfer) {
                 let (_, _, _, r) = victims
                     .pop_last()
                     .ok_or("register pressure exceeds available VGPRs")?;
@@ -1431,8 +1448,17 @@ fn emit(
             labels.push((from, to));
         }
     };
+    // A spill writes v7 to its backing slot. Retain the register fragment
+    // until the next spill definition or execution boundary. Avoid aliasing
+    // a source with v7 when the current operation has a spilled result.
+    let mut recent = None;
     let mut cached = [None; RELOAD.len()];
-    let mut touched = [0; RELOAD.len()];
+    let next = if pressure_aware && spilling {
+        schedule::next_reloads(steps, &live, &spilled)
+    } else {
+        Vec::new()
+    };
+    let mut needed = [usize::MAX; RELOAD.len()];
     let mut regs = vec![V(0); steps.len()];
     let zero = X::from_u32(0);
     let mut predicate = None;
@@ -1471,45 +1497,55 @@ fn emit(
             last[i] = usize::MAX;
             continue;
         }
-        let reuse = pressure_aware
-            && spilling
-            && !matches!(
-                s.kind,
-                Kind::PanelScale(_)
-                    | Kind::Ballot
-                    | Kind::Exchange
-                    | Kind::Guard(..)
-                    | Kind::GuardLt(..)
-                    | Kind::Repeat(..)
-                    | Kind::Latch
-                    | Kind::SkipIf
-                    | Kind::EndSkip
-                    | Kind::SharedSync
-                    | Kind::ConditionalSync
-                    | Kind::ConditionalWarp
-                    | Kind::ScopedSync(..)
-                    | Kind::SegmentSync(_)
-            );
-        if !reuse {
+        let reuse = pressure_aware && spilling && schedule::reload_region(s);
+        // The loop tail reads dedicated snapshots before the backedge.
+        // Consume any still-resident snapshots here, then flush all state.
+        let tail = matches!(s.kind, Kind::Latch);
+        if !reuse && !tail {
             cached = [None; RELOAD.len()];
+            recent = None;
         }
+        let mut inline = None;
         let mut src = [V(0); 3];
-        if !matches!(s.kind, Kind::Latch) {
+        if !tail {
             for (j, (v, &r)) in src.iter_mut().zip(&s.inputs).enumerate() {
                 if !spilled[r] {
                     *v = regs[r];
                     continue;
                 }
+                if recent == Some(r) && !spilled[i] {
+                    *v = V(7);
+                    continue;
+                }
                 let slot = if reuse {
                     if let Some(k) = cached.iter().position(|&value| value == Some(r)) {
-                        touched[k] = i;
+                        needed[k] = next[i][j];
                         *v = RELOAD[k];
+                        continue;
+                    }
+                    // On the last regional use, materialize a cache miss
+                    // directly in SRC0. Never add a literal extension word.
+                    if j == 0
+                        && next[i][j] == usize::MAX
+                        && matches!(
+                            s.kind,
+                            Kind::Copy
+                                | Kind::Binary(
+                                    Alu::Add | Alu::Sub | Alu::And | Alu::Or | Alu::Xor,
+                                    _
+                                )
+                                | Kind::Compare(Cmp::Eq | Cmp::Ne | Cmp::Lt | Cmp::Ge, _)
+                        )
+                        && let Some(value) = recipe(r)
+                        && value.literal_value().is_none()
+                    {
+                        inline = Some(value);
                         continue;
                     }
                     // Protect every operand, including those still to be read.
                     (0..RELOAD.len())
                         .filter(|&k| cached[k].is_none_or(|value| !s.inputs.contains(&value)))
-                        .min_by_key(|&k| (cached[k].is_some(), touched[k]))
+                        .max_by_key(|&k| (cached[k].is_none(), needed[k]))
                         .ok_or("too many reload operands")?
                 } else {
                     j
@@ -1524,7 +1560,9 @@ fn emit(
                     );
                 }
                 cached[slot] = reuse.then_some(r);
-                touched[slot] = i;
+                if reuse {
+                    needed[slot] = next[i][j];
+                }
             }
         }
         // v2 and v3 are reserved temporaries. Their constants can be
@@ -1672,7 +1710,7 @@ fn emit(
             V((bit * 2) as u8 + u8::from(upper))
         };
         regs[i] = dst;
-        let lhs = X::Vgpr(a);
+        let lhs = inline.unwrap_or(X::Vgpr(a));
         let rhs = b;
         match s.kind {
             Kind::PanelScale(wide) => {
@@ -1771,9 +1809,15 @@ fn emit(
                     if !live[to] {
                         continue;
                     }
-                    let value = if reload(&mut code, from, V(4)) {
+                    let value = if recent == Some(from) {
+                        V(7)
+                    } else if let Some(slot) = cached.iter().position(|&r| r == Some(from)) {
+                        RELOAD[slot]
+                    } else if reload(&mut code, from, V(4)) {
+                        cached[0] = None;
                         V(4)
                     } else if let Some(offset) = scratch[from] {
+                        cached[0] = None;
                         access(&mut code, offset, V(4), false);
                         V(4)
                     } else {
@@ -1788,6 +1832,8 @@ fn emit(
                         });
                     }
                 }
+                cached = [None; RELOAD.len()];
+                recent = None;
                 let (begin, counter) = loops.pop().ok_or("missing countdown")?;
                 code.push(I::SNop { count: 4 });
                 let bytes = amd_isa::encode_program(target.arch(), &code[begin..]).map_err(bad)?;
@@ -2237,6 +2283,7 @@ fn emit(
         }
         if let Some(offset) = scratch[i] {
             access(&mut code, offset, dst, true);
+            recent = reuse.then_some(i);
         }
         for &r in s
             .inputs

@@ -9,7 +9,9 @@ changes 24 comparison profiles. [Global read scheduling](../benchmarks/amd/mi300
 then removes 608 waits across 181 profiles.
 [Store scheduling](../benchmarks/amd/mi300x/results/gfx950-stores-2026-12-23/README.md)
 saves another 1,940 waits. [Address checks](../benchmarks/amd/mi300x/results/gfx950-bounds-2026-12-23/README.md)
-remove 41,397 instructions across the first alternatives. All passes
+remove 41,397 instructions across the first alternatives.
+[Register allocation](../benchmarks/amd/mi300x/results/gfx950-allocation-2026-12-23/README.md)
+then removes 564 reloads and 1,229 instructions in total. All passes
 preserve every control fingerprint.
 
 ## Available now
@@ -96,8 +98,23 @@ reservation. Loop backedge copies count once per emitted instruction.
   rarely used words. If the weighted scan exceeds the control's spill
   count, retry with use counts only as a tie breaker. Allocate low LDS
   offsets first and reuse up to four reload registers by SSA identity.
-  Latches, execution mask transitions and synchronization boundaries
-  invalidate reuse.
+* Keep the most recent spilled result in its dedicated register (v7)
+  until overwritten or invalidated. Read the backing slot if the new
+  instruction also needs v7 as its result. The spill store still executes.
+* Scan spilled operands backwards through each straight-line region.
+  On a reload miss prefer an empty slot, then the value used farthest
+  in the future. Protect every input of the current instruction. For
+  the final local use of a cheap value, a scalar-capable SRC0 can consume
+  an inline source directly. Exclude extended literals, reversed operands
+  and mutable loop initializers.
+* A loop latch can read dedicated snapshots already in the reload
+  registers or v7. Invalidate the v4 slot whenever a copy needs v4
+  as scratch. Discard all cached values before the backedge. Execution
+  mask transitions and synchronization boundaries also end reuse.
+* During the pressure scan count a dying resident word and its replacement
+  once at a copy or eligible single-instruction ALU operation. This follows
+  the physical allocator's release order. Never transfer a pinned thread
+  ID, a spilled input or a wide operand.
 * For nonserial controls above 32 VGPRs and one or two registers over
   an eight-register boundary, try one more schedule on a spill-free
   alternative. Delay literal, scalar and thread ID materialization,

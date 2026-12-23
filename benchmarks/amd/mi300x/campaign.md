@@ -9,10 +9,10 @@ and rehearsal ran locally on 23 December 2026. Hardware results are pending.
 
 ## Prepared archive
 
-Use `target/bounds/campaign-ready/campaign.tar.gz` and its sibling
-`campaign.sha256`. The compressed archive is 52,529,880 bytes.
-Its SHA-256 is `7fd62cd05b4f2d89aace005a739b9b648330b9069fd38bf62039984bbe72fd97`.
-The local extraction at `target/bounds/campaign-ready/campaign`
+Use `target/p6/campaign-ready/campaign.tar.gz` and its sibling
+`campaign.sha256`. The compressed archive is 52,482,190 bytes.
+Its SHA-256 is `3924aec7a3e5ac61b9c76493a4758078e4ec3f4d225419af4f421c2286239b39`.
+The local extraction at `target/p6/campaign-ready/campaign`
 passed an offline rehearsal. Repackaging changes timestamps and the
 archive hash. Always transfer the matching checksum file.
 
@@ -32,7 +32,7 @@ profiles cover nine launches. Nine compact-panel
 profiles and eight vector-add profiles add 25 comparisons.
 General arrays and large kernels add 13 comparisons each.
 Two warp votes and six virtual-clock launches add eight more.
-All [742](results/gfx950-bounds-2026-12-23/README.md) passed offline
+All [742](results/gfx950-allocation-2026-12-23/README.md) passed offline
 differential checks. A profile identifies an entry, logical block and
 shuffle mode. No measured profile is installed by this campaign.
 
