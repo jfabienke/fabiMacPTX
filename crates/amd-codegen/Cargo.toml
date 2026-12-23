@@ -7,6 +7,10 @@ repository.workspace = true
 authors.workspace = true
 description = "Offline native Rust AMD CDNA3/RDNA4 compiler, verifier, HSACO V5 writer, and decoded simulator"
 
+[features]
+hardware-fixtures = []
+scalarize = []
+
 [dependencies]
 amd-isa = { path = "../amd-isa" }
 kir = { path = "../kir" }

@@ -602,6 +602,64 @@ pub fn rebase_uniform_buffer(
     Ok(out)
 }
 
+// A long prior wait on the same resident launch leaves room to yield
+// the worker. Always keep a polling margin for timer coalescing and jitter.
+#[cfg(any(test, all(target_os = "macos", feature = "live-iogpu-s3")))]
+fn completion_pause(previous: std::time::Duration) -> std::time::Duration {
+    use std::time::Duration;
+    previous
+        .saturating_sub(Duration::from_micros(80))
+        .min(Duration::from_micros(140))
+}
+
+#[cfg(any(test, all(target_os = "macos", feature = "live-iogpu-s3")))]
+mod native;
+
+// The only split ABI has three guarded, independently based buffers.
+// Retain a full red zone on both sides of Z and validate before opening IOKit.
+#[cfg(any(test, all(target_os = "macos", feature = "live-iogpu-s3")))]
+pub(crate) fn validate_partition(
+    template: &[u8],
+    offsets: &[usize],
+    len: usize,
+    prefix: usize,
+) -> Result<[u64; 3], TransportError> {
+    validate_uniform_offsets(template, offsets, len)?;
+    let x = uniform_offset(template, 0)?;
+    let y = uniform_offset(template, 8)?;
+    let z = uniform_offset(template, 16)?;
+    if offsets != [0, 8, 16]
+        || x != 256
+        || !y.is_multiple_of(256)
+        || !z.is_multiple_of(256)
+        || y.saturating_sub(x) < 516
+        || (prefix as u64).saturating_sub(y) < 260
+        || z.checked_sub(256) != Some(prefix as u64)
+        || (len as u64).saturating_sub(z) < 260
+    {
+        return Err(TransportError::PreSubmitRejected(
+            "expected guarded X/Y inputs and Z output".into(),
+        ));
+    }
+    Ok([y - x - 512, z - y - 512, len as u64 - z - 256])
+}
+
+#[cfg(any(test, all(target_os = "macos", feature = "live-iogpu-s3")))]
+fn rebase_partition(
+    template: &[u8],
+    prefix: usize,
+    inputs: u64,
+    output: u64,
+) -> Result<Vec<u8>, TransportError> {
+    let mut bytes = rebase_uniform_buffer(template, &[0, 8], inputs)?;
+    let address = uniform_offset(template, 16)?
+        .checked_sub(prefix as u64)
+        .and_then(|off| output.checked_add(off))
+        .ok_or_else(|| TransportError::PreSubmitRejected("invalid output relocation".into()))?;
+    bytes[16..24].copy_from_slice(&address.to_le_bytes());
+    Ok(bytes)
+}
+
 // Keep resets and comparisons outside both timing intervals. A bad first numerical
 // result rejects only that candidate. Damaged guards or nondeterminism abort the batch.
 #[cfg(any(test, all(target_os = "macos", feature = "live-iogpu-s3")))]
@@ -799,20 +857,28 @@ pub fn verify_live_host() -> Result<HostSnapshot, TransportError> {
     verify_host(Stage::S1)
 }
 
+pub(crate) fn check_live_env(hw_model: &str) -> Result<(), TransportError> {
+    if std::env::var_os(ENV_LIVE_GO).as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return Err(TransportError::MissingGoEnv);
+    }
+    let allowed = std::env::var(ENV_HOST_ALLOW).map_err(|_| TransportError::MissingHostAllow {
+        got: hw_model.to_owned(),
+    })?;
+    if allowed != hw_model {
+        return Err(TransportError::WrongHostModel {
+            expected: allowed,
+            got: hw_model.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 fn verify_host(stage: Stage) -> Result<HostSnapshot, TransportError> {
     if std::env::var_os(ENV_LIVE_GO).as_deref() != Some(std::ffi::OsStr::new("1")) {
         return Err(TransportError::MissingGoEnv);
     }
     let hw_model = run_stdout("sysctl", &["-n", "hw.model"], "sysctl hw.model")?;
-    let allowed = std::env::var(ENV_HOST_ALLOW).map_err(|_| TransportError::MissingHostAllow {
-        got: hw_model.clone(),
-    })?;
-    if allowed != hw_model {
-        return Err(TransportError::WrongHostModel {
-            expected: allowed,
-            got: hw_model,
-        });
-    }
+    check_live_env(&hw_model)?;
     let macos_build = run_stdout("sw_vers", &["-buildVersion"], "sw_vers")?;
     let km = run_stdout("kmutil", &["showloaded"], "kmutil showloaded")?;
     let iogpu_uuid = extract_kext_uuid(&km, "com.apple.iokit.IOGPUFamily")
@@ -897,10 +963,12 @@ mod iokit {
 
     pub(super) struct UserClient {
         conn: IoConnect,
+        #[cfg(feature = "session-registry")]
+        service: IoService,
     }
 
     impl UserClient {
-        pub(super) fn open_agx() -> Result<Self, TransportError> {
+        fn match_agx() -> Result<IoService, TransportError> {
             let Ok(name) = CString::new("AGXAcceleratorG13X") else {
                 return Err(TransportError::CommandFailed("CString"));
             };
@@ -921,20 +989,31 @@ mod iokit {
                     kern_return: -1,
                 });
             }
+            Ok(service)
+        }
+
+        pub(super) fn open_agx() -> Result<Self, TransportError> {
+            let service = Self::match_agx()?;
             let mut conn: IoConnect = 0;
             // SAFETY: Reading `mach_task_self_` returns the current process Mach task port.
             let task = unsafe { mach_task_self_ };
             // SAFETY: `service` is a valid Mach port and `&mut conn` is a writable output pointer.
             let kr = unsafe { IOServiceOpen(service, task, AGX_USER_CLIENT_TYPE, &mut conn) };
-            // SAFETY: Releases the temporary `IOService` send right regardless of open status.
-            let _ = unsafe { IOObjectRelease(service) };
+            if kr != 0 || !cfg!(feature = "session-registry") {
+                // SAFETY: Release the matched service unless retained by the client below.
+                let _ = unsafe { IOObjectRelease(service) };
+            }
             if kr != 0 {
                 return Err(TransportError::IoKitFailed {
                     op: "IOServiceOpen(0x100005)",
                     kern_return: kr,
                 });
             }
-            Ok(Self { conn })
+            Ok(Self {
+                conn,
+                #[cfg(feature = "session-registry")]
+                service,
+            })
         }
 
         pub(super) fn call_method(
@@ -997,11 +1076,38 @@ mod iokit {
                 let _ = unsafe { IOServiceClose(self.conn) };
                 self.conn = 0;
             }
+            #[cfg(feature = "session-registry")]
+            // SAFETY: The client owns the matched service reference until close.
+            unsafe {
+                IOObjectRelease(self.service)
+            };
         }
     }
 
     pub(super) fn run_s1_inner(stage: Stage) -> Result<S1Report, TransportError> {
         let pre = verify_host(stage)?;
+        probe_client(pre.hw_model, pre.recovery_count, || {
+            read_gpu_health().map(|h| h.0)
+        })
+    }
+
+    #[cfg(feature = "session-registry")]
+    fn session_probe(health: &crate::registry::Health) -> Result<S1Report, TransportError> {
+        let model = crate::registry::checked_model()?;
+        let service = UserClient::match_agx()?;
+        let result = health
+            .read(service)
+            .and_then(|before| probe_client(model, before, || health.read(service)));
+        // SAFETY: Release the matched port once, including failed probes.
+        unsafe { IOObjectRelease(service) };
+        result
+    }
+
+    fn probe_client(
+        hw_model: String,
+        before: u64,
+        read_after: impl FnOnce() -> Result<u64, TransportError>,
+    ) -> Result<S1Report, TransportError> {
         let (config_bytes, device_name, device_info_bytes) = {
             let client = UserClient::open_agx()?;
             let mut cfg = [0u8; 64];
@@ -1017,19 +1123,19 @@ mod iokit {
             let _ = client.call_method(5, "sel 5 s_get_device_info", &[], &[], &mut info)?;
             (cfg, name, info)
         };
-        let (post_rc, _) = read_gpu_health()?;
-        if post_rc != pre.recovery_count {
+        let post_rc = read_after()?;
+        if post_rc != before {
             return Err(TransportError::RecoveryCountChanged {
-                before: pre.recovery_count,
+                before,
                 after: post_rc,
             });
         }
         Ok(S1Report {
-            hw_model: pre.hw_model,
+            hw_model,
             config_bytes,
             device_name,
             device_info_bytes,
-            pre_recovery_count: pre.recovery_count,
+            pre_recovery_count: before,
             post_recovery_count: post_rc,
         })
     }
@@ -1590,7 +1696,7 @@ mod iokit {
     }
 
     #[cfg(feature = "live-iogpu-s3")]
-    /// Zeroes `capacity` bytes at `cpu_va` and copies `src` into the prefix.
+    /// Copies `src` and zeroes only the remaining mapped bytes.
     ///
     /// # Safety
     /// `cpu_va` must be a valid writable kernel mapping of at least `capacity` bytes owned by the
@@ -1604,10 +1710,9 @@ mod iokit {
             return Err(TransportError::CommandFailed("mapped write bounds"));
         }
         let dst = std::ptr::with_exposed_provenance_mut::<u8>(cpu_va as usize);
-        // SAFETY: Caller guarantees `[dst, dst + capacity)` is a valid writable mapping.
-        unsafe {
-            std::ptr::write_bytes(dst, 0, capacity);
-        }
+        // SAFETY: The suffix is inside the checked writable mapping. The
+        // prefix is overwritten below before the GPU can observe either.
+        unsafe { std::ptr::write_bytes(dst.wrapping_add(src.len()), 0, capacity - src.len()) };
         if !src.is_empty() {
             // SAFETY: `src.len() <= capacity`, `[dst, dst + capacity)` is writable and disjoint
             // from `src`.
@@ -1652,6 +1757,7 @@ mod iokit {
         scheduled_token: u64,
         completed_token: u64,
         timeout: std::time::Duration,
+        mut pause: std::time::Duration,
     ) -> Result<(bool, crate::wire::NotificationRingEntry), TransportError> {
         use std::sync::atomic::{AtomicU32, Ordering};
         use std::time::Instant;
@@ -1758,6 +1864,15 @@ mod iokit {
                 continue;
             }
 
+            if scheduled_seen && !pause.is_zero() {
+                // At most once, after draining the ring. Never sleep on a
+                // queued completion or infer completion from elapsed time.
+                let budget = std::mem::take(&mut pause).min(timeout);
+                if let Some(remaining) = budget.checked_sub(start.elapsed()) {
+                    std::thread::sleep(remaining);
+                    continue;
+                }
+            }
             idle_iters = idle_iters.wrapping_add(1);
             // Adaptive wait: pure user-space spin for the first 1.5 ms (checking wall clock every
             // 64 spins to avoid syscall overhead), then 50 us sleep fallback for long/preempted
@@ -2097,6 +2212,7 @@ mod iokit {
                 SCHEDULED_TOKEN,
                 COMPLETED_TOKEN,
                 Duration::from_secs(2),
+                Duration::ZERO,
             )
         };
         let (scheduled_seen, entry) = match poll_res {
@@ -2633,7 +2749,13 @@ mod iokit {
 
             // SAFETY: `ring_cpu_va` is the live `IOSharedDataQueue` mapping returned by `sel 16`.
             let (_sched_seen, entry) = unsafe {
-                poll_notification_ring(ring_cpu_va, sched_tok, comp_tok, Duration::from_secs(2))
+                poll_notification_ring(
+                    ring_cpu_va,
+                    sched_tok,
+                    comp_tok,
+                    Duration::from_secs(2),
+                    Duration::ZERO,
+                )
             }?;
             if entry.status != 0 {
                 return Err(TransportError::CompletionUncertain(format!(
@@ -3281,7 +3403,13 @@ EXIT:
             }
             // SAFETY: `ring_cpu_va` is the live `IOSharedDataQueue` mapping.
             let (_sched, entry) = unsafe {
-                poll_notification_ring(ring_cpu_va, sched_tok, comp_tok, Duration::from_secs(2))
+                poll_notification_ring(
+                    ring_cpu_va,
+                    sched_tok,
+                    comp_tok,
+                    Duration::from_secs(2),
+                    Duration::ZERO,
+                )
             }?;
             if entry.status != 0 {
                 return Err(TransportError::CompletionUncertain(format!(
@@ -3649,7 +3777,7 @@ EXIT:
         global_init: &[u8],
         kernels: &[super::LiveKernelInput],
         timed_iters: u32,
-        stream: Option<&crate::session::Stream>,
+        session: Option<super::Session<'_>>,
         verify: &dyn Fn(usize, &[u8]) -> bool,
     ) -> Result<super::LiveBatchReport, TransportError> {
         use std::sync::atomic::{Ordering, fence};
@@ -3700,18 +3828,58 @@ EXIT:
             }
         }
 
-        let global_with_guards_len = global_init.len().checked_add(16).ok_or_else(|| {
+        let prefix = match session {
+            #[cfg(feature = "session-registry")]
+            Some(super::Session::Resident(_, bytes)) => bytes,
+            _ => 0usize,
+        };
+        let (input_init, output_init) = global_init.split_at(prefix);
+        let global_with_guards_len = output_init.len().checked_add(16).ok_or_else(|| {
             TransportError::PreSubmitRejected("global buffer overflow".to_owned())
         })?;
-        let data_len = global_with_guards_len
+        let stride = global_with_guards_len
             .max(CTRL_LEN)
             .checked_next_multiple_of(0x4000)
             .ok_or_else(|| {
                 TransportError::PreSubmitRejected("aligned arena size overflow".into())
             })?;
+        let width = match session {
+            #[cfg(feature = "session-registry")]
+            Some(super::Session::Resident(resident, _)) => resident.width(),
+            _ => 1,
+        };
+        let data_len = stride
+            .checked_mul(width)
+            .filter(|n| width == 1 || *n <= 256 << 20)
+            .ok_or_else(|| {
+                TransportError::PreSubmitRejected("native arena exceeds 256 MiB".into())
+            })?;
         let data_bytes = data_len as u64;
+        let input_len = prefix
+            .checked_add(16)
+            .and_then(|n| n.checked_next_multiple_of(CTRL_LEN))
+            .ok_or_else(|| TransportError::PreSubmitRejected("input allocation overflow".into()))?;
 
+        let stream = match session {
+            Some(super::Session::Upload(stream)) => Some(stream),
+            _ => None,
+        };
+        #[cfg(feature = "session-registry")]
+        let registry = matches!(session, Some(super::Session::Resident(..)))
+            || stream.is_some_and(|s| s.registry_health);
+        #[cfg(feature = "session-registry")]
+        let s1 = if registry {
+            session_probe(&crate::registry::Health::new()?)?
+        } else {
+            run_s1_inner(Stage::S3)?
+        };
+        #[cfg(not(feature = "session-registry"))]
         let s1 = run_s1_inner(Stage::S3)?;
+        if width > 1 && s1.hw_model != "Mac13,2" {
+            return Err(TransportError::PreSubmitRejected(
+                "native batches require the reviewed Mac13,2 profile".into(),
+            ));
+        }
         let client = UserClient::open_agx()?;
 
         // 1. GID pool, notification ring, command queue, 4-slot seg_shmem ring, and cmd_shmem.
@@ -3828,6 +3996,25 @@ EXIT:
             Ok(res)
         };
         let res_global = alloc("sel 9 global", NewResourceArgs::data_buffer(data_bytes))?;
+        let res_inputs = if input_init.is_empty() {
+            None
+        } else {
+            let inputs = alloc(
+                "sel 9 resident inputs",
+                NewResourceArgs::data_buffer(input_len as u64),
+            )?;
+            // check_resource_extent validated both end addresses.
+            let overlaps = |i: u64, o: u64| i < o + data_bytes && o < i + input_len as u64;
+            if inputs.resource_id == res_global.resource_id
+                || overlaps(inputs.cpu_va, res_global.cpu_va)
+                || overlaps(inputs.gpu_va, res_global.gpu_va)
+            {
+                return Err(TransportError::PreSubmitRejected(
+                    "overlapping input and output resources".into(),
+                ));
+            }
+            Some(inputs)
+        };
         let res_uniform = alloc("sel 9 uniform", NewResourceArgs::data_buffer(CTRL_BYTES))?;
         let res_cdm = alloc("sel 9 cdm_stream", NewResourceArgs::data_buffer(CTRL_BYTES))?;
         let res_aux = alloc(
@@ -3843,7 +4030,7 @@ EXIT:
         let base_pipe_off = u32::try_from(res_pipeline.gpu_va)
             .map_err(|_| TransportError::PreSubmitRejected("pipeline offset > u32".to_owned()))?;
 
-        let bindings = [
+        let mut bindings = vec![
             ResourceBinding {
                 res_id: res_global.resource_id,
                 flags: RESOURCE_FLAG_COMPUTE_RW,
@@ -3870,8 +4057,8 @@ EXIT:
             },
         ];
         let hw_hdr = HardwareKernelCommandHeader::default();
-        let compute_cmd = compute_command(&s1, res_cdm.gpu_va, res_aux.gpu_va)?;
-        let owned = [
+        let mut compute_cmd = compute_command(&s1, res_cdm.gpu_va, res_aux.gpu_va)?;
+        let mut owned = vec![
             MemoryRange {
                 res_id: res_global.resource_id,
                 gpu_va: res_global.gpu_va,
@@ -3910,6 +4097,20 @@ EXIT:
             },
         ];
 
+        if let Some(inputs) = res_inputs {
+            // Access declaration only. The worker must still compare the
+            // entire input and check both sets of guards after every command.
+            bindings.push(ResourceBinding {
+                res_id: inputs.resource_id,
+                flags: RESOURCE_FLAG_COMPUTE_RO,
+            });
+            owned.push(MemoryRange {
+                res_id: inputs.resource_id,
+                gpu_va: inputs.gpu_va,
+                size: input_len as u64,
+                is_code_heap: false,
+            });
+        }
         // 3. Re-encode USC descriptors, rebase uniforms, and run mandatory pre-submit verification
         //    on EVERY kernel in the batch before touching GPU memory.
         let verify_seg = BuiltSegmentList::build(
@@ -3922,44 +4123,77 @@ EXIT:
         .map_err(|e| TransportError::PreSubmitRejected(e.to_string()))?;
 
         let mut code_blob = vec![0u8; heap.bytes as usize];
-        let mut pipe_blob = vec![0u8; kernels.len() * (PIPE_STRIDE as usize)];
+        let mut pipe_blob;
         let mut prepared = Vec::with_capacity(kernels.len());
+        if width > 1 {
+            let ([job], Some(inputs)) = (kernels, res_inputs) else {
+                return Err(TransportError::PreSubmitRejected(
+                    "expected one split native kernel".into(),
+                ));
+            };
+            let layout = super::native::Layout {
+                count: width,
+                stride,
+                prefix,
+                len: global_init.len(),
+                inputs: inputs.gpu_va,
+                output: res_global.gpu_va,
+                uniforms: res_uniform.gpu_va,
+                pipeline: base_pipe_off,
+                shader: base_code_off,
+            };
+            let controls = layout.encode(job, &mut compute_cmd)?;
+            layout.verify(job, &controls, &compute_cmd, &hw_hdr, &verify_seg, &owned)?;
+            code_blob[..job.binary.code.len()].copy_from_slice(&job.binary.code);
+            pipe_blob = controls.pipeline;
+            prepared.push((job.id.clone(), controls.uniforms, controls.cdm));
+        } else {
+            pipe_blob = vec![0u8; kernels.len() * (PIPE_STRIDE as usize)];
+            for (slot, k) in kernels.iter().enumerate() {
+                let code_slot_off = heap.offsets[slot];
+                let pipe_slot_off = (slot as u32) * PIPE_STRIDE;
+                let (patched_bin, cdm) = k.prepare_slot(
+                    res_uniform.gpu_va,
+                    base_code_off.checked_add(code_slot_off).ok_or_else(|| {
+                        TransportError::PreSubmitRejected("code slot overflow".into())
+                    })?,
+                    base_pipe_off.checked_add(pipe_slot_off).ok_or_else(|| {
+                        TransportError::PreSubmitRejected("pipeline slot overflow".into())
+                    })?,
+                )?;
+                let rebased_u = if let Some(inputs) = res_inputs {
+                    super::rebase_partition(
+                        &k.uniform_template,
+                        prefix,
+                        inputs.gpu_va,
+                        res_global.gpu_va,
+                    )?
+                } else {
+                    super::rebase_uniform_buffer(
+                        &k.uniform_template,
+                        &k.rebase_offsets,
+                        res_global.gpu_va,
+                    )?
+                };
+                verify_silicon_binary_submission(
+                    &hw_hdr,
+                    &compute_cmd,
+                    &verify_seg,
+                    &owned,
+                    &patched_bin,
+                    &cdm,
+                    POOL1_USC_EXEC_BASE,
+                    res_global.gpu_va,
+                )
+                .map_err(|e| TransportError::PreSubmitRejected(format!("{}: {e}", k.id)))?;
 
-        for (slot, k) in kernels.iter().enumerate() {
-            let code_slot_off = heap.offsets[slot];
-            let pipe_slot_off = (slot as u32) * PIPE_STRIDE;
-            let (patched_bin, cdm) = k.prepare_slot(
-                res_uniform.gpu_va,
-                base_code_off.checked_add(code_slot_off).ok_or_else(|| {
-                    TransportError::PreSubmitRejected("code slot overflow".into())
-                })?,
-                base_pipe_off.checked_add(pipe_slot_off).ok_or_else(|| {
-                    TransportError::PreSubmitRejected("pipeline slot overflow".into())
-                })?,
-            )?;
-            let rebased_u = super::rebase_uniform_buffer(
-                &k.uniform_template,
-                &k.rebase_offsets,
-                res_global.gpu_va,
-            )?;
-            verify_silicon_binary_submission(
-                &hw_hdr,
-                &compute_cmd,
-                &verify_seg,
-                &owned,
-                &patched_bin,
-                &cdm,
-                POOL1_USC_EXEC_BASE,
-                res_global.gpu_va,
-            )
-            .map_err(|e| TransportError::PreSubmitRejected(format!("{}: {e}", k.id)))?;
-
-            let c_off = code_slot_off as usize;
-            code_blob[c_off..c_off + patched_bin.code.len()].copy_from_slice(&patched_bin.code);
-            let p_off = pipe_slot_off as usize;
-            pipe_blob[p_off..p_off + patched_bin.usc_descriptor.len()]
-                .copy_from_slice(&patched_bin.usc_descriptor);
-            prepared.push((k.id.clone(), rebased_u, cdm));
+                let c_off = code_slot_off as usize;
+                code_blob[c_off..c_off + patched_bin.code.len()].copy_from_slice(&patched_bin.code);
+                let p_off = pipe_slot_off as usize;
+                pipe_blob[p_off..p_off + patched_bin.usc_descriptor.len()]
+                    .copy_from_slice(&patched_bin.usc_descriptor);
+                prepared.push((k.id.clone(), rebased_u, cdm.to_vec()));
+            }
         }
 
         // 4. Write static cmd_buf, pre-zeroed 4-slot seg_shmems, aux, code_blob, and pipe_blob.
@@ -3987,15 +4221,14 @@ EXIT:
             }
         }
 
-        let mut global_init_guarded = Vec::with_capacity(global_with_guards_len);
-        global_init_guarded.extend_from_slice(global_init);
-        for _ in 0..4 {
-            global_init_guarded.extend_from_slice(&GUARD_WORD.to_le_bytes());
-        }
-
         let mut token_seq: u64 = 0x7777_0000;
         let mut seg_slot: usize = 0;
         let mut dispatch_idx: u32 = 0;
+        #[cfg(feature = "session-registry")]
+        let adaptive = matches!(session, Some(super::Session::Resident(s, _)) if s.large_mapped(global_init.len()));
+        #[cfg(not(feature = "session-registry"))]
+        let adaptive = false;
+        let mut pause = Duration::ZERO;
         let mut submit_and_wait = |slot: usize| -> Result<(u64, u64), TransportError> {
             dispatch_idx += 1;
             let cur_seg = seg_shmems[seg_slot];
@@ -4050,10 +4283,20 @@ EXIT:
             if trap_out_status != 0 {
                 return Err(TransportError::TrapStatusFailed(trap_out_status));
             }
+            let poll_start = adaptive.then(Instant::now);
             // SAFETY: `ring_cpu_va` is the live `IOSharedDataQueue` mapping.
             let (_sched, entry) = unsafe {
-                poll_notification_ring(ring_cpu_va, sched_tok, comp_tok, Duration::from_secs(2))
+                poll_notification_ring(
+                    ring_cpu_va,
+                    sched_tok,
+                    comp_tok,
+                    Duration::from_secs(2),
+                    pause,
+                )
             }?;
+            if let Some(start) = poll_start {
+                pause = super::completion_pause(start.elapsed());
+            }
             if entry.status != 0 {
                 let k = &kernels[slot];
                 let offsets: Vec<_> = k
@@ -4087,8 +4330,10 @@ EXIT:
         };
 
         let check_guards = |raw: &[u8]| -> bool {
-            let base = global_init.len();
-            if raw.len() < base + 16 {
+            let Some(base) = raw.len().checked_sub(16) else {
+                return false;
+            };
+            if base != output_init.len() && base != prefix {
                 return false;
             }
             (0..4).all(|g| {
@@ -4097,79 +4342,184 @@ EXIT:
             })
         };
 
-        // 5. Execute each kernel: 1 verify dispatch + readback + `iters` timed dispatches.
+        // A retained connection binds a session to the accelerator and the
+        // driver profile checked before opening. Re-read mutable state on
+        // both sides of each request, including the first one.
+        let check_session = |before: bool| -> Result<(), TransportError> {
+            let read = || -> Result<u64, TransportError> {
+                #[cfg(feature = "session-registry")]
+                if registry {
+                    super::check_live_env(&s1.hw_model)?;
+                    return crate::registry::Health::new()?.read(client.service);
+                }
+                if before {
+                    return Ok(verify_host(Stage::S3)?.recovery_count);
+                }
+                Ok(read_gpu_health()?.0)
+            };
+            let after = read()?;
+            if after != s1.pre_recovery_count {
+                return Err(TransportError::RecoveryCountChanged {
+                    before: s1.pre_recovery_count,
+                    after,
+                });
+            }
+            Ok(())
+        };
+
+        // A resident session has exactly one fixed command. Uniforms, the CDM
+        // stream and the complete guarded arena are initialized only once.
         let mut results = Vec::with_capacity(prepared.len());
-        let mut read_buf = vec![0u8; global_with_guards_len];
+        #[cfg(feature = "session-registry")]
+        if let Some(super::Session::Resident(resident, _)) = session {
+            let [(_, uniforms, cdm)] = prepared.as_slice() else {
+                return Err(TransportError::PreSubmitRejected(
+                    "expected one resident launch".into(),
+                ));
+            };
+            for (va, cap, data) in [
+                (res_uniform.cpu_va, CTRL_LEN, uniforms.as_slice()),
+                (res_cdm.cpu_va, CTRL_LEN, cdm.as_slice()),
+            ] {
+                // SAFETY: Each mapping is owned by this worker and idle.
+                unsafe { zero_and_write_mapped(va, cap, data)? };
+            }
+            let guarded = |va: u64, len: usize| {
+                let base = std::ptr::with_exposed_provenance_mut::<u8>(va as usize);
+                // SAFETY: Each idle, checked allocation includes the guard after its data.
+                let tail = unsafe { std::slice::from_raw_parts_mut(base.wrapping_add(len), 16) };
+                for word in tail.as_chunks_mut::<4>().0 {
+                    word.copy_from_slice(&GUARD_WORD.to_le_bytes());
+                }
+                base
+            };
+            let inputs = if let Some(resource) = res_inputs {
+                // SAFETY: This worker owns the distinct, checked input mapping.
+                unsafe { zero_and_write_mapped(resource.cpu_va, input_len, input_init)? };
+                Some((guarded(resource.cpu_va, prefix).cast_const(), prefix))
+            } else {
+                None
+            };
+            for lane in 0..width {
+                let va = res_global.cpu_va + (lane * stride) as u64;
+                // SAFETY: Each stride lies inside the checked, idle data allocation.
+                unsafe { zero_and_write_mapped(va, stride, output_init)? };
+                guarded(va, output_init.len());
+            }
+            let mappings = crate::resident::Mappings {
+                inputs,
+                stride,
+                output: std::ptr::with_exposed_provenance_mut(res_global.cpu_va as usize),
+            };
+            let mut in_flight = false;
+            let submit = || {
+                in_flight = true;
+                let interval = submit_and_wait(0)?;
+                in_flight = false;
+                Ok(interval)
+            };
+            // SAFETY: The guarded mapping is initialized above, owned by client
+            // until teardown, and accessed only between completed commands.
+            let served = unsafe {
+                resident.serve(global_init, mappings, submit, check_session, check_guards)
+            };
+            if let Err(error) = served {
+                if in_flight {
+                    // Submission may still own the mappings.
+                    std::mem::forget(client);
+                }
+                return Err(error);
+            }
+            prepared.clear();
+        }
+
+        // 5. Execute each kernel: 1 verify dispatch + readback + `iters` timed dispatches.
+        let mut global_init_guarded = Vec::new();
+        if !prepared.is_empty() {
+            global_init_guarded.reserve_exact(global_with_guards_len);
+            global_init_guarded.extend_from_slice(global_init);
+            for _ in 0..4 {
+                global_init_guarded.extend_from_slice(&GUARD_WORD.to_le_bytes());
+            }
+        }
+        let mut read_buf = if stream.is_some() {
+            std::mem::take(&mut global_init_guarded)
+        } else {
+            vec![0u8; global_init_guarded.len()]
+        };
 
         for (slot, (id, rebased_u, cdm)) in prepared.into_iter().enumerate() {
-            let mut verification_interval_ns = (0, 0);
-            let mut dispatch_once =
-                |guarded: &[u8], read_buf: &mut [u8]| -> Result<(bool, Vec<u8>), TransportError> {
-                    for (va, cap, data) in [
-                        (res_global.cpu_va, data_len, guarded),
-                        (res_uniform.cpu_va, CTRL_LEN, rebased_u.as_slice()),
-                        (res_cdm.cpu_va, CTRL_LEN, cdm.as_slice()),
-                    ] {
-                        // SAFETY: All mapped buffers are live writable allocations and prior job finished.
-                        unsafe {
-                            zero_and_write_mapped(va, cap, data)?;
-                        }
-                    }
-
-                    verification_interval_ns = submit_and_wait(slot)?;
-                    // SAFETY: `res_global.cpu_va` is a live `data_len`-byte mapping and GPU completed.
-                    unsafe {
-                        read_mapped_bytes(res_global.cpu_va, read_buf)?;
-                    }
-                    Ok((
-                        check_guards(read_buf),
-                        read_buf[..global_init.len()].to_vec(),
-                    ))
+            let mut dispatch_once = |read_buf: &mut [u8]| -> Result<_, TransportError> {
+                // A session request owns its buffer. Once uploaded, the
+                // same storage can receive the actual GPU readback.
+                let guarded: &[u8] = if stream.is_some() {
+                    read_buf
+                } else {
+                    &global_init_guarded
                 };
+                for (va, cap, data) in [
+                    (res_global.cpu_va, data_len, guarded),
+                    (res_uniform.cpu_va, CTRL_LEN, rebased_u.as_slice()),
+                    (res_cdm.cpu_va, CTRL_LEN, cdm.as_slice()),
+                ] {
+                    // SAFETY: All mapped buffers are live writable allocations and prior job finished.
+                    unsafe {
+                        zero_and_write_mapped(va, cap, data)?;
+                    }
+                }
+
+                let interval = submit_and_wait(slot)?;
+                // SAFETY: `res_global.cpu_va` is a live `data_len`-byte mapping and GPU completed.
+                unsafe {
+                    read_mapped_bytes(res_global.cpu_va, read_buf)?;
+                }
+                Ok(interval)
+            };
             // A native session keeps the verified descriptor, queue and mappings
             // alive. No timing replays: each request executes exactly once.
-            let (guards_after_verify, output_global) = loop {
-                let (guards_ok, output) = match dispatch_once(&global_init_guarded, &mut read_buf) {
+            #[cfg(feature = "session-registry")]
+            if registry {
+                check_session(true)?;
+            }
+            let (guards_after_verify, output_global, verification_interval_ns) = loop {
+                let interval = match dispatch_once(&mut read_buf) {
                     Ok(result) => result,
                     Err(e) => {
                         std::mem::forget(client);
                         return Err(e);
                     }
                 };
+                let guards_ok = check_guards(&read_buf);
                 let Some(session) = stream else {
-                    break (guards_ok, output);
+                    break (guards_ok, read_buf[..global_init.len()].to_vec(), interval);
                 };
                 if !guards_ok {
                     return Err(TransportError::CompletionUncertain(
                         "live guard check failed".into(),
                     ));
                 }
-                let (after, _) = read_gpu_health()?;
-                if after != s1.pre_recovery_count {
-                    return Err(TransportError::RecoveryCountChanged {
-                        before: s1.pre_recovery_count,
-                        after,
-                    });
-                }
-                if session.respond.send(output).is_err() {
-                    break (true, Vec::new());
+                check_session(false)?;
+                read_buf.truncate(global_init.len());
+                let completion = crate::session::Completion {
+                    output: std::mem::take(&mut read_buf),
+                    interval_ns: interval,
+                };
+                if session.respond.send(completion).is_err() {
+                    break (true, Vec::new(), interval);
                 }
                 let Ok(next) = session.receive.recv() else {
-                    break (true, Vec::new());
+                    break (true, Vec::new(), interval);
                 };
                 if next.len() != global_init.len() {
                     return Err(TransportError::PreSubmitRejected(
                         "live allocation size changed".into(),
                     ));
                 }
-                let host = verify_host(Stage::S3)?;
-                if host.recovery_count != s1.pre_recovery_count {
-                    return Err(TransportError::RecoveryCountChanged {
-                        before: s1.pre_recovery_count,
-                        after: host.recovery_count,
-                    });
+                check_session(true)?;
+                read_buf = next;
+                for _ in 0..4 {
+                    read_buf.extend_from_slice(&GUARD_WORD.to_le_bytes());
                 }
-                global_init_guarded[..next.len()].copy_from_slice(&next);
             };
             if stream.is_some() {
                 break;
@@ -4296,7 +4646,10 @@ EXIT:
             res_cdm.resource_id,
             res_uniform.resource_id,
             res_global.resource_id,
-        ] {
+        ]
+        .into_iter()
+        .chain(res_inputs.map(|r| r.resource_id))
+        {
             if let Err(e) = client.call_method(
                 SEL_DELETE_RESOURCE,
                 "sel 10 s_delete_resource",
@@ -4535,6 +4888,35 @@ pub fn run_live_kir_batch(
 }
 
 #[cfg(all(target_os = "macos", feature = "live-iogpu-s3"))]
+enum Session<'a> {
+    Upload(&'a crate::session::Stream),
+    #[cfg(feature = "session-registry")]
+    Resident(&'a crate::resident::Stream, usize),
+}
+
+#[cfg(all(target_os = "macos", feature = "session-registry"))]
+pub(crate) fn run_resident(
+    data: &[u8],
+    input: LiveKernelInput,
+    stream: &crate::resident::Stream,
+    prefix: usize,
+) -> Result<(), TransportError> {
+    if input.module_arena.is_some() {
+        return Err(TransportError::PreSubmitRejected(
+            "resident sessions require flat storage".into(),
+        ));
+    }
+    iokit::run_live_kir_batch_inner(
+        data,
+        &[input],
+        0,
+        Some(Session::Resident(stream, prefix)),
+        &|_, _| false,
+    )
+    .map(|_| ())
+}
+
+#[cfg(all(target_os = "macos", feature = "live-iogpu-s3"))]
 pub(crate) fn run_session(
     data: &[u8],
     kernels: &[LiveKernelInput],
@@ -4545,7 +4927,10 @@ pub(crate) fn run_session(
             "persistent sessions require flat storage".into(),
         ));
     }
-    iokit::run_live_kir_batch_inner(data, kernels, 0, Some(stream), &|_, _| false).map(|_| ())
+    iokit::run_live_kir_batch_inner(data, kernels, 0, Some(Session::Upload(stream)), &|_, _| {
+        false
+    })
+    .map(|_| ())
 }
 
 #[cfg(test)]
@@ -4555,6 +4940,45 @@ mod tests {
         validate_uniform_offsets,
     };
     use crate::wire::NewResourceReturnData;
+
+    #[test]
+    fn completion_pause_tracks_previous_wait_and_leaves_spin_margin() {
+        use std::time::Duration;
+        for (wait, pause) in [(0, 0), (80, 0), (147, 67), (220, 140), (2000, 140)] {
+            assert_eq!(
+                super::completion_pause(Duration::from_micros(wait)),
+                Duration::from_micros(pause)
+            );
+        }
+    }
+
+    #[test]
+    fn partition_preserves_red_zones_and_rebases_each_pointer_once() {
+        let template: Vec<u8> = [256u64, 1792, 3328, 41]
+            .into_iter()
+            .flat_map(u64::to_le_bytes)
+            .collect();
+        let fields = [0, 8, 16];
+        assert_eq!(
+            super::validate_partition(&template, &fields, 3588, 3072).expect("guarded Z"),
+            [1024, 1024, 4]
+        );
+        for (len, prefix) in [(3587, 3072), (3588, 3076), (3588, 0), (3588, usize::MAX)] {
+            assert!(super::validate_partition(&template, &fields, len, prefix).is_err());
+        }
+        assert!(super::validate_partition(&template, &[0, 16, 8], 3588, 3072).is_err());
+        let mut aliased = template.clone();
+        aliased[8..16].copy_from_slice(&256u64.to_le_bytes());
+        assert!(super::validate_partition(&aliased, &fields, 3588, 3072).is_err());
+        let bytes = super::rebase_partition(&template, 3072, 0x4000, 0xc000).expect("split");
+        let expected: Vec<u8> = [0x4100u64, 0x4700, 0xc100, 41]
+            .into_iter()
+            .flat_map(u64::to_le_bytes)
+            .collect();
+        assert_eq!(bytes, expected);
+        assert!(super::rebase_partition(&template, 3072, u64::MAX, 0).is_err());
+        assert!(super::rebase_partition(&template, 3072, 0, u64::MAX).is_err());
+    }
 
     #[test]
     fn failed_first_dispatch_never_replays() {

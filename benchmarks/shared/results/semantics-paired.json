@@ -1,0 +1,448 @@
+{
+  "builds": {
+    "evidence": {
+      "revision": "3e66b5037009b22e015b37139c16754e6e2427a5",
+      "driver": "56676296100ea09c7873e2aaebf8fbebaeae02bb91b1b4a241a0b33a2ac5e0dd",
+      "compiler_sources": "dbc9e265828b2220c61fb7a5fbfc190b509a9bd3b1e134e16c79b74a16b7aaea",
+      "profile": "release",
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-apple-darwin\nrelease: 1.100.0\nLLVM version: 23.1.5",
+      "host": [
+        "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "Mac13,2"
+      ]
+    },
+    "semantics": {
+      "revision": "3e66b5037009b22e015b37139c16754e6e2427a5",
+      "driver": "30a5bb727017a1917777bafe9a1424a7c49e3cda0686cdc56d3658bbd1658d25",
+      "compiler_sources": "1c9da2f23a04e32152f0add512c8e97705679e0e5a1f01bba81427ab4d0838c3",
+      "profile": "release",
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-apple-darwin\nrelease: 1.100.0\nLLVM version: 23.1.5",
+      "host": [
+        "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "Mac13,2"
+      ]
+    }
+  },
+  "rows": [
+    {
+      "case": "vec_add",
+      "target": "g13",
+      "evidence": {
+        "compile_ns": 9334.0,
+        "checked_replay_ns": 7333.0,
+        "cache_hit_ns": 12.0
+      },
+      "semantics": {
+        "compile_ns": 9292.0,
+        "checked_replay_ns": 7292.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "vec_add",
+      "target": "gfx942",
+      "evidence": {
+        "compile_ns": 242104.0,
+        "checked_replay_ns": 132312.5,
+        "cache_hit_ns": 133.0
+      },
+      "semantics": {
+        "compile_ns": 239937.5,
+        "checked_replay_ns": 130604.5,
+        "cache_hit_ns": 131.5
+      }
+    },
+    {
+      "case": "vec_add",
+      "target": "gfx950",
+      "evidence": {
+        "compile_ns": 261396.0,
+        "checked_replay_ns": 139354.5,
+        "cache_hit_ns": 133.0
+      },
+      "semantics": {
+        "compile_ns": 264750.0,
+        "checked_replay_ns": 141250.5,
+        "cache_hit_ns": 133.0
+      }
+    },
+    {
+      "case": "saxpy",
+      "target": "g13",
+      "evidence": {
+        "compile_ns": 12208.0,
+        "checked_replay_ns": 8500.0,
+        "cache_hit_ns": 12.0
+      },
+      "semantics": {
+        "compile_ns": 12375.0,
+        "checked_replay_ns": 8500.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "saxpy",
+      "target": "gfx942",
+      "evidence": {
+        "compile_ns": 261458.0,
+        "checked_replay_ns": 131354.5,
+        "cache_hit_ns": 142.0
+      },
+      "semantics": {
+        "compile_ns": 257125.0,
+        "checked_replay_ns": 130333.0,
+        "cache_hit_ns": 140.0
+      }
+    },
+    {
+      "case": "saxpy",
+      "target": "gfx950",
+      "evidence": {
+        "compile_ns": 264333.5,
+        "checked_replay_ns": 136229.5,
+        "cache_hit_ns": 141.0
+      },
+      "semantics": {
+        "compile_ns": 263209.0,
+        "checked_replay_ns": 134333.0,
+        "cache_hit_ns": 142.0
+      }
+    },
+    {
+      "case": "vec_add_ptx",
+      "target": "g13",
+      "evidence": {
+        "compile_ns": 9833.0,
+        "checked_replay_ns": 7375.0,
+        "cache_hit_ns": 12.0
+      },
+      "semantics": {
+        "compile_ns": 9875.0,
+        "checked_replay_ns": 7416.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "vec_add_ptx",
+      "target": "gfx942",
+      "evidence": {
+        "compile_ns": 245417.0,
+        "checked_replay_ns": 130312.5,
+        "cache_hit_ns": 139.0
+      },
+      "semantics": {
+        "compile_ns": 243167.0,
+        "checked_replay_ns": 128770.5,
+        "cache_hit_ns": 138.0
+      }
+    },
+    {
+      "case": "vec_add_ptx",
+      "target": "gfx950",
+      "evidence": {
+        "compile_ns": 250500.0,
+        "checked_replay_ns": 134875.0,
+        "cache_hit_ns": 135.0
+      },
+      "semantics": {
+        "compile_ns": 249000.0,
+        "checked_replay_ns": 131667.0,
+        "cache_hit_ns": 137.0
+      }
+    },
+    {
+      "case": "vec_add_air",
+      "target": "g13",
+      "evidence": {
+        "compile_ns": 9625.0,
+        "checked_replay_ns": 7334.0,
+        "cache_hit_ns": 12.0
+      },
+      "semantics": {
+        "compile_ns": 9667.0,
+        "checked_replay_ns": 7416.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "vec_add_air",
+      "target": "gfx942",
+      "evidence": {
+        "compile_ns": 276958.5,
+        "checked_replay_ns": 141125.0,
+        "cache_hit_ns": 144.0
+      },
+      "semantics": {
+        "compile_ns": 275750.0,
+        "checked_replay_ns": 141375.0,
+        "cache_hit_ns": 144.0
+      }
+    },
+    {
+      "case": "vec_add_air",
+      "target": "gfx950",
+      "evidence": {
+        "compile_ns": 283834.0,
+        "checked_replay_ns": 147708.5,
+        "cache_hit_ns": 145.0
+      },
+      "semantics": {
+        "compile_ns": 279666.5,
+        "checked_replay_ns": 145083.5,
+        "cache_hit_ns": 142.0
+      }
+    },
+    {
+      "case": "vec_add_native",
+      "target": "g13",
+      "evidence": {
+        "compile_ns": 9791.0,
+        "checked_replay_ns": 7375.0,
+        "cache_hit_ns": 12.0
+      },
+      "semantics": {
+        "compile_ns": 9959.0,
+        "checked_replay_ns": 7417.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "vec_add_native",
+      "target": "gfx942",
+      "evidence": {
+        "compile_ns": 303666.0,
+        "checked_replay_ns": 156062.5,
+        "cache_hit_ns": 152.0
+      },
+      "semantics": {
+        "compile_ns": 295458.0,
+        "checked_replay_ns": 155041.5,
+        "cache_hit_ns": 152.0
+      }
+    },
+    {
+      "case": "vec_add_native",
+      "target": "gfx950",
+      "evidence": {
+        "compile_ns": 308041.5,
+        "checked_replay_ns": 161250.0,
+        "cache_hit_ns": 155.0
+      },
+      "semantics": {
+        "compile_ns": 304000.0,
+        "checked_replay_ns": 158292.0,
+        "cache_hit_ns": 150.0
+      }
+    },
+    {
+      "case": "disjoint",
+      "target": "g13",
+      "evidence": {
+        "compile_ns": 10459.0,
+        "checked_replay_ns": 833.0,
+        "cache_hit_ns": 12.0
+      },
+      "semantics": {
+        "compile_ns": 10500.0,
+        "checked_replay_ns": 875.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "disjoint",
+      "target": "gfx942",
+      "evidence": {
+        "compile_ns": 161000.0,
+        "checked_replay_ns": 115396.0,
+        "cache_hit_ns": 152.0
+      },
+      "semantics": {
+        "compile_ns": 160000.0,
+        "checked_replay_ns": 114333.5,
+        "cache_hit_ns": 154.0
+      }
+    },
+    {
+      "case": "disjoint",
+      "target": "gfx950",
+      "evidence": {
+        "compile_ns": 172687.5,
+        "checked_replay_ns": 124770.5,
+        "cache_hit_ns": 157.0
+      },
+      "semantics": {
+        "compile_ns": 168958.5,
+        "checked_replay_ns": 119500.0,
+        "cache_hit_ns": 154.0
+      }
+    },
+    {
+      "case": "same_view",
+      "target": "g13",
+      "evidence": {
+        "compile_ns": 11458.0,
+        "checked_replay_ns": 916.0,
+        "cache_hit_ns": 12.0
+      },
+      "semantics": {
+        "compile_ns": 11208.0,
+        "checked_replay_ns": 916.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "same_view",
+      "target": "gfx942",
+      "evidence": {
+        "compile_ns": 158666.5,
+        "checked_replay_ns": 114125.0,
+        "cache_hit_ns": 153.0
+      },
+      "semantics": {
+        "compile_ns": 166750.0,
+        "checked_replay_ns": 118125.0,
+        "cache_hit_ns": 153.0
+      }
+    },
+    {
+      "case": "same_view",
+      "target": "gfx950",
+      "evidence": {
+        "compile_ns": 165583.5,
+        "checked_replay_ns": 119042.0,
+        "cache_hit_ns": 152.0
+      },
+      "semantics": {
+        "compile_ns": 162917.0,
+        "checked_replay_ns": 118375.0,
+        "cache_hit_ns": 152.0
+      }
+    },
+    {
+      "case": "one_word",
+      "target": "g13",
+      "evidence": {
+        "compile_ns": 10541.0,
+        "checked_replay_ns": 834.0,
+        "cache_hit_ns": 12.0
+      },
+      "semantics": {
+        "compile_ns": 10500.0,
+        "checked_replay_ns": 875.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "one_word",
+      "target": "gfx942",
+      "evidence": {
+        "compile_ns": 156125.0,
+        "checked_replay_ns": 112416.5,
+        "cache_hit_ns": 150.0
+      },
+      "semantics": {
+        "compile_ns": 156812.5,
+        "checked_replay_ns": 113375.0,
+        "cache_hit_ns": 153.0
+      }
+    },
+    {
+      "case": "one_word",
+      "target": "gfx950",
+      "evidence": {
+        "compile_ns": 164812.5,
+        "checked_replay_ns": 119084.0,
+        "cache_hit_ns": 149.0
+      },
+      "semantics": {
+        "compile_ns": 162458.0,
+        "checked_replay_ns": 118125.0,
+        "cache_hit_ns": 150.0
+      }
+    },
+    {
+      "case": "tickets",
+      "target": "g13",
+      "evidence": {
+        "compile_ns": 18750.0,
+        "checked_replay_ns": 2417.0,
+        "cache_hit_ns": 12.0
+      },
+      "semantics": {
+        "compile_ns": 18625.0,
+        "checked_replay_ns": 2417.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "tickets",
+      "target": "gfx942",
+      "evidence": {
+        "compile_ns": 88042.0,
+        "checked_replay_ns": 58417.0,
+        "cache_hit_ns": 89.0
+      },
+      "semantics": {
+        "compile_ns": 86583.5,
+        "checked_replay_ns": 58167.0,
+        "cache_hit_ns": 90.0
+      }
+    },
+    {
+      "case": "tickets",
+      "target": "gfx950",
+      "evidence": {
+        "compile_ns": 91875.0,
+        "checked_replay_ns": 61667.0,
+        "cache_hit_ns": 90.0
+      },
+      "semantics": {
+        "compile_ns": 90917.0,
+        "checked_replay_ns": 61125.0,
+        "cache_hit_ns": 90.0
+      }
+    },
+    {
+      "case": "saxpy_alias",
+      "target": "g13",
+      "evidence": {
+        "compile_ns": 12208.0,
+        "checked_replay_ns": 8375.0,
+        "cache_hit_ns": 12.0
+      },
+      "semantics": {
+        "compile_ns": 12208.0,
+        "checked_replay_ns": 8333.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "saxpy_alias",
+      "target": "gfx942",
+      "evidence": {
+        "compile_ns": 257812.5,
+        "checked_replay_ns": 130541.5,
+        "cache_hit_ns": 140.0
+      },
+      "semantics": {
+        "compile_ns": 258208.5,
+        "checked_replay_ns": 129041.0,
+        "cache_hit_ns": 140.0
+      }
+    },
+    {
+      "case": "saxpy_alias",
+      "target": "gfx950",
+      "evidence": {
+        "compile_ns": 268583.0,
+        "checked_replay_ns": 136334.0,
+        "cache_hit_ns": 141.0
+      },
+      "semantics": {
+        "compile_ns": 263563.0,
+        "checked_replay_ns": 135000.0,
+        "cache_hit_ns": 141.0
+      }
+    }
+  ]
+}

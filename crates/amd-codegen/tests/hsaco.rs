@@ -13,7 +13,7 @@ use amd_isa::{
 
 fn build_copy_hsaco(target: AmdTarget) -> Vec<u8> {
     let (abi, insts) = match target.arch() {
-        AmdArch::Cdna3 => (
+        AmdArch::Cdna3 | AmdArch::Cdna4 => (
             AbiLayout::two_u32_buffers(),
             vec![
                 AmdInst::SLoad128 {
@@ -111,9 +111,11 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 #[test]
-fn minimal_exit_and_copy_hsaco_verify_for_cdna3_and_rdna4() {
+fn minimal_exit_and_copy_hsaco_verify_for_cdna_and_rdna4() {
     for target in [
         AmdTarget::mi300x(),
+        AmdTarget::mi350x(),
+        AmdTarget::mi350x().with_xnack(Some(false)).expect("xnack-"),
         AmdTarget::mi300x().with_xnack(Some(false)).expect("xnack-"),
         AmdTarget::rx9070xt_wave32(),
         AmdTarget::rx9070xt_wave64(),
@@ -226,6 +228,7 @@ fn single_field_corruptions_and_abi_mapping_tampering_are_rejected() {
         entry_name: "kir_main".to_owned(),
         block_x: 128,
         max_grid_x: 4_194_303,
+        elements_per_work_item: 1,
         abi: AbiLayout::two_u32_buffers(),
         requires_disjoint_buffers: true,
         logical_width: 64,
@@ -509,4 +512,63 @@ fn single_field_corruptions_and_abi_mapping_tampering_are_rejected() {
         verify_hsaco_against_contract(&bad, target, &contract),
         Err(HsacoError::InvalidKernelDescriptor(_))
     ));
+}
+
+#[test]
+fn cdna_targets_cannot_be_substituted_even_for_identical_code() {
+    let a = AmdTarget::mi300x();
+    let b = AmdTarget::mi350x();
+    assert_eq!(b.elf_flags(), 0xd4f);
+    assert_eq!(b.target_id(), "amdgcn-amd-amdhsa-unknown-gfx950:sramecc+");
+    assert!(AmdTarget::new(AmdArch::Cdna4, 32).is_err());
+    let mut elf = build_copy_hsaco(b);
+    assert!(verify_hsaco(&elf, a).is_err());
+    elf[48..52].copy_from_slice(&a.elf_flags().to_le_bytes());
+    assert!(verify_hsaco(&elf, a).is_err());
+    assert!(verify_hsaco(&elf, b).is_err());
+}
+
+#[test]
+fn rocm_loader_requires_static_strings_and_matching_symbols() {
+    for target in [AmdTarget::mi300x(), AmdTarget::mi350x()] {
+        let elf = build_copy_hsaco(target);
+        let mut stripped = elf.clone();
+        let name = find_subslice(&elf, b".strtab\0").expect("ordinary ELF string table");
+        stripped[name + 1] = b'x';
+        assert!(verify_hsaco(&stripped, target).is_err());
+
+        let mut changed = elf.clone();
+        let shoff = u64::from_le_bytes(elf[40..48].try_into().expect("e_shoff")) as usize;
+        let sym = elf[shoff..]
+            .as_chunks::<64>()
+            .0
+            .iter()
+            .find(|sh| sh[4..8] == 2u32.to_le_bytes())
+            .expect("SHT_SYMTAB");
+        let off = u64::from_le_bytes(sym[24..32].try_into().expect("sh_offset")) as usize;
+        changed[off + 24 + 8] ^= 1;
+        assert!(verify_hsaco(&changed, target).is_err());
+    }
+}
+
+#[test]
+fn multi_page_shader_keeps_writable_segment_after_code() -> Result<(), Box<dyn std::error::Error>> {
+    for target in [AmdTarget::mi300x(), AmdTarget::mi350x()] {
+        let mut insts = vec![AmdInst::SNop { count: 0 }; 3072];
+        insts.push(AmdInst::SEndpgm);
+        let elf = emit_hsaco(&HsacoSpec {
+            target,
+            entry_name: "kir_main".into(),
+            block_x: 64,
+            abi: AbiLayout::empty(),
+            sgpr_count: 1,
+            vgpr_count: 1,
+            group_segment_fixed_size: 0,
+            private_segment_fixed_size: 0,
+            code: encode_program(target.arch(), &insts)?,
+        })?;
+        let info = verify_hsaco(&elf, target)?;
+        assert_eq!(info.decoded_insts, insts.len());
+    }
+    Ok(())
 }

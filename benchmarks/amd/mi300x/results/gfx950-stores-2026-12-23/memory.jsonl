@@ -1,0 +1,2 @@
+{"profiles":643,"global_loads":106620,"immediate_vm_waits":76724,"valu_while_pending":57124,"spill_loads":9057,"spill_stores":5352,"spill_store_instructions":5352,"spill_store_pairs":0,"spill_store_waits":5352,"masked_store_pairs":0,"parameter_quads":67,"kernarg_loads":3148}
+{"profiles":643,"global_loads":106620,"immediate_vm_waits":76724,"valu_while_pending":57124,"spill_loads":9057,"spill_stores":5352,"spill_store_instructions":5101,"spill_store_pairs":251,"spill_store_waits":3836,"masked_store_pairs":424,"parameter_quads":67,"kernarg_loads":3148}

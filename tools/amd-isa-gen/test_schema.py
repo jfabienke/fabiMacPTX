@@ -139,6 +139,13 @@ class Amd01SchemaImportTests(unittest.TestCase):
         self.assertIn("DS_BPERMUTE_B32", by_name)
         self.assertIn("V_ADD_F32", by_name)
 
+    def test_pinned_cdna4_matches_manifest_and_record_counts(self) -> None:
+        spec = load_pinned_spec(REFS_AMD, "isa/amdgpu_isa_cdna4.xml")
+        self.assertEqual(spec.arch_name, "AMD CDNA 4")
+        self.assertEqual((len(spec.encodings), len(spec.instructions)), (33, 1240))
+        self.assertEqual(spec.instruction_encoding_count, 2568)
+        self.assertEqual(sum(spec.upstream_condition_aliases_used.values()), 88)
+
     def test_pinned_rdna4_matches_manifest_and_record_counts(self) -> None:
         spec = load_pinned_spec(REFS_AMD, "isa/amdgpu_isa_rdna4.xml")
         self.assertEqual(spec.arch_name, "AMD RDNA 4")

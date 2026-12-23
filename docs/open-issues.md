@@ -57,7 +57,9 @@ This review covers Native KIR, the Rust CLI and runtime at `c937433` and the [Me
 
 ## Backend and release milestones
 
-- [ ] **T01. AMD.** Link and execute the existing RDNA and CDNA objects. Compare wave32 and wave64 masked collectives with logical KIR warps. Evaluate a direct encoder after establishing an LLVM baseline.
+- [x] **T01a. AMD MI350X.** [Native KIR matrix multiplication](roadmap.md#native-kir-matrix-multiplication-on-mi350x) passed 414 hardware trials and met the FP64 performance target at all three tested sizes.
+- [ ] **T01b. CUDA Tensor Core tiles.** [Four PTX variants](amd-backend.md#cuda-tensor-core-tiles) pass offline. Verify all 12 guarded MI350X launches and compare against NVIDIA before extending to shared-memory CUDA GEMMs.
+- [ ] **T01. AMD portability.** Qualify MI300X and RDNA hardware separately. Compare wave32 and wave64 masked collectives with logical KIR warps.
 - [ ] **T02. NVIDIA.** Emit PTX and execute original and regenerated programs on the same NVIDIA device with identical fixtures.
 - [ ] **T03. SPIR-V.** Independently validate and execute OpenCL modules. Implement Vulkan compute separately with its own storage classes, resource bindings and structured control flow.
 - [ ] **T04. Additional paths.** Evaluate native CPU SIMD, generated MSL, Intel Xe, WGSL, Adreno and Mali in [roadmap order](roadmap.md#planned-kir-backends). The current Metal benchmark uses hand-written MSL.

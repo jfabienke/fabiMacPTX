@@ -1,0 +1,2241 @@
+{
+  "entries": 634,
+  "fixtures": 744,
+  "fixture_sha256": "d86cca5a4f5a4d09154a62c0d182cd17d5ff4b9bf8383c497f1ae718ca39b6ba",
+  "steps": [
+    {
+      "step": "A01-full-fixtures",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_asyncAPI_asyncAPI.ptx:_Z16increment_kernelPii",
+        "cuda-samples_cpp_0_Introduction_cudaOpenMP_cudaOpenMP.ptx:_Z17kernelAddConstantPii",
+        "cuda-samples_cpp_0_Introduction_simpleCallback_simpleCallback.ptx:_Z15incrementKernelPii",
+        "cuda-samples_cpp_0_Introduction_simpleDrvRuntime_vectorAdd_kernel.ptx:VecAdd_kernel",
+        "cuda-samples_cpp_0_Introduction_simpleMultiGPU_simpleMultiGPU.ptx:_Z12reduceKernelPfPKfi",
+        "cuda-samples_cpp_0_Introduction_simpleMultiGPU_simpleMultiGPU.ptx:_ZN3cub17CUB_300102_SM_8906detail11EmptyKernelIvEEvv",
+        "cuda-samples_cpp_0_Introduction_simpleP2P_simpleP2P.ptx:_Z12SimpleKernelPfS_",
+        "cuda-samples_cpp_0_Introduction_simpleStreams_simpleStreams.ptx:_Z13square_kernelPKfPfi",
+        "cuda-samples_cpp_0_Introduction_simpleVoteIntrinsics_simpleVoteIntrinsics.ptx:_Z14VoteAllKernel2PjS_i",
+        "cuda-samples_cpp_0_Introduction_simpleVoteIntrinsics_simpleVoteIntrinsics.ptx:_Z14VoteAnyKernel1PjS_i",
+        "cuda-samples_cpp_0_Introduction_simpleZeroCopy_simpleZeroCopy.ptx:_Z12vectorAddGPUPfS_S_i",
+        "cuda-samples_cpp_0_Introduction_vectorAddDrv_vectorAdd_kernel.ptx:VecAdd_kernel",
+        "cuda-samples_cpp_0_Introduction_vectorAddMMAP_vectorAdd_kernel.ptx:VecAdd_kernel",
+        "cuda-samples_cpp_0_Introduction_vectorAdd_nvrtc_vectorAdd_kernel.ptx:vectorAdd",
+        "cuda-samples_cpp_0_Introduction_vectorAdd_vectorAdd.ptx:_Z6vecAddPfS_S_i",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_inlinePTX_inlinePTX.ptx:_Z12sequence_gpuPii",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail11EmptyKernelIvEEvv",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIdLm64ELm32EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIfLm64ELm32EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIiLm64ELm32EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce0IdEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce0IfEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce0IiEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce1IdEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce1IfEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce1IiEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce2IdEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce2IfEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce2IiEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce3IdEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce3IfEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce3IiEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IdLj128EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IdLj16EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IdLj1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IdLj256EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IdLj2EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IdLj32EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IdLj4EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IdLj512EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IdLj64EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IdLj8EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IfLj128EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IfLj16EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IfLj1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IfLj256EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IfLj2EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IfLj32EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IfLj4EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IfLj512EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IfLj64EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IfLj8EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IiLj128EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IiLj16EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IiLj1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IiLj256EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IiLj2EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IiLj32EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IiLj4EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IiLj512EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IiLj64EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce4IiLj8EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IdLj128EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IdLj16EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IdLj1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IdLj256EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IdLj2EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IdLj32EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IdLj4EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IdLj512EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IdLj64EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IdLj8EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IfLj128EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IfLj16EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IfLj1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IfLj256EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IfLj2EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IfLj32EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IfLj4EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IfLj512EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IfLj64EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IfLj8EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IiLj128EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IiLj16EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IiLj1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IiLj256EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IiLj2EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IiLj32EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IiLj4EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IiLj512EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IiLj64EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce5IiLj8EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj128ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj128ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj16ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj16ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj1ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj1ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj256ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj256ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj2ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj2ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj32ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj32ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj4ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj4ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj512ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj512ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj64ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj64ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj8ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IdLj8ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj128ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj128ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj16ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj16ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj1ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj1ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj256ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj256ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj2ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj2ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj32ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj32ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj4ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj4ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj512ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj512ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj64ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj64ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj8ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IfLj8ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj128ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj128ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj16ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj16ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj1ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj1ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj256ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj256ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj2ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj2ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj32ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj32ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj4ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj4ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj512ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj512ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj64ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj64ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj8ELb0EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce6IiLj8ELb1EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj1024ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj128ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj128ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj16ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj16ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj1ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj1ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj256ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj256ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj2ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj2ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj32ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj32ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj4ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj4ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj512ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj512ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj64ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj64ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj8ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IdLj8ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj1024ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj128ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj128ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj16ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj16ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj1ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj1ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj256ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj256ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj2ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj2ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj32ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj32ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj4ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj4ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj512ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj512ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj64ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj64ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj8ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IfLj8ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj1024ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj128ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj128ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj16ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj16ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj1ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj1ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj256ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj256ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj2ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj2ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj32ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj32ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj4ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj4ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj512ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj512ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj64ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj64ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj8ELb0EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z7reduce7IiLj8ELb1EEvPKT_PS0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z9cg_reduceIdEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z9cg_reduceIfEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z9cg_reduceIiEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_Z9addScalarPjij",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail11EmptyKernelIvEEvv",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail19adjacent_difference34DeviceAdjacentDifferenceInitKernelINS2_19AgentDifferenceInitIPjjiLb1EEES5_jiEEvT0_PT1_T2_i",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_shfl_scan_shfl_scan.ptx:_Z11uniform_addPiS_i",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_streamOrderedAllocationP2P_streamOrderedAllocationP2P.ptx:_Z15copyP2PAndScalePKiPii",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_streamOrderedAllocation_streamOrderedAllocation.ptx:_Z12vectorAddGPUPKfS0_Pfi",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadMigration_threadMigration_kernel.ptx:kernelFunction",
+        "cuda-samples_cpp_3_CUDA_Features_dmabufInterop_dmabufInterop.ptx:_Z18writePatternKernelPiii",
+        "cuda-samples_cpp_3_CUDA_Features_graphMemoryNodes_graphMemoryNodes.ptx:_Z11negateArrayPKfPfi",
+        "cuda-samples_cpp_3_CUDA_Features_graphMemoryNodes_graphMemoryNodes.ptx:_Z11squareArrayPKfPfi",
+        "cuda-samples_cpp_3_CUDA_Features_ptxjit_ptxjit_kernel.ptx:myKernel",
+        "cuda-samples_cpp_3_CUDA_Features_simpleCudaGraphs_simpleCudaGraphs_capture.ptx:_ZN3cub17CUB_300102_SM_8906detail11EmptyKernelIvEEvv",
+        "cuda-samples_cpp_3_CUDA_Features_simpleCudaGraphs_simpleCudaGraphs_explicit.ptx:_ZN3cub17CUB_300102_SM_8906detail11EmptyKernelIvEEvv",
+        "cuda-samples_cpp_4_CUDA_Libraries_conjugateGradientCudaGraphs_conjugateGradientCudaGraphs.ptx:_Z11initVectorsPfS_i",
+        "cuda-samples_cpp_4_CUDA_Libraries_lineOfSight_lineOfSight.ptx:_ZN3cub17CUB_300102_SM_8906detail11EmptyKernelIvEEvv",
+        "cuda-samples_cpp_5_Domain_Specific_HSOpticalFlow_flowCUDA.ptx:_Z9AddKernelPKfS0_iPf",
+        "cuda-samples_cpp_5_Domain_Specific_dwtHaar1D_dwtHaar1D.ptx:_Z9initValuePff",
+        "cuda-samples_cpp_5_Domain_Specific_marchingCubes_marchingCubes_kernel.ptx:_ZN3cub17CUB_300102_SM_8906detail11EmptyKernelIvEEvv",
+        "cuda-samples_cpp_6_Performance_alignedTypes_alignedTypes.ptx:_Z10testKernelI4LA32EvPT_S2_i",
+        "cuda-samples_cpp_6_Performance_alignedTypes_alignedTypes.ptx:_Z10testKernelI5RGBA8EvPT_S2_i",
+        "cuda-samples_cpp_6_Performance_alignedTypes_alignedTypes.ptx:_Z10testKernelIjEvPT_S1_i",
+        "cuda-samples_cpp_6_Performance_cudaGraphsPerfScaling_cudaGraphPerfScaling.ptx:_Z19preUploadAnnotationv",
+        "cuda-samples_cpp_6_Performance_cudaGraphsPerfScaling_cudaGraphPerfScaling.ptx:_Z20postUploadAnnotationv",
+        "cuda-samples_cpp_6_Performance_cudaGraphsPerfScaling_cudaGraphPerfScaling.ptx:_Z5emptyv"
+      ],
+      "launches": 244,
+      "passed": 242,
+      "percent": 38.17,
+      "modes": {
+        "general": 33,
+        "fixed": 109,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A02-multidimensional",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_matrixMul_matrixMul.ptx:_Z13MatrixMulCUDAILi16EEvPfS0_S0_ii",
+        "cuda-samples_cpp_0_Introduction_matrixMul_matrixMul.ptx:_Z13MatrixMulCUDAILi32EEvPfS0_S0_ii",
+        "cuda-samples_cpp_3_CUDA_Features_globalToShmemAsyncCopy_globalToShmemAsyncCopy.ptx:_Z14MatrixMulNaiveILi16EEvPfS0_S0_ii",
+        "cuda-samples_cpp_4_CUDA_Libraries_oceanFFT_oceanFFT_kernel.ptx:_Z21updateHeightmapKernelPfP6float2j",
+        "cuda-samples_cpp_4_CUDA_Libraries_oceanFFT_oceanFFT_kernel.ptx:_Z23updateHeightmapKernel_yPfP6float2j",
+        "cuda-samples_cpp_5_Domain_Specific_recursiveGaussian_recursiveGaussian_cuda.ptx:_Z11d_transposePjS_ii",
+        "cuda-samples_cpp_6_Performance_UnifiedMemoryPerf_matrixMultiplyPerf.ptx:_Z20matrixMultiplyKernelPfS_S_j",
+        "cuda-samples_cpp_6_Performance_transpose_transpose.ptx:_Z13copySharedMemPfS_ii",
+        "cuda-samples_cpp_6_Performance_transpose_transpose.ptx:_Z14transposeNaivePfS_ii",
+        "cuda-samples_cpp_6_Performance_transpose_transpose.ptx:_Z22transposeCoarseGrainedPfS_ii",
+        "cuda-samples_cpp_6_Performance_transpose_transpose.ptx:_Z4copyPfS_ii"
+      ],
+      "launches": 255,
+      "passed": 253,
+      "percent": 39.91,
+      "modes": {
+        "general": 33,
+        "fixed": 120,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A03-argument-layout",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_matrixMulDrv_matrixMul_kernel.ptx:matrixMul_bs16_64bit",
+        "cuda-samples_cpp_0_Introduction_matrixMulDrv_matrixMul_kernel.ptx:matrixMul_bs32_64bit",
+        "cuda-samples_cpp_0_Introduction_matrixMulDrv_matrixMul_kernel.ptx:matrixMul_bs8_64bit",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail11scan_by_key25DeviceScanByKeyInitKernelINS0_24ReduceByKeyScanTileStateIN4cuda3std3__45tupleIJfjEEEiLb0EEEPjjEEvT_T0_PNS7_15iterator_traitsISD_vE10value_typeET1_i",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail4scan20DeviceScanInitKernelINS0_13ScanTileStateIjLb1EEEEEvT_i",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail4scan23DeviceCompactInitKernelINS0_13ScanTileStateIiLb1EEEPlEEvT_iT0_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail4scan23DeviceCompactInitKernelINS0_13ScanTileStateIjLb1EEEPjEEvT_iT0_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail8for_each13static_kernelINS2_12policy_hub_t12policy_500_tElN6thrust23THRUST_300102_SM_890_NS8cuda_cub6__fill7functorINS7_10device_ptrIjEEiEEEEvT0_T1_",
+        "cuda-samples_cpp_3_CUDA_Features_StreamPriorities_StreamPriorities.ptx:_Z13memcpy_kernelPiS_m",
+        "cuda-samples_cpp_3_CUDA_Features_simpleCudaGraphs_simpleCudaGraphs_capture.ptx:_Z11reduceFinalPdS_m",
+        "cuda-samples_cpp_3_CUDA_Features_simpleCudaGraphs_simpleCudaGraphs_explicit.ptx:_Z11reduceFinalPdS_m",
+        "cuda-samples_cpp_4_CUDA_Libraries_lineOfSight_lineOfSight.ptx:_ZN3cub17CUB_300102_SM_8906detail4scan20DeviceScanInitKernelINS0_13ScanTileStateIfLb1EEEEEvT_i",
+        "cuda-samples_cpp_4_CUDA_Libraries_lineOfSight_lineOfSight.ptx:_ZN3cub17CUB_300102_SM_8906detail8for_each13static_kernelINS2_12policy_hub_t12policy_500_tEmN6thrust23THRUST_300102_SM_890_NS8cuda_cub20__uninitialized_fill7functorINS7_10device_ptrIfEEfEEEEvT0_T1_",
+        "cuda-samples_cpp_5_Domain_Specific_marchingCubes_marchingCubes_kernel.ptx:_ZN3cub17CUB_300102_SM_8906detail4scan20DeviceScanInitKernelINS0_13ScanTileStateIjLb1EEEEEvT_i"
+      ],
+      "launches": 273,
+      "passed": 267,
+      "percent": 42.11,
+      "modes": {
+        "general": 33,
+        "fixed": 134,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A04-static-expressions",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleAtomicIntrinsics_simpleAtomicIntrinsics.ptx:_Z3casPi",
+        "cuda-samples_cpp_0_Introduction_simpleAtomicIntrinsics_simpleAtomicIntrinsics.ptx:_Z9incrementPi",
+        "cuda-samples_cpp_0_Introduction_simpleCUDA2GL_simpleCUDA2GL.ptx:_Z11cudaProcessPji",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_EstimatePiInlineQ_src_piestimator.ptx:_Z7initRNGI18curandStateSobol32A32_jEvPT_PT0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_scalarProd_scalarProd.ptx:_Z13scalarProdGPUPfS_S_ii",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail11scan_by_key25DeviceScanByKeyInitKernelINS0_24ReduceByKeyScanTileStateIN4cuda3std3__45tupleIJfjEEEiLb0EEEPjmEEvT_T0_PNS7_15iterator_traitsISD_vE10value_typeET1_i",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail19adjacent_difference34DeviceAdjacentDifferenceInitKernelINS2_19AgentDifferenceInitIPjjlLb1EEES5_jlEEvT0_PT1_T2_i",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_shfl_scan_shfl_scan.ptx:_Z14shfl_scan_testPiiS_",
+        "cuda-samples_cpp_4_CUDA_Libraries_conjugateGradientCudaGraphs_conjugateGradientCudaGraphs.ptx:_Z7a_minusPfS_",
+        "cuda-samples_cpp_5_Domain_Specific_fastWalshTransform_fastWalshTransform.ptx:_Z14modulateKernelPfS_i",
+        "cuda-samples_cpp_6_Performance_alignedTypes_alignedTypes.ptx:_Z10testKernelI15LA32_misalignedEvPT_S2_i",
+        "cuda-samples_cpp_6_Performance_alignedTypes_alignedTypes.ptx:_Z10testKernelI16RGB32_misalignedEvPT_S2_i",
+        "cuda-samples_cpp_6_Performance_alignedTypes_alignedTypes.ptx:_Z10testKernelI17RGBA32_misalignedEvPT_S2_i"
+      ],
+      "launches": 286,
+      "passed": 280,
+      "percent": 44.16,
+      "modes": {
+        "general": 33,
+        "fixed": 147,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A05-exchange-and-copy",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_EstimatePiInlineQ_src_piestimator.ptx:_Z7initRNGI18curandStateSobol64A64_yEvPT_PT0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_boxFilter_boxFilter_kernel.ptx:_Z20d_boxfilter_x_globalPfS_iii",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_boxFilter_boxFilter_kernel.ptx:_Z20d_boxfilter_y_globalPfS_iii",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_dct8x8_dct8x8.ptx:_Z14CUDAkernel2DCTPfS_i",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_dct8x8_dct8x8.ptx:_Z15CUDAkernel2IDCTPfS_i",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort33DeviceRadixSortExclusiveSumKernelINS1_5radix10policy_hubIfNS0_8NullTypeEyE10Policy1000EyEEvPT0_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort33DeviceRadixSortExclusiveSumKernelINS1_5radix10policy_hubIffyE10Policy1000EyEEvPT0_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort33DeviceRadixSortExclusiveSumKernelINS1_5radix10policy_hubIfjyE10Policy1000EyEEvPT0_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort33DeviceRadixSortExclusiveSumKernelINS1_5radix10policy_hubIjNS0_8NullTypeEyE10Policy1000EyEEvPT0_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort33DeviceRadixSortExclusiveSumKernelINS1_5radix10policy_hubIjjyE10Policy1000EyEEvPT0_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort33DeviceRadixSortExclusiveSumKernelINS1_5radix10policy_hubIjjyE10Policy1000EyEEvPT0_",
+        "cuda-samples_cpp_3_CUDA_Features_globalToShmemAsyncCopy_globalToShmemAsyncCopy.ptx:_Z28MatrixMulAsyncCopyMultiStageILi16EEvPfPKfS2_ii",
+        "cuda-samples_cpp_3_CUDA_Features_globalToShmemAsyncCopy_globalToShmemAsyncCopy.ptx:_Z29MatrixMulAsyncCopySingleStageILi16EEvPfPKfS2_ii",
+        "cuda-samples_cpp_5_Domain_Specific_fastWalshTransform_fastWalshTransform.ptx:_Z15fwtBatch2KernelPfS_i",
+        "cuda-samples_cpp_6_Performance_transpose_transpose.ptx:_Z17transposeDiagonalPfS_ii",
+        "cuda-samples_cpp_6_Performance_transpose_transpose.ptx:_Z18transposeCoalescedPfS_ii",
+        "cuda-samples_cpp_6_Performance_transpose_transpose.ptx:_Z20transposeFineGrainedPfS_ii",
+        "cuda-samples_cpp_6_Performance_transpose_transpose.ptx:_Z24transposeNoBankConflictsPfS_ii"
+      ],
+      "launches": 304,
+      "passed": 298,
+      "percent": 47.0,
+      "modes": {
+        "general": 33,
+        "fixed": 165,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A06-vector-and-select",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_scan_scan.ptx:_Z13uniformUpdateP5uint4Pj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_sortingNetworks_bitonicSort.ptx:_Z18bitonicMergeGlobalPjS_S_S_jjjj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_sortingNetworks_oddEvenMergeSort.ptx:_Z18oddEvenMergeGlobalPjS_S_S_jjjj",
+        "cuda-samples_cpp_3_CUDA_Features_cudaCompressibleMemory_saxpy.ptx:_Z4initP6float4S0_fm",
+        "cuda-samples_cpp_3_CUDA_Features_cudaCompressibleMemory_saxpy.ptx:_Z5saxpyfPK6float4S1_PS_m",
+        "cuda-samples_cpp_4_CUDA_Libraries_oceanFFT_oceanFFT_kernel.ptx:_Z20calculateSlopeKernelPfP6float2jj",
+        "cuda-samples_cpp_5_Domain_Specific_convolutionFFT2D_convolutionFFT2D.ptx:_Z27modulateAndNormalize_kernelP6float2S0_if",
+        "cuda-samples_cpp_5_Domain_Specific_dwtHaar1D_dwtHaar1D.ptx:_Z9dwtHaar1DPfS_S_jji",
+        "cuda-samples_cpp_5_Domain_Specific_fastWalshTransform_fastWalshTransform.ptx:_Z15fwtBatch1KernelPfS_i",
+        "cuda-samples_cpp_6_Performance_alignedTypes_alignedTypes.ptx:_Z10testKernelI5RGB32EvPT_S2_i",
+        "cuda-samples_cpp_6_Performance_alignedTypes_alignedTypes.ptx:_Z10testKernelI6RGBA32EvPT_S2_i",
+        "cuda-samples_cpp_6_Performance_alignedTypes_alignedTypes.ptx:_Z10testKernelI8RGBA32_2EvPT_S2_i"
+      ],
+      "launches": 318,
+      "passed": 310,
+      "percent": 48.9,
+      "modes": {
+        "general": 33,
+        "fixed": 177,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A07-static-and-local",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_convolutionSeparable_convolutionSeparable.ptx:_Z21convolutionRowsKernelPfS_iii",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_convolutionSeparable_convolutionSeparable.ptx:_Z24convolutionColumnsKernelPfS_iii",
+        "cuda-samples_cpp_4_CUDA_Libraries_oceanFFT_oceanFFT_kernel.ptx:_Z22generateSpectrumKernelP6float2S0_jjjff"
+      ],
+      "launches": 327,
+      "passed": 313,
+      "percent": 49.37,
+      "modes": {
+        "general": 33,
+        "fixed": 180,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A08-direct-lds",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_scan_scan.ptx:_Z19scanExclusiveSharedP5uint4S0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_scan_scan.ptx:_Z20scanExclusiveShared2PjS_S_jj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj128ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj128ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj256ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj256ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj32ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj32ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj512ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj512ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj64ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj64ELb1EEvPKfPfj"
+      ],
+      "launches": 340,
+      "passed": 325,
+      "percent": 51.26,
+      "modes": {
+        "general": 33,
+        "fixed": 192,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A09-shared-initialization",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj16ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj16ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj1ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj1ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj2ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj2ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj4ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj4ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj8ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z15reduceMultiPassILj8ELb1EEvPKfPfj"
+      ],
+      "launches": 350,
+      "passed": 335,
+      "percent": 52.84,
+      "modes": {
+        "general": 33,
+        "fixed": 202,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A10-typed-images",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleCubemapTexture_simpleCubemapTexture.ptx:_Z15transformKernelPfiy",
+        "cuda-samples_cpp_0_Introduction_simpleLayeredTexture_simpleLayeredTexture.ptx:_Z15transformKernelPfiiiy",
+        "cuda-samples_cpp_0_Introduction_simplePitchLinearTexture_simplePitchLinearTexture.ptx:_Z10shiftArrayPfiiiiiy",
+        "cuda-samples_cpp_0_Introduction_simplePitchLinearTexture_simplePitchLinearTexture.ptx:_Z16shiftPitchLinearPfiiiiiy",
+        "cuda-samples_cpp_0_Introduction_simpleSurfaceWrite_simpleSurfaceWrite.ptx:_Z18surfaceWriteKernelPfiiy",
+        "cuda-samples_cpp_0_Introduction_simpleTextureDrv_simpleTexture_kernel.ptx:transformKernel",
+        "cuda-samples_cpp_0_Introduction_simpleTexture_simpleTexture.ptx:_Z15transformKernelPfiify",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_boxFilter_boxFilter_kernel.ptx:_Z17d_boxfilter_x_texPfiiiy",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_boxFilter_boxFilter_kernel.ptx:_Z17d_boxfilter_y_texPfiiiy",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_convolutionTexture_convolutionTexture.ptx:_Z21convolutionRowsKernelPfiiy",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_convolutionTexture_convolutionTexture.ptx:_Z24convolutionColumnsKernelPfiiy",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_dct8x8_dct8x8.ptx:_Z14CUDAkernel1DCTPfiiiy",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_dct8x8_dct8x8.ptx:_Z15CUDAkernel1IDCTPfiiiy",
+        "cuda-samples_cpp_5_Domain_Specific_HSOpticalFlow_flowCUDA.ptx:_Z13UpscaleKerneliiifPfy",
+        "cuda-samples_cpp_5_Domain_Specific_HSOpticalFlow_flowCUDA.ptx:_Z15DownscaleKerneliiiPfy",
+        "cuda-samples_cpp_5_Domain_Specific_NV12toBGRandResize_bgr_resize.ptx:_Z26resizeBGRplanarBatchKernelyPfiiiiffiiii",
+        "cuda-samples_cpp_5_Domain_Specific_convolutionFFT2D_convolutionFFT2D.ptx:_Z16padKernel_kernelPfS_iiiiiiy",
+        "cuda-samples_cpp_5_Domain_Specific_convolutionFFT2D_convolutionFFT2D.ptx:_Z27padDataClampToBorder_kernelPfS_iiiiiiiiy",
+        "cuda-samples_cpp_5_Domain_Specific_stereoDisparity_stereoDisparity.ptx:_Z21stereoDisparityKernelPjS_S_iiiiyy",
+        "cuda-samples_cpp_5_Domain_Specific_volumeFiltering_volumeRender_kernel.ptx:_Z23d_integrate_trapezoidal10cudaExtentyy"
+      ],
+      "launches": 378,
+      "passed": 355,
+      "percent": 55.99,
+      "modes": {
+        "general": 33,
+        "fixed": 222,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A11-numeric-conversions",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleMPI_simpleMPI.ptx:_Z15simpleMPIKernelPfS_",
+        "cuda-samples_cpp_0_Introduction_simpleTexture3D_simpleTexture3D_kernel.ptx:_Z8d_renderPjjjfy",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_boxFilter_boxFilter_kernel.ptx:_Z18d_boxfilter_rgba_xPjiiiy",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_boxFilter_boxFilter_kernel.ptx:_Z18d_boxfilter_rgba_yPjS_iii",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_imageDenoising_imageDenoising.ptx:_Z4CopyPjiiy",
+        "cuda-samples_cpp_3_CUDA_Features_simpleCudaGraphs_simpleCudaGraphs_capture.ptx:_Z6reducePfPdmm",
+        "cuda-samples_cpp_3_CUDA_Features_simpleCudaGraphs_simpleCudaGraphs_explicit.ptx:_Z6reducePfPdmm",
+        "cuda-samples_cpp_4_CUDA_Libraries_cudaNvSci_imageKernels.ptx:_Z15transformKernelPjiify",
+        "cuda-samples_cpp_5_Domain_Specific_SobolQRNG_sobol_gpu.ptx:_Z15sobolGPU_kerneljjPjPf",
+        "cuda-samples_cpp_5_Domain_Specific_quasirandomGenerator_quasirandomGenerator_kernel.ptx:_Z26quasirandomGeneratorKernelPfjj",
+        "cuda-samples_cpp_5_Domain_Specific_simpleD3D11Texture_texture_2d.ptx:_Z22cuda_kernel_texture_2dPhiimf",
+        "cuda-samples_cpp_8_Platform_Specific_Tegra_nbody_opengles_bodysystemcuda.ptx:_Z15integrateBodiesIfEvPN4vec4IT_E4TypeES4_S4_jjffi"
+      ],
+      "launches": 392,
+      "passed": 367,
+      "percent": 57.89,
+      "modes": {
+        "general": 33,
+        "fixed": 234,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A12-packed-subword",
+      "new": [
+        "cuda-samples_cpp_5_Domain_Specific_Mandelbrot_Mandelbrot_cuda.ptx:_Z11Mandelbrot0IdEvP6uchar4iiiT_S2_S2_S2_S2_S0_iiiib",
+        "cuda-samples_cpp_5_Domain_Specific_Mandelbrot_Mandelbrot_cuda.ptx:_Z11Mandelbrot0IfEvP6uchar4iiiT_S2_S2_S2_S2_S0_iiiib",
+        "cuda-samples_cpp_5_Domain_Specific_Mandelbrot_Mandelbrot_cuda.ptx:_Z13MandelbrotDS0P6uchar4iiifffffffS_iiiib",
+        "cuda-samples_cpp_5_Domain_Specific_NV12toBGRandResize_utils.ptx:_Z11floatToCharPfPhiii",
+        "cuda-samples_cpp_5_Domain_Specific_bicubicTexture_bicubicTexture_cuda.ptx:_Z14d_renderCatRomP6uchar4jjfffffy",
+        "cuda-samples_cpp_5_Domain_Specific_bicubicTexture_bicubicTexture_cuda.ptx:_Z15d_renderBicubicP6uchar4jjfffffy",
+        "cuda-samples_cpp_5_Domain_Specific_bicubicTexture_bicubicTexture_cuda.ptx:_Z19d_renderFastBicubicP6uchar4jjfffffy",
+        "cuda-samples_cpp_5_Domain_Specific_bicubicTexture_bicubicTexture_cuda.ptx:_Z8d_renderP6uchar4jjfffffy",
+        "cuda-samples_cpp_5_Domain_Specific_simpleD3D11Texture_texture_cube.ptx:_Z24cuda_kernel_texture_cubePciimif"
+      ],
+      "launches": 401,
+      "passed": 376,
+      "percent": 59.31,
+      "modes": {
+        "general": 33,
+        "fixed": 243,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A13-ranged-comparisons",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_FunctionPointers_FunctionPointers_kernels.ptx:_Z14SobelCopyImagePhjiify",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_EstimatePiInlineP_src_piestimator.ptx:_Z12computeValueIfEvPjP17curandStateXORWOWj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_EstimatePiP_src_piestimator.ptx:_Z12computeValueIfEvPjPKT_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_EstimatePiQ_src_piestimator.ptx:_Z12computeValueIfEvPjPKT_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_imageDenoising_imageDenoising.ptx:_Z7KNNdiagPjiiffy",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_imageDenoising_imageDenoising.ptx:_Z8NLM2diagPjiiffy",
+        "cuda-samples_cpp_3_CUDA_Features_bindlessTexture_bindlessTexture_kernel.ptx:_Z8d_mipmapyyjj",
+        "cuda-samples_cpp_5_Domain_Specific_SobelFilter_SobelFilter_kernels.ptx:_Z14SobelCopyImagePhjiify"
+      ],
+      "launches": 410,
+      "passed": 384,
+      "percent": 60.57,
+      "modes": {
+        "general": 33,
+        "fixed": 251,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A14-predicated-stores",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleAtomicIntrinsics_simpleAtomicIntrinsics.ptx:_Z3maxPi",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_sortingNetworks_bitonicSort.ptx:_Z17bitonicSortSharedPjS_S_S_jj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_sortingNetworks_bitonicSort.ptx:_Z18bitonicMergeSharedPjS_S_S_jjj",
+        "cuda-samples_cpp_3_CUDA_Features_cdpAdvancedQuicksort_cdpBitonicSort.ptx:_Z11bitonicsortPjS_jj"
+      ],
+      "launches": 417,
+      "passed": 388,
+      "percent": 61.2,
+      "modes": {
+        "general": 33,
+        "fixed": 255,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A15-serialized-ticket",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj128ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj128ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj16ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj16ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj1ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj1ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj256ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj256ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj2ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj2ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj32ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj32ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj4ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj4ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj512ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj512ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj64ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj64ELb1EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj8ELb0EEvPKfPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_threadFenceReduction_threadFenceReduction.ptx:_Z16reduceSinglePassILj8ELb1EEvPKfPfj"
+      ],
+      "serialized_tickets": 20,
+      "launches": 447,
+      "passed": 408,
+      "percent": 64.35,
+      "modes": {
+        "general": 33,
+        "fixed": 275,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A16-audited-rendezvous",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleSurfaceWrite_simpleSurfaceWrite.ptx:_Z15transformKernelPfiify",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIdLm1024ELm512EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIdLm128ELm64EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIdLm256ELm128EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIdLm512ELm256EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIfLm1024ELm512EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIfLm128ELm64EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIfLm256ELm128EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIfLm512ELm256EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIiLm1024ELm512EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIiLm128ELm64EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIiLm256ELm128EEvPT_S1_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reduction_reduction_kernel.ptx:_Z20multi_warp_cg_reduceIiLm512ELm256EEvPT_S1_j",
+        "cuda-samples_cpp_5_Domain_Specific_simpleD3D11Texture_texture_3d.ptx:_Z22cuda_kernel_texture_3dPhiiimmf"
+      ],
+      "serialized_tickets": 20,
+      "launches": 473,
+      "passed": 422,
+      "percent": 66.56,
+      "modes": {
+        "general": 33,
+        "fixed": 277,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A17-device-outputs",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleIPC_simpleIPC.ptx:_Z12simpleKernelPcic",
+        "cuda-samples_cpp_0_Introduction_simplePrintf_simplePrintf.ptx:_Z18simplePrintfKerneli",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_streamOrderedAllocationIPC_streamOrderedAllocationIPC.ptx:_Z12simpleKernelPcic",
+        "cuda-samples_cpp_3_CUDA_Features_graphConditionalNodes_graphConditionalNodes.ptx:_Z14ifGraphKernelAPcy",
+        "cuda-samples_cpp_3_CUDA_Features_graphConditionalNodes_graphConditionalNodes.ptx:_Z14ifGraphKernelCv",
+        "cuda-samples_cpp_3_CUDA_Features_graphConditionalNodes_graphConditionalNodes.ptx:_Z14ifGraphKernelDv",
+        "cuda-samples_cpp_3_CUDA_Features_graphConditionalNodes_graphConditionalNodes.ptx:_Z18doWhileEmptyKernelv",
+        "cuda-samples_cpp_3_CUDA_Features_graphConditionalNodes_graphConditionalNodes.ptx:_Z18switchGraphKernelAPcy",
+        "cuda-samples_cpp_3_CUDA_Features_graphConditionalNodes_graphConditionalNodes.ptx:_Z18switchGraphKernelCv",
+        "cuda-samples_cpp_3_CUDA_Features_graphConditionalNodes_graphConditionalNodes.ptx:_Z18switchGraphKernelDv",
+        "cuda-samples_cpp_3_CUDA_Features_graphConditionalNodes_graphConditionalNodes.ptx:_Z18switchGraphKernelEv",
+        "cuda-samples_cpp_3_CUDA_Features_graphConditionalNodes_graphConditionalNodes.ptx:_Z18switchGraphKernelFv",
+        "cuda-samples_cpp_3_CUDA_Features_graphConditionalNodes_graphConditionalNodes.ptx:_Z24capturedWhileEmptyKernelv",
+        "cuda-samples_cpp_3_CUDA_Features_memMapIPCDrv_memMapIpc_kernel.ptx:memMapIpc_kernel",
+        "cuda-samples_cpp_6_Performance_alignedTypes_alignedTypes.ptx:_Z10testKernelI16RGBA8_misalignedEvPT_S2_i",
+        "cuda-samples_cpp_6_Performance_alignedTypes_alignedTypes.ptx:_Z10testKernelIhEvPT_S1_i",
+        "cuda-samples_cpp_6_Performance_alignedTypes_alignedTypes.ptx:_Z10testKernelItEvPT_S1_i"
+      ],
+      "serialized_tickets": 20,
+      "launches": 497,
+      "passed": 439,
+      "percent": 69.24,
+      "modes": {
+        "general": 33,
+        "fixed": 294,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A18-independent-smoke-checks",
+      "new": [
+        "cuda-samples_cpp_3_CUDA_Features_graphConditionalNodes_graphConditionalNodes.ptx:_Z17doWhileLoopKernelPcy",
+        "cuda-samples_cpp_3_CUDA_Features_graphConditionalNodes_graphConditionalNodes.ptx:_Z19capturedWhileKernelPcy",
+        "cuda-samples_cpp_5_Domain_Specific_convolutionFFT2D_convolutionFFT2D.ptx:_Z18spProcess2D_kernelP6float2S0_S0_jjjffyy",
+        "cuda-samples_cpp_5_Domain_Specific_convolutionFFT2D_convolutionFFT2D.ptx:_Z21spPreprocess2D_kernelP6float2S0_jjjjfy",
+        "cuda-samples_cpp_5_Domain_Specific_convolutionFFT2D_convolutionFFT2D.ptx:_Z22spPostprocess2D_kernelP6float2S0_jjjjfy",
+        "cuda-samples_cpp_5_Domain_Specific_simpleVulkan_SineWaveSimulation.ptx:_Z8sinewavePfjjf"
+      ],
+      "serialized_tickets": 20,
+      "launches": 503,
+      "passed": 445,
+      "percent": 70.19,
+      "modes": {
+        "general": 33,
+        "fixed": 300,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A19-segmented-barriers",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleCooperativeGroups_simpleCooperativeGroups.ptx:_Z8cgkernelv"
+      ],
+      "serialized_tickets": 20,
+      "launches": 504,
+      "passed": 446,
+      "percent": 70.35,
+      "modes": {
+        "general": 33,
+        "fixed": 301,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A20-fp32-division",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_SingleAsianOptionP_src_pricingengine.ptx:_Z12computeValueIfEvPT_PKS0_PK11AsianOptionIS0_Ejj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_imageDenoising_imageDenoising.ptx:_Z3KNNPjiiffy",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_imageDenoising_imageDenoising.ptx:_Z4NLM2Pjiiffy",
+        "cuda-samples_cpp_4_CUDA_Libraries_conjugateGradientCudaGraphs_conjugateGradientCudaGraphs.ptx:_Z8r1_div_xPfS_S_",
+        "cuda-samples_cpp_5_Domain_Specific_HSOpticalFlow_flowCUDA.ptx:_Z15JacobiIterationILi32ELi6EEvPKfS1_S1_S1_S1_iiifPfS2_",
+        "cuda-samples_cpp_5_Domain_Specific_HSOpticalFlow_flowCUDA.ptx:_Z24ComputeDerivativesKerneliiiPfS_S_yy",
+        "cuda-samples_cpp_5_Domain_Specific_bilateralFilter_bilateral_kernel.ptx:_Z18d_bilateral_filterPjiifiy",
+        "cuda-samples_cpp_5_Domain_Specific_recursiveGaussian_recursiveGaussian_cuda.ptx:_Z22d_simpleRecursive_rgbaPjS_iif",
+        "cuda-samples_cpp_5_Domain_Specific_recursiveGaussian_recursiveGaussian_cuda.ptx:_Z24d_recursiveGaussian_rgbaPjS_iiffffffff"
+      ],
+      "serialized_tickets": 20,
+      "launches": 513,
+      "passed": 455,
+      "percent": 71.77,
+      "modes": {
+        "general": 33,
+        "fixed": 310,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A21-subword-not-and-fp64-sign",
+      "new": [
+        "cuda-samples_cpp_8_Platform_Specific_Tegra_cudaNvSciBufMultiplanar_imageKernels.ptx:_Z15flipSurfaceBitsyii"
+      ],
+      "serialized_tickets": 20,
+      "launches": 515,
+      "passed": 456,
+      "percent": 71.92,
+      "modes": {
+        "general": 33,
+        "fixed": 311,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A22-checked-index-chains",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_Z12makeNewEdgesPKjS0_S0_PKfPjPfj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_Z12markSegmentsPKjPjj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_Z18calculateEdgesInfoPKjS0_S0_PKfPjS3_jj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_Z18getVerticesMappingPKjS0_Pjj"
+      ],
+      "serialized_tickets": 20,
+      "launches": 521,
+      "passed": 460,
+      "percent": 72.56,
+      "modes": {
+        "general": 33,
+        "fixed": 315,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A23-packed-parameters-and-narrow-select",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail8for_each13static_kernelINS2_12policy_hub_t12policy_500_tElN6thrust23THRUST_300102_SM_890_NS8cuda_cub10__tabulate7functorINS7_10device_ptrIjEENS7_6system6detail7generic6detail22compute_sequence_valueIjEEEEEEvT0_T1_",
+        "cuda-samples_cpp_4_CUDA_Libraries_lineOfSight_lineOfSight.ptx:_Z26computeVisibilities_kernelPKfS0_iPh",
+        "cuda-samples_cpp_4_CUDA_Libraries_lineOfSight_lineOfSight.ptx:_ZN3cub17CUB_300102_SM_8906detail8for_each13static_kernelINS2_12policy_hub_t12policy_500_tEmN6thrust23THRUST_300102_SM_890_NS8cuda_cub20__uninitialized_fill7functorINS7_10device_ptrIhEEhEEEEvT0_T1_",
+        "cuda-samples_cpp_5_Domain_Specific_SobelFilter_SobelFilter_kernels.ptx:_Z8SobelTexPhjiify"
+      ],
+      "serialized_tickets": 20,
+      "launches": 525,
+      "passed": 464,
+      "percent": 73.19,
+      "modes": {
+        "general": 33,
+        "fixed": 319,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A24-compressed-lane-state",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_sortingNetworks_bitonicSort.ptx:_Z18bitonicSortShared1PjS_S_S_"
+      ],
+      "serialized_tickets": 20,
+      "launches": 526,
+      "passed": 465,
+      "percent": 73.34,
+      "modes": {
+        "general": 33,
+        "fixed": 320,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A25-wave-weighted-unroll",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_EstimatePiInlineP_src_piestimator.ptx:_Z7initRNGP17curandStateXORWOWj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_SingleAsianOptionP_src_pricingengine.ptx:_Z7initRNGP17curandStateXORWOWj",
+        "cuda-samples_cpp_5_Domain_Specific_MonteCarloMultiGPU_MonteCarlo_kernel.ptx:_Z14rngSetupStatesP17curandStateXORWOWi",
+        "cuda-samples_cpp_6_Performance_LargeKernelParameter_LargeKernelParameter.ptx:_Z13kernelDefault7param_tPi",
+        "cuda-samples_cpp_6_Performance_LargeKernelParameter_LargeKernelParameter.ptx:_Z16kernelLargeParam13param_large_tPi"
+      ],
+      "serialized_tickets": 20,
+      "launches": 533,
+      "passed": 470,
+      "percent": 74.13,
+      "modes": {
+        "general": 33,
+        "fixed": 325,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A26-vector-and-subword-LDS",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_dct8x8_dct8x8.ptx:_Z18CUDAkernelShortDCTPsi",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_dct8x8_dct8x8.ptx:_Z19CUDAkernelShortIDCTPsi",
+        "cuda-samples_cpp_3_CUDA_Features_globalToShmemAsyncCopy_globalToShmemAsyncCopy.ptx:_Z24MatrixMulNaiveLargeChunkILi16EEvPfS0_S0_ii",
+        "cuda-samples_cpp_3_CUDA_Features_globalToShmemAsyncCopy_globalToShmemAsyncCopy.ptx:_Z28MatrixMulAsyncCopyLargeChunkILi16EEvPfPKfS2_ii",
+        "cuda-samples_cpp_3_CUDA_Features_globalToShmemAsyncCopy_globalToShmemAsyncCopy.ptx:_Z38MatrixMulAsyncCopyMultiStageLargeChunkILi16EEvPfPKfS2_ii",
+        "cuda-samples_cpp_5_Domain_Specific_SobelFilter_SobelFilter_kernels.ptx:_Z11SobelSharedP6uchar4tssssfy",
+        "cuda-samples_cpp_5_Domain_Specific_postProcessGL_postProcessGL.ptx:_Z11cudaProcessPjiiiiffy"
+      ],
+      "serialized_tickets": 20,
+      "launches": 540,
+      "passed": 477,
+      "percent": 75.24,
+      "modes": {
+        "general": 33,
+        "fixed": 332,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A27-shared-bound-propagation",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail19adjacent_difference40DeviceAdjacentDifferenceDifferenceKernelINS2_10policy_hubIPjLb0EE9Policy500ES5_S5_N4cuda3std3__412not_equal_toIjEEijLb0ELb1EEEvT0_PT4_T1_T2_T3_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail19adjacent_difference40DeviceAdjacentDifferenceDifferenceKernelINS2_10policy_hubIPjLb0EE9Policy500ES5_S5_N4cuda3std3__412not_equal_toIjEEljLb0ELb1EEEvT0_PT4_T1_T2_T3_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail19adjacent_difference40DeviceAdjacentDifferenceDifferenceKernelINS2_10policy_hubIPjLb1EE9Policy500ES5_S5_N4cuda3std3__412not_equal_toIjEEijLb1ELb1EEEvT0_PT4_T1_T2_T3_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail19adjacent_difference40DeviceAdjacentDifferenceDifferenceKernelINS2_10policy_hubIPjLb1EE9Policy500ES5_S5_N4cuda3std3__412not_equal_toIjEEljLb1ELb1EEEvT0_PT4_T1_T2_T3_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail4scan16DeviceScanKernelINS2_10policy_hubIjjjjN4cuda3std3__44plusIvEEE10Policy1000EN6thrust23THRUST_300102_SM_890_NS10device_ptrIjEESF_NS0_13ScanTileStateIjLb1EEES9_NS0_8NullTypeEjjLb0ESI_EEvT0_T1_T2_iT3_T4_T5_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail4scan16DeviceScanKernelINS2_10policy_hubIjjjmN4cuda3std3__44plusIvEEE10Policy1000EN6thrust23THRUST_300102_SM_890_NS10device_ptrIjEESF_NS0_13ScanTileStateIjLb1EEES9_NS0_8NullTypeEmjLb0ESI_EEvT0_T1_T2_iT3_T4_T5_",
+        "cuda-samples_cpp_4_CUDA_Libraries_lineOfSight_lineOfSight.ptx:_ZN3cub17CUB_300102_SM_8906detail4scan16DeviceScanKernelINS2_10policy_hubIfffjN4cuda3__47maximumIfEEE10Policy1000EN6thrust23THRUST_300102_SM_890_NS6detail15normal_iteratorINSC_10device_ptrIfEEEESH_NS0_13ScanTileStateIfLb1EEES8_NS0_8NullTypeEjfLb0ESK_EEvT0_T1_T2_iT3_T4_T5_",
+        "cuda-samples_cpp_4_CUDA_Libraries_lineOfSight_lineOfSight.ptx:_ZN3cub17CUB_300102_SM_8906detail4scan16DeviceScanKernelINS2_10policy_hubIfffmN4cuda3__47maximumIfEEE10Policy1000EN6thrust23THRUST_300102_SM_890_NS6detail15normal_iteratorINSC_10device_ptrIfEEEESH_NS0_13ScanTileStateIfLb1EEES8_NS0_8NullTypeEmfLb0ESK_EEvT0_T1_T2_iT3_T4_T5_",
+        "cuda-samples_cpp_5_Domain_Specific_marchingCubes_marchingCubes_kernel.ptx:_ZN3cub17CUB_300102_SM_8906detail4scan16DeviceScanKernelINS2_10policy_hubIjjjjN4cuda3std3__44plusIvEEE10Policy1000EN6thrust23THRUST_300102_SM_890_NS10device_ptrIjEESF_NS0_13ScanTileStateIjLb1EEES9_NS1_10InputValueIjPjEEjjLb0EjEEvT0_T1_T2_iT3_T4_T5_",
+        "cuda-samples_cpp_5_Domain_Specific_marchingCubes_marchingCubes_kernel.ptx:_ZN3cub17CUB_300102_SM_8906detail4scan16DeviceScanKernelINS2_10policy_hubIjjjmN4cuda3std3__44plusIvEEE10Policy1000EN6thrust23THRUST_300102_SM_890_NS10device_ptrIjEESF_NS0_13ScanTileStateIjLb1EEES9_NS1_10InputValueIjPjEEmjLb0EjEEvT0_T1_T2_iT3_T4_T5_"
+      ],
+      "serialized_tickets": 20,
+      "launches": 550,
+      "passed": 487,
+      "percent": 76.81,
+      "modes": {
+        "general": 33,
+        "fixed": 342,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A28-single-owner-atomics",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleAtomicIntrinsics_simpleAtomicIntrinsics.ptx:_Z14cas_atomic_stdPi",
+        "cuda-samples_cpp_0_Introduction_simpleAtomicIntrinsics_simpleAtomicIntrinsics.ptx:_Z14max_atomic_stdPi",
+        "cuda-samples_cpp_0_Introduction_simpleAtomicIntrinsics_simpleAtomicIntrinsics.ptx:_Z15cas_atomic_cudaPi",
+        "cuda-samples_cpp_0_Introduction_simpleAtomicIntrinsics_simpleAtomicIntrinsics.ptx:_Z15max_atomic_cudaPi",
+        "cuda-samples_cpp_0_Introduction_simpleAtomicIntrinsics_simpleAtomicIntrinsics.ptx:_Z20increment_atomic_stdPi",
+        "cuda-samples_cpp_0_Introduction_simpleAtomicIntrinsics_simpleAtomicIntrinsics.ptx:_Z21increment_atomic_cudaPi",
+        "cuda-samples_cpp_3_CUDA_Features_jacobiCudaGraphs_jacobi.ptx:_Z10finalErrorPdS_"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 7,
+      "launches": 559,
+      "passed": 494,
+      "percent": 77.92,
+      "modes": {
+        "general": 33,
+        "fixed": 349,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A29-terminal-atomic-combining",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleAtomicIntrinsics_simpleAtomicIntrinsics.ptx:_Z16increment_atomicPi",
+        "cuda-samples_cpp_5_Domain_Specific_simpleVulkanMMAP_MonteCarloPi.ptx:_Z18monte_carlo_kernelPA2_fPfS1_jf"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 9,
+      "launches": 562,
+      "passed": 496,
+      "percent": 78.23,
+      "modes": {
+        "general": 33,
+        "fixed": 351,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A30-word-pairs-and-shifts",
+      "new": [
+        "cuda-samples_cpp_5_Domain_Specific_NV12toBGRandResize_nv12_to_bgr_planar.ptx:_Z26nv12ToBGRplanarBatchKernelPKhiPfiiii"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 9,
+      "launches": 563,
+      "passed": 497,
+      "percent": 78.39,
+      "modes": {
+        "general": 33,
+        "fixed": 352,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A31-integer-division",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_dct8x8_dct8x8.ptx:_Z27CUDAkernelQuantizationShortPsi"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 9,
+      "launches": 564,
+      "passed": 498,
+      "percent": 78.55,
+      "modes": {
+        "general": 33,
+        "fixed": 353,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A32-binary64-comparisons",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_EstimatePiP_src_piestimator.ptx:_Z12computeValueIdEvPjPKT_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_EstimatePiQ_src_piestimator.ptx:_Z12computeValueIdEvPjPKT_j"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 9,
+      "launches": 566,
+      "passed": 500,
+      "percent": 78.86,
+      "modes": {
+        "general": 33,
+        "fixed": 355,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A33-native-LDS-histograms",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_histogram_histogram256.ptx:_Z18histogram256KernelPjS_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort30DeviceRadixSortHistogramKernelINS1_5radix10policy_hubIfNS0_8NullTypeEyE10Policy1000ELNS0_9SortOrderE0EfyNS1_21identity_decomposer_tEEEvPT2_PKT1_SB_iiT3_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort30DeviceRadixSortHistogramKernelINS1_5radix10policy_hubIffyE10Policy1000ELNS0_9SortOrderE0EfyNS1_21identity_decomposer_tEEEvPT2_PKT1_SA_iiT3_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort30DeviceRadixSortHistogramKernelINS1_5radix10policy_hubIfjyE10Policy1000ELNS0_9SortOrderE0EfyNS1_21identity_decomposer_tEEEvPT2_PKT1_SA_iiT3_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort30DeviceRadixSortHistogramKernelINS1_5radix10policy_hubIjNS0_8NullTypeEyE10Policy1000ELNS0_9SortOrderE0EjyNS1_21identity_decomposer_tEEEvPT2_PKT1_SB_iiT3_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort30DeviceRadixSortHistogramKernelINS1_5radix10policy_hubIjjyE10Policy1000ELNS0_9SortOrderE0EjyNS1_21identity_decomposer_tEEEvPT2_PKT1_SA_iiT3_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort30DeviceRadixSortHistogramKernelINS1_5radix10policy_hubIjjyE10Policy1000ELNS0_9SortOrderE0EjyNS1_21identity_decomposer_tEEEvPT2_PKT1_SA_iiT3_"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 15,
+      "launches": 579,
+      "passed": 507,
+      "percent": 79.97,
+      "modes": {
+        "general": 33,
+        "fixed": 362,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A34-undef-and-nested-branches",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail6reduce18DeviceReduceKernelINS2_10policy_hubIN4cuda3std3__45tupleIJblEEEjN6thrust23THRUST_300102_SM_890_NS8cuda_cub9__find_if7functorIS9_EEE10Policy1000ENSB_12zip_iteratorINS8_IJNSD_26transform_input_iterator_tIbNSB_10device_ptrIjEE18IsGreaterEqualThanIjEEENSB_17counting_iteratorIlNSB_11use_defaultESQ_SQ_NSB_18compile_time_valueILi1EEEEEEEEEEjSF_S9_NS7_8identityEEEvT0_PT3_T1_NS0_13GridEvenShareIS10_EET2_T4_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail6reduce18DeviceReduceKernelINS2_10policy_hubIN4cuda3std3__45tupleIJblEEEyN6thrust23THRUST_300102_SM_890_NS8cuda_cub9__find_if7functorIS9_EEE10Policy1000ENSB_12zip_iteratorINS8_IJNSD_26transform_input_iterator_tIbNSB_10device_ptrIjEE18IsGreaterEqualThanIjEEENSB_17counting_iteratorIlNSB_11use_defaultESQ_SQ_NSB_18compile_time_valueILi1EEEEEEEEEEySF_S9_NS7_8identityEEEvT0_PT3_T1_NS0_13GridEvenShareIS10_EET2_T4_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail6reduce28DeviceReduceSingleTileKernelINS2_10policy_hubIN4cuda3std3__45tupleIJblEEEjN6thrust23THRUST_300102_SM_890_NS8cuda_cub9__find_if7functorIS9_EEE10Policy1000ENSB_12zip_iteratorINS8_IJNSD_26transform_input_iterator_tIbNSB_10device_ptrIjEE18IsGreaterEqualThanIjEEENSB_17counting_iteratorIlNSB_11use_defaultESQ_SQ_NSB_18compile_time_valueILi1EEEEEEEEEEPS9_jSF_S9_S9_NS7_8identityEEEvT0_T1_T2_T3_T4_T6_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail6reduce28DeviceReduceSingleTileKernelINS2_10policy_hubIN4cuda3std3__45tupleIJblEEEjN6thrust23THRUST_300102_SM_890_NS8cuda_cub9__find_if7functorIS9_EEE10Policy1000EPS9_SI_iSF_S9_S9_NS7_8identityEEEvT0_T1_T2_T3_T4_T6_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail6reduce28DeviceReduceSingleTileKernelINS2_10policy_hubIN4cuda3std3__45tupleIJblEEEyN6thrust23THRUST_300102_SM_890_NS8cuda_cub9__find_if7functorIS9_EEE10Policy1000ENSB_12zip_iteratorINS8_IJNSD_26transform_input_iterator_tIbNSB_10device_ptrIjEE18IsGreaterEqualThanIjEEENSB_17counting_iteratorIlNSB_11use_defaultESQ_SQ_NSB_18compile_time_valueILi1EEEEEEEEEEPS9_ySF_S9_S9_NS7_8identityEEEvT0_T1_T2_T3_T4_T6_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail6reduce28DeviceReduceSingleTileKernelINS2_10policy_hubIN4cuda3std3__45tupleIJblEEEyN6thrust23THRUST_300102_SM_890_NS8cuda_cub9__find_if7functorIS9_EEE10Policy1000EPS9_SI_iSF_S9_S9_NS7_8identityEEEvT0_T1_T2_T3_T4_T6_"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 15,
+      "launches": 585,
+      "passed": 513,
+      "percent": 80.91,
+      "modes": {
+        "general": 33,
+        "fixed": 368,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A35-checked-traps-and-local-joins",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_FunctionPointers_FunctionPointers_kernels.ptx:_Z8SobelTexPhjiifiPFhhfEy"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 15,
+      "checked_faults": 1,
+      "launches": 590,
+      "passed": 514,
+      "percent": 81.07,
+      "modes": {
+        "general": 33,
+        "fixed": 369,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A36-multipage-LDS",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail11scan_by_key21DeviceScanByKeyKernelINS2_10policy_hubIPjN4cuda3std3__45tupleIJfjEEESA_NS6_3__47minimumISA_EEE10Policy1000ES5_N6thrust23THRUST_300102_SM_890_NS12zip_iteratorINS9_IJNSH_10device_ptrIfEENSJ_IjEEEEEEESN_NS0_24ReduceByKeyScanTileStateISA_iLb0EEENS8_13greater_equalIjEESD_NS0_8NullTypeEjSA_jEEvT0_PT9_T1_T2_T3_iT4_T5_T6_T7_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail11scan_by_key21DeviceScanByKeyKernelINS2_10policy_hubIPjN4cuda3std3__45tupleIJfjEEESA_NS6_3__47minimumISA_EEE10Policy1000ES5_N6thrust23THRUST_300102_SM_890_NS12zip_iteratorINS9_IJNSH_10device_ptrIfEENSJ_IjEEEEEEESN_NS0_24ReduceByKeyScanTileStateISA_iLb0EEENS8_13greater_equalIjEESD_NS0_8NullTypeEmSA_jEEvT0_PT9_T1_T2_T3_iT4_T5_T6_T7_"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 15,
+      "checked_faults": 1,
+      "launches": 592,
+      "passed": 516,
+      "percent": 81.39,
+      "modes": {
+        "general": 33,
+        "fixed": 371,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A37-affine-workgroups",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_histogram_histogram256.ptx:_Z23mergeHistogram256KernelPjS_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_histogram_histogram64.ptx:_Z22mergeHistogram64KernelPjS_j"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 15,
+      "checked_faults": 1,
+      "launches": 594,
+      "passed": 518,
+      "percent": 81.7,
+      "modes": {
+        "general": 33,
+        "fixed": 373,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A38-logical-warp-votes",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleVoteIntrinsics_simpleVoteIntrinsics.ptx:_Z14VoteAnyKernel3Pbi"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 15,
+      "checked_faults": 1,
+      "launches": 595,
+      "passed": 519,
+      "percent": 81.86,
+      "modes": {
+        "general": 33,
+        "fixed": 374,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A39-padded-cta-barriers",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_shfl_scan_shfl_scan.ptx:_Z18shfl_intimage_rowsPK5uint4PS_"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 15,
+      "checked_faults": 1,
+      "launches": 596,
+      "passed": 520,
+      "percent": 82.02,
+      "modes": {
+        "general": 33,
+        "fixed": 375,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A40-packed-and-wide-arithmetic",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_EstimatePiInlineP_src_piestimator.ptx:_Z12computeValueIdEvPjP17curandStateXORWOWj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail4scan23DeviceCompactInitKernelINS0_13ScanTileStateIyLb1EEEPmEEvT_iT0_",
+        "cuda-samples_cpp_5_Domain_Specific_NV12toBGRandResize_nv12_resize.ptx:_Z21resizeNV12BatchKernelyyPhiiiiii"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 15,
+      "checked_faults": 1,
+      "launches": 600,
+      "passed": 523,
+      "percent": 82.49,
+      "modes": {
+        "general": 33,
+        "fixed": 378,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A41-exclusive-read-modify-write",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleAtomicIntrinsics_simpleAtomicIntrinsics.ptx:_Z10cas_atomicPi",
+        "cuda-samples_cpp_0_Introduction_simpleAtomicIntrinsics_simpleAtomicIntrinsics.ptx:_Z10max_atomicPi",
+        "cuda-samples_cpp_0_Introduction_systemWideAtomics_systemWideAtomics.ptx:_Z12atomicKernelPi"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 18,
+      "checked_faults": 1,
+      "launches": 603,
+      "passed": 526,
+      "percent": 82.97,
+      "modes": {
+        "general": 33,
+        "fixed": 381,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A42-checked-mipmap-handles",
+      "new": [
+        "cuda-samples_cpp_3_CUDA_Features_bindlessTexture_bindlessTexture_kernel.ptx:_Z8d_renderP6uchar4jjfy"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 18,
+      "checked_faults": 2,
+      "launches": 607,
+      "passed": 527,
+      "percent": 83.12,
+      "modes": {
+        "general": 33,
+        "fixed": 382,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A43-single-thread-lds-counters",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleAttributes_simpleAttributes.ptx:_Z20kernCacheSegmentTestPiiS_ii"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 18,
+      "checked_faults": 2,
+      "launches": 608,
+      "passed": 528,
+      "percent": 83.28,
+      "modes": {
+        "general": 33,
+        "fixed": 383,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A44-binary64-division",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_SingleAsianOptionP_src_pricingengine.ptx:_Z12computeValueIdEvPT_PKS0_PK11AsianOptionIS0_Ejj",
+        "cuda-samples_cpp_3_CUDA_Features_jacobiCudaGraphs_jacobi.ptx:_Z12JacobiMethodPKfPKdfPdS3_S3_"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 19,
+      "checked_faults": 2,
+      "launches": 611,
+      "passed": 530,
+      "percent": 83.6,
+      "modes": {
+        "general": 33,
+        "fixed": 385,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A45-checked-private-arrays",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_EstimatePiInlineQ_src_piestimator.ptx:_Z12computeValueId18curandStateSobol64EvPjPT0_j",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_EstimatePiInlineQ_src_piestimator.ptx:_Z12computeValueIf18curandStateSobol32EvPjPT0_j"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 19,
+      "checked_faults": 4,
+      "launches": 613,
+      "passed": 532,
+      "percent": 83.91,
+      "modes": {
+        "general": 33,
+        "fixed": 387,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A46-toward-zero-fp32-add",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_dct8x8_dct8x8.ptx:_Z27CUDAkernelQuantizationFloatPfi"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 19,
+      "checked_faults": 4,
+      "launches": 615,
+      "passed": 533,
+      "percent": 84.07,
+      "modes": {
+        "general": 33,
+        "fixed": 388,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A47-audited-lds-indirection",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_histogram_histogram64.ptx:_Z17histogram64KernelPjP5uint4j"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 19,
+      "checked_faults": 5,
+      "audited_lds": 1,
+      "launches": 616,
+      "passed": 534,
+      "percent": 84.23,
+      "modes": {
+        "general": 33,
+        "fixed": 389,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A48-bounded-indirect-lds-budget",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort31DeviceRadixSortSingleTileKernelINS1_5radix10policy_hubIfNS0_8NullTypeEyE10Policy1000ELNS0_9SortOrderE0EfS6_yNS1_21identity_decomposer_tEEEvPKT1_PSB_PKT2_PSF_T3_iiT4_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort31DeviceRadixSortSingleTileKernelINS1_5radix10policy_hubIffyE10Policy1000ELNS0_9SortOrderE0EffyNS1_21identity_decomposer_tEEEvPKT1_PSA_PKT2_PSE_T3_iiT4_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort31DeviceRadixSortSingleTileKernelINS1_5radix10policy_hubIfjyE10Policy1000ELNS0_9SortOrderE0EfjyNS1_21identity_decomposer_tEEEvPKT1_PSA_PKT2_PSE_T3_iiT4_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort31DeviceRadixSortSingleTileKernelINS1_5radix10policy_hubIjNS0_8NullTypeEyE10Policy1000ELNS0_9SortOrderE0EjS6_yNS1_21identity_decomposer_tEEEvPKT1_PSB_PKT2_PSF_T3_iiT4_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort31DeviceRadixSortSingleTileKernelINS1_5radix10policy_hubIjjyE10Policy1000ELNS0_9SortOrderE0EjjyNS1_21identity_decomposer_tEEEvPKT1_PSA_PKT2_PSE_T3_iiT4_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort31DeviceRadixSortSingleTileKernelINS1_5radix10policy_hubIjjyE10Policy1000ELNS0_9SortOrderE0EjjyNS1_21identity_decomposer_tEEEvPKT1_PSA_PKT2_PSE_T3_iiT4_"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 19,
+      "checked_faults": 11,
+      "audited_lds": 7,
+      "launches": 626,
+      "passed": 540,
+      "percent": 85.17,
+      "modes": {
+        "general": 33,
+        "fixed": 395,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A49-warp-matrix-epilogues",
+      "new": [
+        "cuda-samples_cpp_3_CUDA_Features_bf16TensorCoreGemm_bf16TensorCoreGemm.ptx:_Z20simple_wmma_bf16gemmP13__nv_bfloat16S0_PfS1_iiiff",
+        "cuda-samples_cpp_3_CUDA_Features_cudaTensorCoreGemm_cudaTensorCoreGemm.ptx:_Z16simple_wmma_gemmP6__halfS0_PfS1_iiiff",
+        "cuda-samples_cpp_3_CUDA_Features_dmmaTensorCoreGemm_dmmaTensorCoreGemm.ptx:_Z16simple_wmma_gemmPdS_S_S_iiidd",
+        "cuda-samples_cpp_3_CUDA_Features_immaTensorCoreGemm_immaTensorCoreGemm.ptx:_Z21simple_wmma_gemm_immaPKhS0_PKiPiiiiii",
+        "cuda-samples_cpp_3_CUDA_Features_tf32TensorCoreGemm_tf32TensorCoreGemm.ptx:_Z20simple_wmma_tf32gemmPfS_S_S_iiiff"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 19,
+      "checked_faults": 11,
+      "audited_lds": 7,
+      "launches": 632,
+      "passed": 545,
+      "percent": 85.96,
+      "modes": {
+        "general": 33,
+        "fixed": 400,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A50-vector-pairs-log2-fp64",
+      "new": [
+        "cuda-samples_cpp_4_CUDA_Libraries_cudaNvSci_imageKernels.ptx:_Z20rgbToGrayscaleKernelPjmm",
+        "cuda-samples_cpp_5_Domain_Specific_BlackScholes_BlackScholes.ptx:_Z15BlackScholesGPUP6float2S0_S0_S0_S0_ffi",
+        "cuda-samples_cpp_8_Platform_Specific_Tegra_nbody_opengles_bodysystemcuda.ptx:_Z15integrateBodiesIdEvPN4vec4IT_E4TypeES4_S4_jjffi"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 19,
+      "checked_faults": 11,
+      "audited_lds": 7,
+      "launches": 635,
+      "passed": 548,
+      "percent": 86.44,
+      "modes": {
+        "general": 33,
+        "fixed": 403,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A51-ftz-and-integral-fp64",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_SingleAsianOptionP_src_pricingengine.ptx:_Z13generatePathsIdEvPT_P17curandStateXORWOWPK11AsianOptionIS0_Ejj",
+        "cuda-samples_cpp_4_CUDA_Libraries_lineOfSight_lineOfSight.ptx:_Z20computeAngles_kernel3RayPfy"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 19,
+      "checked_faults": 11,
+      "audited_lds": 7,
+      "launches": 637,
+      "passed": 550,
+      "percent": 86.75,
+      "modes": {
+        "general": 33,
+        "fixed": 405,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A52-packed-half-arithmetic",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_fp16ScalarProduct_fp16ScalarProduct.ptx:_Z26scalarProductKernel_nativePK7__half2S1_Pfm",
+        "cuda-samples_cpp_0_Introduction_fp16ScalarProduct_fp16ScalarProduct.ptx:_Z30scalarProductKernel_intrinsicsPK7__half2S1_Pfm"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 19,
+      "checked_faults": 11,
+      "audited_lds": 7,
+      "launches": 639,
+      "passed": 552,
+      "percent": 87.07,
+      "modes": {
+        "general": 33,
+        "fixed": 407,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A53-directed-fma-preintegration",
+      "new": [
+        "cuda-samples_cpp_5_Domain_Specific_volumeFiltering_volumeRender_kernel.ptx:_Z14d_preintegrateif10cudaExtentyyy"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 19,
+      "checked_faults": 11,
+      "audited_lds": 7,
+      "launches": 641,
+      "passed": 553,
+      "percent": 87.22,
+      "modes": {
+        "general": 33,
+        "fixed": 408,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A54-separable-texture-addresses-bounded-replay",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_imageDenoising_imageDenoising.ptx:_Z3NLMPjiiffy",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_imageDenoising_imageDenoising.ptx:_Z7NLMdiagPjjjffy",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_sortingNetworks_oddEvenMergeSort.ptx:_Z22oddEvenMergeSortSharedPjS_S_S_jj"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 19,
+      "checked_faults": 11,
+      "audited_lds": 7,
+      "launches": 644,
+      "passed": 556,
+      "percent": 87.7,
+      "modes": {
+        "general": 33,
+        "fixed": 411,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A55-bound-arena-pointer-equality",
+      "new": [
+        "cuda-samples_cpp_5_Domain_Specific_quasirandomGenerator_quasirandomGenerator_kernel.ptx:_Z16inverseCNDKernelPfPjj"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 19,
+      "checked_faults": 11,
+      "audited_lds": 7,
+      "launches": 645,
+      "passed": 557,
+      "percent": 87.85,
+      "modes": {
+        "general": 33,
+        "fixed": 412,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A56-paired-terminal-vote",
+      "new": [
+        "cuda-samples_cpp_3_CUDA_Features_dmabufInterop_dmabufInterop.ptx:_Z19verifyPatternKernelPiiiS_",
+        "cuda-samples_cpp_3_CUDA_Features_graphMemoryNodes_graphMemoryNodes.ptx:_Z11validateGPUPf15negSquareArraysPb"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 4,
+      "exclusive_buffers": 21,
+      "checked_faults": 11,
+      "audited_lds": 7,
+      "launches": 647,
+      "passed": 559,
+      "percent": 88.17,
+      "modes": {
+        "general": 33,
+        "fixed": 414,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A57-checked-gathers-and-masked-scatter",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_Z13getSuccessorsPKjS0_Pjjj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_Z15invalidateLoopsPKjS0_Pjj",
+        "cuda-samples_cpp_5_Domain_Specific_marchingCubes_marchingCubes_kernel.ptx:_Z13compactVoxelsPjS_S_j"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 5,
+      "exclusive_buffers": 21,
+      "checked_faults": 13,
+      "audited_scatters": 1,
+      "audited_lds": 7,
+      "launches": 651,
+      "passed": 562,
+      "percent": 88.64,
+      "modes": {
+        "general": 33,
+        "fixed": 417,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A58-checked-fp32-trigonometry",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_MC_SingleAsianOptionP_src_pricingengine.ptx:_Z13generatePathsIfEvPT_P17curandStateXORWOWPK11AsianOptionIS0_Ejj",
+        "cuda-samples_cpp_5_Domain_Specific_MonteCarloMultiGPU_MonteCarlo_kernel.ptx:_Z27MonteCarloOneBlockPerOptionP17curandStateXORWOWPK13__TOptionDataP14__TOptionValueii"
+      ],
+      "serialized_tickets": 20,
+      "checked_indices": 5,
+      "exclusive_buffers": 21,
+      "checked_faults": 15,
+      "audited_scatters": 1,
+      "audited_lds": 7,
+      "launches": 653,
+      "passed": 564,
+      "percent": 88.96,
+      "modes": {
+        "general": 33,
+        "fixed": 419,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A59-proven-early-return-and-ready-poll",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleAssert_simpleAssert.ptx:_Z18simpleAssertKerneli",
+        "cuda-samples_cpp_0_Introduction_simpleMultiCopy_simpleMultiCopy.ptx:_Z9incKernelPiS_ii",
+        "cuda-samples_cpp_6_Performance_UnifiedMemoryPerf_commonKernels.ptx:_Z20spinWhileLessThanOnePVj"
+      ],
+      "no_effect_launches": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 5,
+      "exclusive_buffers": 22,
+      "checked_faults": 16,
+      "audited_scatters": 1,
+      "audited_lds": 7,
+      "launches": 657,
+      "passed": 567,
+      "percent": 89.43,
+      "modes": {
+        "general": 33,
+        "fixed": 422,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A60-checked-virtual-issue-time",
+      "new": [
+        "cuda-samples_cpp_3_CUDA_Features_graphMemoryFootprint_graphMemoryFootprint.ptx:_Z10clockBlockl",
+        "cuda-samples_cpp_6_Performance_cudaGraphsPerfScaling_cudaGraphPerfScaling.ptx:_Z15waitWithTimeoutxPbPxPVi",
+        "cuda-samples_cpp_6_Performance_cudaGraphsPerfScaling_cudaGraphPerfScaling.ptx:_Z5delayx"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 5,
+      "exclusive_buffers": 23,
+      "checked_faults": 19,
+      "audited_scatters": 1,
+      "audited_lds": 7,
+      "launches": 663,
+      "passed": 570,
+      "percent": 89.91,
+      "modes": {
+        "general": 33,
+        "fixed": 425,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A61-reconverge-loop-latches",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_shfl_scan_shfl_scan.ptx:_Z18shfl_vertical_shflPjii"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 5,
+      "exclusive_buffers": 23,
+      "checked_faults": 19,
+      "audited_scatters": 1,
+      "audited_lds": 7,
+      "launches": 664,
+      "passed": 571,
+      "percent": 90.06,
+      "modes": {
+        "general": 33,
+        "fixed": 426,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A62-bounded-index-loops",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_Z18getRepresentativesPKjPjj",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail10merge_sort30DeviceMergeSortPartitionKernelIN6thrust23THRUST_300102_SM_890_NS12zip_iteratorIN4cuda3std3__45tupleIJNS5_10device_ptrIjEESC_EEEEEjNS9_4lessINSA_IJjjEEEEESG_EEvbT_PT2_T0_SL_PSL_T1_SL_i",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail10merge_sort30DeviceMergeSortPartitionKernelIN6thrust23THRUST_300102_SM_890_NS12zip_iteratorIN4cuda3std3__45tupleIJNS5_10device_ptrIjEESC_EEEEEmNS9_4lessINSA_IJjjEEEEESG_EEvbT_PT2_T0_SL_PSL_T1_SL_i"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 23,
+      "checked_faults": 22,
+      "audited_scatters": 1,
+      "audited_lds": 7,
+      "launches": 667,
+      "passed": 574,
+      "percent": 90.54,
+      "modes": {
+        "general": 33,
+        "fixed": 429,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A63-warp-scoped-indirect-lds",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail10merge_sort30DeviceMergeSortBlockSortKernelINS2_10policy_hubIN6thrust23THRUST_300102_SM_890_NS12zip_iteratorIN4cuda3std3__45tupleIJNS6_10device_ptrIjEESD_EEEEEE9Policy600ESF_PNS0_8NullTypeESF_SJ_jNSA_4lessINSB_IJjjEEEEESL_SI_NS2_11VSMemHelperEEEvbT0_T1_T2_T3_T4_PT6_PT7_T5_NS1_7vsmem_tE",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail10merge_sort30DeviceMergeSortBlockSortKernelINS2_10policy_hubIN6thrust23THRUST_300102_SM_890_NS12zip_iteratorIN4cuda3std3__45tupleIJNS6_10device_ptrIjEESD_EEEEEE9Policy600ESF_PNS0_8NullTypeESF_SJ_mNSA_4lessINSB_IJjjEEEEESL_SI_NS2_11VSMemHelperEEEvbT0_T1_T2_T3_T4_PT6_PT7_T5_NS1_7vsmem_tE"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 23,
+      "checked_faults": 24,
+      "audited_scatters": 1,
+      "audited_lds": 9,
+      "launches": 669,
+      "passed": 576,
+      "percent": 90.85,
+      "modes": {
+        "general": 33,
+        "fixed": 431,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A64-recursive-interval-oracle",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_interval_interval.ptx:_Z20test_interval_newtonIdEvP12interval_gpuIT_EPiS2_i"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 23,
+      "checked_faults": 24,
+      "audited_scatters": 1,
+      "audited_lds": 9,
+      "launches": 672,
+      "passed": 577,
+      "percent": 91.01,
+      "modes": {
+        "general": 33,
+        "fixed": 432,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A65-guarded-static-loops",
+      "new": [
+        "cuda-samples_cpp_5_Domain_Specific_Mandelbrot_Mandelbrot_cuda.ptx:_Z11Mandelbrot1IdEvP6uchar4iiiT_S2_S2_S2_S2_S0_iiiib",
+        "cuda-samples_cpp_5_Domain_Specific_Mandelbrot_Mandelbrot_cuda.ptx:_Z11Mandelbrot1IfEvP6uchar4iiiT_S2_S2_S2_S2_S0_iiiib",
+        "cuda-samples_cpp_5_Domain_Specific_Mandelbrot_Mandelbrot_cuda.ptx:_Z13MandelbrotDS1P6uchar4iiifffffffS_iiiib"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 26,
+      "checked_faults": 24,
+      "audited_scatters": 1,
+      "audited_lds": 9,
+      "launches": 675,
+      "passed": 580,
+      "percent": 91.48,
+      "modes": {
+        "general": 33,
+        "fixed": 435,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A66-runtime-texture-coordinates",
+      "new": [
+        "cuda-samples_cpp_5_Domain_Specific_HSOpticalFlow_flowCUDA.ptx:_Z13WarpingKerneliiiPKfS0_Pfy",
+        "cuda-samples_cpp_5_Domain_Specific_marchingCubes_marchingCubes_kernel.ptx:_Z13classifyVoxelPjS_Ph5uint3S1_S1_j6float3fyy",
+        "cuda-samples_cpp_5_Domain_Specific_volumeFiltering_volumeFilter_kernel.ptx:_Z18d_filter_surface3dif10cudaExtentyy"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 26,
+      "checked_faults": 26,
+      "audited_scatters": 1,
+      "audited_lds": 9,
+      "launches": 678,
+      "passed": 583,
+      "percent": 91.96,
+      "modes": {
+        "general": 33,
+        "fixed": 438,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A67-nested-masked-merge",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail10merge_sort26DeviceMergeSortMergeKernelINS2_10policy_hubIN6thrust23THRUST_300102_SM_890_NS12zip_iteratorIN4cuda3std3__45tupleIJNS6_10device_ptrIjEESD_EEEEEE9Policy600ESF_PNS0_8NullTypeESF_SJ_jNSA_4lessINSB_IJjjEEEEESL_SI_NS2_11VSMemHelperEEEvbT2_T3_T4_PT6_PT7_T5_PSQ_SQ_NS1_7vsmem_tE",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail10merge_sort26DeviceMergeSortMergeKernelINS2_10policy_hubIN6thrust23THRUST_300102_SM_890_NS12zip_iteratorIN4cuda3std3__45tupleIJNS6_10device_ptrIjEESD_EEEEEE9Policy600ESF_PNS0_8NullTypeESF_SJ_mNSA_4lessINSB_IJjjEEEEESL_SI_NS2_11VSMemHelperEEEvbT2_T3_T4_PT6_PT7_T5_PSQ_SQ_NS1_7vsmem_tE"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 26,
+      "checked_faults": 28,
+      "audited_scatters": 1,
+      "audited_lds": 11,
+      "launches": 680,
+      "passed": 585,
+      "percent": 92.27,
+      "modes": {
+        "general": 33,
+        "fixed": 440,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A68-bounded-early-exit-rays",
+      "new": [
+        "cuda-samples_cpp_5_Domain_Specific_volumeFiltering_volumeRender_kernel.ptx:_Z15d_render_preintPjjjffffyyyf",
+        "cuda-samples_cpp_5_Domain_Specific_volumeFiltering_volumeRender_kernel.ptx:_Z16d_render_regularPjjjffffyyyf",
+        "cuda-samples_cpp_5_Domain_Specific_volumeFiltering_volumeRender_kernel.ptx:_Z19d_render_preint_offPjjjffffyyyf",
+        "cuda-samples_cpp_5_Domain_Specific_volumeRender_volumeRender_kernel.ptx:_Z8d_renderPjjjffffyy"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 30,
+      "checked_faults": 32,
+      "audited_scatters": 1,
+      "audited_lds": 11,
+      "launches": 684,
+      "passed": 589,
+      "percent": 92.9,
+      "modes": {
+        "general": 33,
+        "fixed": 444,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A69-checked-vector-scatter",
+      "new": [
+        "cuda-samples_cpp_5_Domain_Specific_marchingCubes_marchingCubes_kernel.ptx:_Z17generateTrianglesP6float4S0_PjS1_5uint3S2_S2_6float3fjjyy",
+        "cuda-samples_cpp_5_Domain_Specific_marchingCubes_marchingCubes_kernel.ptx:_Z18generateTriangles2P6float4S0_PjS1_Ph5uint3S3_S3_6float3fjjyyy"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 32,
+      "checked_faults": 34,
+      "audited_scatters": 3,
+      "audited_lds": 13,
+      "launches": 686,
+      "passed": 591,
+      "percent": 93.22,
+      "modes": {
+        "general": 33,
+        "fixed": 446,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A70-isolated-module-objects",
+      "new": [
+        "cuda-samples_cpp_3_CUDA_Features_newdelete_newdelete.ptx:_Z12vectorCreatePP9ContainerIiEi",
+        "cuda-samples_cpp_3_CUDA_Features_newdelete_newdelete.ptx:_Z13containerFillPP9ContainerIiE",
+        "cuda-samples_cpp_3_CUDA_Features_newdelete_newdelete.ptx:_Z15containerDeletePP9ContainerIiE",
+        "cuda-samples_cpp_3_CUDA_Features_newdelete_newdelete.ptx:_Z16containerConsumePP9ContainerIiEPi"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 36,
+      "checked_faults": 38,
+      "audited_scatters": 3,
+      "audited_lds": 13,
+      "launches": 694,
+      "passed": 595,
+      "percent": 93.85,
+      "modes": {
+        "general": 33,
+        "fixed": 450,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A71-tagged-object-storage",
+      "new": [
+        "cuda-samples_cpp_3_CUDA_Features_newdelete_newdelete.ptx:_Z12placementNewPi",
+        "cuda-samples_cpp_3_CUDA_Features_newdelete_newdelete.ptx:_Z13complexVectorPi"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 38,
+      "checked_faults": 40,
+      "audited_scatters": 3,
+      "audited_lds": 15,
+      "launches": 698,
+      "passed": 597,
+      "percent": 94.16,
+      "modes": {
+        "general": 33,
+        "fixed": 452,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A72-audited-warp-atomics",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort29DeviceRadixSortOnesweepKernelINS1_5radix10policy_hubIfNS0_8NullTypeEyE10Policy1000ELNS0_9SortOrderE0EfS6_yiiNS1_21identity_decomposer_tEEEvPT5_SC_PT3_PKSD_PT1_PKSH_PT2_PKSL_T4_iiT6_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort29DeviceRadixSortOnesweepKernelINS1_5radix10policy_hubIffyE10Policy1000ELNS0_9SortOrderE0EffyiiNS1_21identity_decomposer_tEEEvPT5_SB_PT3_PKSC_PT1_PKSG_PT2_PKSK_T4_iiT6_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort29DeviceRadixSortOnesweepKernelINS1_5radix10policy_hubIfjyE10Policy1000ELNS0_9SortOrderE0EfjyiiNS1_21identity_decomposer_tEEEvPT5_SB_PT3_PKSC_PT1_PKSG_PT2_PKSK_T4_iiT6_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort29DeviceRadixSortOnesweepKernelINS1_5radix10policy_hubIjNS0_8NullTypeEyE10Policy1000ELNS0_9SortOrderE0EjS6_yiiNS1_21identity_decomposer_tEEEvPT5_SC_PT3_PKSD_PT1_PKSH_PT2_PKSL_T4_iiT6_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_radixSortThrust_radixSortThrust.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort29DeviceRadixSortOnesweepKernelINS1_5radix10policy_hubIjjyE10Policy1000ELNS0_9SortOrderE0EjjyiiNS1_21identity_decomposer_tEEEvPT5_SB_PT3_PKSC_PT1_PKSG_PT2_PKSK_T4_iiT6_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail10radix_sort29DeviceRadixSortOnesweepKernelINS1_5radix10policy_hubIjjyE10Policy1000ELNS0_9SortOrderE0EjjyiiNS1_21identity_decomposer_tEEEvPT5_SB_PT3_PKSC_PT1_PKSG_PT2_PKSK_T4_iiT6_"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 44,
+      "checked_faults": 46,
+      "audited_scatters": 9,
+      "audited_lds": 21,
+      "launches": 704,
+      "passed": 603,
+      "percent": 95.11,
+      "modes": {
+        "general": 33,
+        "fixed": 458,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A73-dynamic-warp-partitions",
+      "new": [
+        "cuda-samples_cpp_3_CUDA_Features_binaryPartitionCG_binaryPartitionCG.ptx:_Z20oddEvenCountAndSumCGPiS_S_j",
+        "cuda-samples_cpp_3_CUDA_Features_warpAggregatedAtomicsCG_warpAggregatedAtomicsCG.ptx:_Z10filter_arrPiS_PKii",
+        "cuda-samples_cpp_3_CUDA_Features_warpAggregatedAtomicsCG_warpAggregatedAtomicsCG.ptx:_Z12mapToBucketsPKiPiS1_ii",
+        "cuda-samples_cpp_3_CUDA_Features_warpAggregatedAtomicsCG_warpAggregatedAtomicsCG.ptx:_Z25calculateMaxInEachBucketsPKiS0_Piii"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 48,
+      "checked_faults": 50,
+      "audited_scatters": 13,
+      "audited_lds": 21,
+      "launches": 708,
+      "passed": 607,
+      "percent": 95.74,
+      "modes": {
+        "general": 33,
+        "fixed": 462,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A74-single-cta-grid-sync",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_reductionMultiBlockCG_reductionMultiBlockCG.ptx:reduceSinglePassMultiBlockCG"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 49,
+      "checked_faults": 51,
+      "audited_scatters": 13,
+      "audited_lds": 21,
+      "launches": 709,
+      "passed": 608,
+      "percent": 95.9,
+      "modes": {
+        "general": 33,
+        "fixed": 463,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A75-guarded-strided-copy-loops",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail13unique_by_key28DeviceUniqueByKeySweepKernelINS2_10policy_hubIjiE10Policy1000EN6thrust23THRUST_300102_SM_890_NS10device_ptrIjEENS8_17counting_iteratorIiNS8_11use_defaultESC_SC_NS8_18compile_time_valueILi1EEEEENS8_16discard_iteratorISC_EESA_PjNS0_13ScanTileStateIjLb1EEEN4cuda3std3__48equal_toIjEEjNS2_11VSMemHelperEEEvT0_T1_T2_T3_T4_T5_T6_T7_iNS1_7vsmem_tE",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail13unique_by_key28DeviceUniqueByKeySweepKernelINS2_10policy_hubIjiE10Policy1000EN6thrust23THRUST_300102_SM_890_NS10device_ptrIjEENS8_17counting_iteratorIiNS8_11use_defaultESC_SC_NS8_18compile_time_valueILi1EEEEENS8_16discard_iteratorISC_EESA_PmNS0_13ScanTileStateIyLb1EEEN4cuda3std3__48equal_toIjEEyNS2_11VSMemHelperEEEvT0_T1_T2_T3_T4_T5_T6_T7_iNS1_7vsmem_tE"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 6,
+      "exclusive_buffers": 49,
+      "checked_faults": 53,
+      "audited_scatters": 13,
+      "audited_lds": 23,
+      "launches": 711,
+      "passed": 610,
+      "percent": 96.21,
+      "modes": {
+        "general": 33,
+        "fixed": 465,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A76-checked-snapshot-updates",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_Z12removeCyclesPjj"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 7,
+      "exclusive_buffers": 50,
+      "checked_faults": 54,
+      "audited_scatters": 14,
+      "audited_lds": 23,
+      "launches": 713,
+      "passed": 611,
+      "percent": 96.37,
+      "modes": {
+        "general": 33,
+        "fixed": 466,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A77-split-buffer-bitonic-exchange",
+      "new": [
+        "cuda-samples_cpp_3_CUDA_Features_cdpAdvancedQuicksort_cdpBitonicSort.ptx:_Z15big_bitonicsortPjS_S_jj"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 7,
+      "exclusive_buffers": 50,
+      "checked_faults": 55,
+      "audited_scatters": 14,
+      "audited_lds": 23,
+      "launches": 714,
+      "passed": 612,
+      "percent": 96.53,
+      "modes": {
+        "general": 33,
+        "fixed": 467,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A78-reconverged-register-tiles",
+      "new": [
+        "cuda-samples_cpp_5_Domain_Specific_binomialOptions_binomialOptions_kernel.ptx:_Z21binomialOptionsKernelv"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 7,
+      "exclusive_buffers": 50,
+      "checked_faults": 55,
+      "audited_scatters": 14,
+      "audited_lds": 23,
+      "launches": 715,
+      "passed": 613,
+      "percent": 96.69,
+      "modes": {
+        "general": 33,
+        "fixed": 468,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A79-checked-module-publication",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_FunctionPointers_FunctionPointers_kernels.ptx:_Z11SobelSharedP6uchar4tssssfiPFhhfEy"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 7,
+      "exclusive_buffers": 51,
+      "checked_faults": 56,
+      "audited_scatters": 14,
+      "audited_lds": 23,
+      "launches": 718,
+      "passed": 614,
+      "percent": 96.85,
+      "modes": {
+        "general": 33,
+        "fixed": 469,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A80-segmented-LDS-and-constant-gathers",
+      "new": [
+        "cuda-samples_cpp_5_Domain_Specific_dxtc_dxtc.ptx:_Z8compressPKjS0_P5uint2i"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 7,
+      "exclusive_buffers": 51,
+      "checked_faults": 57,
+      "audited_scatters": 15,
+      "audited_lds": 24,
+      "launches": 719,
+      "passed": 615,
+      "percent": 97.0,
+      "modes": {
+        "general": 33,
+        "fixed": 470,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A81-guarded-convergence",
+      "new": [
+        "cuda-samples_cpp_4_CUDA_Libraries_conjugateGradientMultiBlockCG_conjugateGradientMultiBlockCG.ptx:gpuConjugateGradient",
+        "cuda-samples_cpp_4_CUDA_Libraries_conjugateGradientMultiDeviceCG_conjugateGradientMultiDeviceCG.ptx:multiGpuConjugateGradient"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 7,
+      "exclusive_buffers": 53,
+      "checked_faults": 59,
+      "audited_scatters": 15,
+      "audited_lds": 24,
+      "launches": 721,
+      "passed": 617,
+      "percent": 97.32,
+      "modes": {
+        "general": 33,
+        "fixed": 472,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A82-guarded-tiled-compaction",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_segmentationTreeThrust_segmentationTree.ptx:_ZN3cub17CUB_300102_SM_8906detail6select23DeviceSelectSweepKernelINS2_10policy_hubIjjiLb0ELNS0_10SelectImplE0EE10Policy1000EN6thrust23THRUST_300102_SM_890_NS17counting_iteratorIjNS9_11use_defaultESB_SB_NS9_18compile_time_valueILi1EEEEENS9_10device_ptrIjEESG_PlNS0_13ScanTileStateIiLb1EEEN4cuda3std3__48identityENS0_8NullTypeEiNS2_19streaming_context_tIlLb1EEELS5_0EEEvT0_T1_T2_T3_T4_T5_T6_T7_iT8_NS1_7vsmem_tE"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 7,
+      "exclusive_buffers": 53,
+      "checked_faults": 60,
+      "audited_scatters": 16,
+      "audited_lds": 25,
+      "launches": 725,
+      "passed": 618,
+      "percent": 97.48,
+      "modes": {
+        "general": 33,
+        "fixed": 473,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A83-checked-branch-profiles",
+      "new": [
+        "cuda-samples_cpp_2_Concepts_and_Techniques_eigenvalues_bisect_large.ptx:_Z17bisectKernelLargePfS_jffjjfPjS0_S_S_S0_S_S_S0_S0_S0_S0_",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_eigenvalues_bisect_large.ptx:_Z30bisectKernelLarge_OneIntervalsPfS_jjS_S_Pjf",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_eigenvalues_bisect_large.ptx:_Z31bisectKernelLarge_MultIntervalsPfS_jPjS0_S_S_S0_S0_S_S0_f",
+        "cuda-samples_cpp_2_Concepts_and_Techniques_eigenvalues_bisect_small.ptx:_Z12bisectKernelPfS_jS_S_PjS0_ffjjf"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 7,
+      "exclusive_buffers": 53,
+      "checked_faults": 64,
+      "audited_scatters": 17,
+      "audited_lds": 27,
+      "launches": 729,
+      "passed": 622,
+      "percent": 98.11,
+      "modes": {
+        "general": 33,
+        "fixed": 473,
+        "profiled": 4,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A84-proven-staging-elimination",
+      "new": [
+        "cuda-samples_cpp_3_CUDA_Features_bf16TensorCoreGemm_bf16TensorCoreGemm.ptx:_Z16compute_bf16gemmPK13__nv_bfloat16S1_PKfPfff",
+        "cuda-samples_cpp_3_CUDA_Features_bf16TensorCoreGemm_bf16TensorCoreGemm.ptx:_Z27compute_bf16gemm_async_copyPK13__nv_bfloat16S1_PKfPfff",
+        "cuda-samples_cpp_3_CUDA_Features_cudaTensorCoreGemm_cudaTensorCoreGemm.ptx:_Z12compute_gemmPK6__halfS1_PKfPfff",
+        "cuda-samples_cpp_3_CUDA_Features_dmmaTensorCoreGemm_dmmaTensorCoreGemm.ptx:_Z13compute_dgemmPKdS0_S0_Pddd",
+        "cuda-samples_cpp_3_CUDA_Features_dmmaTensorCoreGemm_dmmaTensorCoreGemm.ptx:_Z24compute_dgemm_async_copyPKdS0_S0_Pddd",
+        "cuda-samples_cpp_3_CUDA_Features_dmmaTensorCoreGemm_dmmaTensorCoreGemm.ptx:_Z27compute_dgemm_cg_async_copyPKdS0_S0_Pddd",
+        "cuda-samples_cpp_3_CUDA_Features_immaTensorCoreGemm_immaTensorCoreGemm.ptx:_Z17compute_gemm_immaPKhS0_PKiPiii",
+        "cuda-samples_cpp_3_CUDA_Features_tf32TensorCoreGemm_tf32TensorCoreGemm.ptx:_Z16compute_tf32gemmPKfS0_S0_Pfff",
+        "cuda-samples_cpp_3_CUDA_Features_tf32TensorCoreGemm_tf32TensorCoreGemm.ptx:_Z27compute_tf32gemm_async_copyPKfS0_S0_Pfff"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 7,
+      "exclusive_buffers": 53,
+      "checked_faults": 64,
+      "audited_scatters": 17,
+      "audited_lds": 27,
+      "launches": 738,
+      "passed": 631,
+      "percent": 99.53,
+      "modes": {
+        "general": 33,
+        "fixed": 482,
+        "profiled": 4,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    },
+    {
+      "step": "A85-audited-split-barriers",
+      "new": [
+        "cuda-samples_cpp_3_CUDA_Features_globalToShmemAsyncCopy_globalToShmemAsyncCopy.ptx:_Z37MatrixMulAsyncCopyLargeChunkAWBarrierILi16EEvPfPKfS2_ii",
+        "cuda-samples_cpp_3_CUDA_Features_globalToShmemAsyncCopy_globalToShmemAsyncCopy.ptx:_Z39MatrixMulAsyncCopyMultiStageSharedStateILi16EEvPfPKfS2_ii"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 7,
+      "exclusive_buffers": 54,
+      "checked_faults": 64,
+      "audited_scatters": 17,
+      "audited_lds": 27,
+      "launches": 743,
+      "passed": 633,
+      "percent": 99.84,
+      "modes": {
+        "general": 33,
+        "fixed": 482,
+        "profiled": 4,
+        "rendezvous": 12,
+        "zero_fill": 100,
+        "split": 2
+      }
+    },
+    {
+      "step": "A86-bound-arena-addresses",
+      "new": [
+        "cuda-samples_cpp_0_Introduction_simpleAWBarrier_simpleAWBarrier.ptx:_Z28normVecByDotProductAWBarrierPfS_Pdi"
+      ],
+      "no_effect_launches": 3,
+      "virtual_clocks": 3,
+      "serialized_tickets": 20,
+      "checked_indices": 7,
+      "exclusive_buffers": 55,
+      "checked_faults": 65,
+      "audited_scatters": 17,
+      "audited_lds": 27,
+      "launches": 744,
+      "passed": 634,
+      "percent": 100.0,
+      "modes": {
+        "general": 33,
+        "fixed": 482,
+        "split": 3,
+        "profiled": 4,
+        "rendezvous": 12,
+        "zero_fill": 100
+      }
+    }
+  ],
+  "latest": {
+    "no_effect_launches": 3,
+    "virtual_clocks": 3,
+    "serialized_tickets": 20,
+    "checked_indices": 7,
+    "exclusive_buffers": 55,
+    "checked_faults": 65,
+    "audited_scatters": 17,
+    "audited_lds": 27,
+    "launches": 744,
+    "passed": 634,
+    "percent": 100.0,
+    "modes": {
+      "general": 33,
+      "fixed": 482,
+      "split": 3,
+      "profiled": 4,
+      "rendezvous": 12,
+      "zero_fill": 100
+    },
+    "first_rejections": {}
+  },
+  "supplemental_checks": {
+    "21bab1111256e48a31129179d0567648d69b10f52ca0a424a24fdad162ba7ce6": "747d5a918f87e658a465155d0c7b44faa0984cf083ed1639c39fe97161acaf72",
+    "e6ade4373904a50d4a9f74805dc7fe0a11fe759f8efa2539d2661b9657e7e901": "97c79b043a744a3f67030fec77985fa3285930ca9ada10b9c441875786a7a506",
+    "60d002a4a5330005a1911acbdcf97ebd168200b4876234a9c04f7d5632bd7caf": "416c4aa1935f084d64102a1a062f589f87a846dad7effc6e84cc56383dcde000",
+    "670d0c449fdf76886de0643108c5901c0316ea781604762b52fb031ca8b1cdd8": "f18bff4f26d905d1ac9d2d2e903fe1c277e7e316f442ad1bc8d8a3371d3be068",
+    "94ba879fb7e37d5ab3927eef5980f497bbaf8c36fbf1aeb2a7f9b5a69e30f525": "830082dc8187e534e8e087add26309d75cc28b7ac63d44ea312225db56e55c1d",
+    "883472c172bce8eb098fae8a83bdfd564ab6cf43def2c872f13cf04b4610bb3a": "780517cb9475e4f1a8280bc48be36dcaaf68c309a09decb3b57ff4cb60059305",
+    "2978ac939cc7fbb5f544599172a3b4584fe15230ee7b25dbd4ebf26298bcde19": "6e5fade382d142840e77f8a209f42ae34b2a617b9904aa1a638b78a37c4b8cff",
+    "22dfcce5dd67395cb36a26d2e1c2d9b59a2952f9c54da0cd7e5356bdc52ee8f3": "e54e675d5b795bd0670280f53618afd5975bbc3755d45d9ec2998179f29010b4",
+    "6a7e9c5a55de609539587b77f20367c3b8c52bf7b8126813456ba9b913c30cfd": "6b5c96f7f96c9978ac7de157e24fe9014ebb45045513a07c7c7c776d520706f9",
+    "b373b8cc446876d6970e19aa30c2c6f4340067c4809bcc3a885c37a4c7ad9f7a": "6b5c96f7f96c9978ac7de157e24fe9014ebb45045513a07c7c7c776d520706f9",
+    "612de3618a7145b7079760509342a26c0a1224b3f54c0ac568f15b61b2dbd6d1": "cc679c854eeabcf7ad75d889cc068df3d7b181c1fc0c3d06a2923a630f72d56c",
+    "07a335a73cd17bc9cdfa49c94b65db29d3273126fcf2f6a49393ce5fe90cacf5": "76839ceeff6ec00fd0884a78d2846ffbd2439a052f73c73547a201e7bf9ac3f4",
+    "8d2d9f369757e4859f50c1b118d818c9b890b6c7074e9def854ea97f94fe0743": "76839ceeff6ec00fd0884a78d2846ffbd2439a052f73c73547a201e7bf9ac3f4",
+    "d7ca43ef2e3a13d9665685494ab2c931d2c20080627ee6b60bca1551e699653c": "e80267952518726cfdd625ce69557b772e7b0117f906c37b79a6574e97a15adf"
+  }
+}

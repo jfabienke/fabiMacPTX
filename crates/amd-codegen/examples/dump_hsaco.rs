@@ -1,26 +1,39 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Emits native `gfx942` HSACO V5 objects into a target directory so external tools
-//! (`llvm-readelf`, `llvm-objdump`) and the AMD08 MI300X qualification suite can inspect and run
+//! Emits native `gfx942` or `gfx950` HSACO V5 objects into a target directory so external tools
+//! (`llvm-readelf`, `llvm-objdump`) and the AMD08 qualification suite can inspect and run
 //! them without requiring a Rust toolchain on the target GPU host.
 //!
 //! Usage:
-//!   dump_hsaco [OUT_DIR] [--block-x 128] [--manifest]
+//!   dump_hsaco [OUT_DIR] [--target gfx942|gfx950] [--block-x 128] [--manifest]
 
 use std::path::PathBuf;
 
 use amd_codegen::{SumSchedule, compile_copy_u32, compile_minimal_exit, compile_sum};
 use amd_isa::AmdTarget;
-use kir::builder::{SubgroupSum, SubgroupWidth};
+use kir::builder::{KernelBuilder, SubgroupSum, SubgroupWidth};
 
-fn parse_args() -> (PathBuf, u32, bool) {
+fn parse_args() -> (PathBuf, u32, bool, AmdTarget, bool, bool) {
+    let mut target = AmdTarget::mi300x();
     let mut args = std::env::args().skip(1);
     let mut out_dir = PathBuf::from("/tmp/amd-native-hsaco");
     let mut block_x: u32 = 128;
     let mut write_manifest = false;
+    let mut pointwise = false;
+    let mut vectorized = false;
     let mut saw_positional = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--target" => {
+                target = match args.next().as_deref() {
+                    Some("gfx942") => AmdTarget::mi300x(),
+                    Some("gfx950") => AmdTarget::mi350x(),
+                    _ => {
+                        eprintln!("--target requires gfx942 or gfx950");
+                        std::process::exit(2);
+                    }
+                };
+            }
             "--block-x" => {
                 let Some(val) = args.next() else {
                     eprintln!("--block-x requires an integer argument");
@@ -34,6 +47,8 @@ fn parse_args() -> (PathBuf, u32, bool) {
                     }
                 };
             }
+            "--vectorized" => vectorized = true,
+            "--pointwise" => pointwise = true,
             "--manifest" => {
                 write_manifest = true;
             }
@@ -47,17 +62,23 @@ fn parse_args() -> (PathBuf, u32, bool) {
             }
         }
     }
-    (out_dir, block_x, write_manifest)
+    (
+        out_dir,
+        block_x,
+        write_manifest,
+        target,
+        pointwise,
+        vectorized,
+    )
 }
 
 fn main() {
-    let (out_dir, block_x, write_manifest) = parse_args();
+    let (out_dir, block_x, write_manifest, target, pointwise, vectorized) = parse_args();
     if let Err(e) = std::fs::create_dir_all(&out_dir) {
         eprintln!("mkdir failed: {e}");
         std::process::exit(1);
     }
 
-    let target = AmdTarget::mi300x();
     let plan32 = match SubgroupSum::plan(SubgroupWidth::Logical32, 64, block_x) {
         Ok(p) => p,
         Err(e) => {
@@ -73,13 +94,14 @@ fn main() {
         }
     };
 
+    let cpu = target.arch().processor();
     let suffix = if block_x == 128 {
-        "gfx942.hsaco".to_owned()
+        format!("{cpu}.hsaco")
     } else {
-        format!("b{block_x}_gfx942.hsaco")
+        format!("b{block_x}_{cpu}.hsaco")
     };
 
-    let cases = [
+    let mut cases = vec![
         (
             format!("exit_{suffix}"),
             "exit",
@@ -118,6 +140,69 @@ fn main() {
         ),
     ];
 
+    if pointwise || vectorized {
+        for (name, wide_name) in [
+            ("copy", "copy_x4"),
+            ("accumulate", "accumulate_x4"),
+            ("select", "select_x4"),
+        ] {
+            let mut b = KernelBuilder::new(name);
+            let x = b.input::<u32>("x");
+            let y = b.inout::<u32>("y");
+            let i = b.global_id_x_i32();
+            let a = b.load(x, i);
+            let out = if name == "copy" {
+                a
+            } else if name == "accumulate" {
+                let v = b.load(y, i);
+                b.add(a, v)
+            } else {
+                let one = b.constant(1u32);
+                let zero = b.constant(0u32);
+                let odd = b.and_u32(a, one);
+                let three = b.constant(3u32);
+                let product = b.mul(a, three);
+                let seven = b.constant(7u32);
+                let even = b.add(product, seven);
+                let mask = b.constant(0x9e37_79b9u32);
+                let other = b.xor_u32(a, mask);
+                b.select_eq_u32(odd, zero, even, other)
+            };
+            b.store(y, i, out);
+            let kernel = b.finish().unwrap_or_else(|e| {
+                eprintln!("{name}: {e}");
+                std::process::exit(1)
+            });
+            if vectorized {
+                let art = amd_codegen::compile_for_u32_launch(
+                    &kernel,
+                    target,
+                    block_x,
+                    block_x as usize * 4,
+                    16,
+                )
+                .and_then(|(a, _)| {
+                    if a.contract().elements_per_work_item == 4 {
+                        Ok(a)
+                    } else {
+                        Err(amd_codegen::CodegenError::new(
+                            "lower",
+                            "expected wide artifact",
+                        ))
+                    }
+                });
+                cases.push((format!("{wide_name}_{suffix}"), wide_name, 0, art));
+            }
+            if pointwise && name != "copy" {
+                cases.push((
+                    format!("{name}_{suffix}"),
+                    name,
+                    0,
+                    amd_codegen::compile_verified_kernel(&kernel, target, block_x),
+                ));
+            }
+        }
+    }
     let mut manifest_entries = Vec::new();
     for (fname, kind, logical_w, res) in cases {
         let art = match res {
@@ -158,6 +243,7 @@ fn main() {
                 "      \"entry\": \"{entry}\",\n",
                 "      \"target_id\": \"{target_id}\",\n",
                 "      \"block_x\": {block_x},\n",
+                "      \"elements_per_work_item\": {elements},\n",
                 "      \"logical_width\": {logical_w},\n",
                 "      \"physical_width\": {phys_w},\n",
                 "      \"elf_bytes\": {elf_b},\n",
@@ -180,6 +266,7 @@ fn main() {
             entry = info.entry_name,
             target_id = target.target_id(),
             block_x = block_x,
+            elements = art.contract().elements_per_work_item,
             logical_w = logical_w,
             phys_w = target.wave_size(),
             elf_b = art.hsaco_bytes().len(),

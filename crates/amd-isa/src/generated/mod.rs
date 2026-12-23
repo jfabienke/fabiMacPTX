@@ -3,6 +3,7 @@
 // Source data derived from AMD Machine-Readable ISA XML (MIT License, release 2026-02-20, schema 1.1.1).
 
 pub mod cdna3;
+pub mod cdna4;
 pub mod rdna4;
 
 pub const GENERATOR_VERSION: &str = "amd-isa-gen-0.1.0";
@@ -10,6 +11,8 @@ pub const SOURCE_RELEASE_DATE: &str = "2026-02-20";
 pub const SOURCE_SCHEMA_VERSION: &str = "1.1.1";
 pub const CDNA3_XML_SHA256: &str =
     "af24feb95c9230a87f694c814b0035e7448a57f8503b059f0282dba1e5f20d9c";
+pub const CDNA4_XML_SHA256: &str =
+    "bb2a96f3db5c67d7c9b90e34559045c272f3536acdb03d16bc455f2f5b0a1597";
 pub const RDNA4_XML_SHA256: &str =
     "f8a290c8471e26a1071b08b61a33e4d9efa46ec6cedcdb8e5ba57d7969b60692";
 

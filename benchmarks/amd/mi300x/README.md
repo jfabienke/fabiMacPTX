@@ -1,9 +1,157 @@
-# AMD08 — MI300X (`gfx942`) Hardware Qualification Suite
+# AMD08 — MI300X and MI350X hardware qualification
 
-Self-contained MI300X hardware qualification and benchmarking harness for the native zero-LLVM
-Rust AMD backend (`crates/amd-isa` + `crates/amd-codegen`). Runs directly on any Linux ROCm
-MI300X host (such as a RunPod MI300X pod) with stock Python 3 and ROCm/HIP—**no Rust toolchain
-is required on the rented GPU instance**.
+Use the [single-MI350X campaign](campaign.md) for a paired replay of the
+original and current compilers, all 742 corpus comparisons and structured
+C0–C5 benchmarks. The offline rehearsal covers 4,748 timing records.
+
+For [C0–C5 automatic composition](results/gfx950-composition-2026-12-21/README.md),
+use `composition.py package` to export the vector-add and SAXPY comparison
+suite. The two-input HIP runner emits measured-mode evidence on MI350X.
+[Import and recheck persistent decisions](../../../docs/amd-auto-composition.md#persistent-decisions)
+on the consuming build.
+
+For the [744-case MI350X CUDA Samples replay](results/mi350x-corpus-corrected-2026-12-20/README.md),
+use the separate corpus exporter and HIP runner. The report includes raw
+measurements, mismatch details and reproduction commands.
+
+For the [nine compiler changes](results/gfx950-optimization-2026-12-21/README.md),
+use `optimization.py` and `step_suite.py` to benchmark the baseline and each
+successive build on the same device.
+
+For the [seven P1 changes](results/gfx950-p1-2026-12-21/README.md),
+use the `--p1` campaign option with both tools. Its baseline is the
+previous final compiler. The corpus suite targets gfx950 only.
+
+For [P2 register allocation and memory scheduling](results/gfx950-p2-2026-12-21/README.md),
+use `--p2` with both tools. Run `optimization.py --p2 --memory` after
+exporting all eight builds to decode the static memory counters.
+Use the [paired timing controls](results/gfx950-p2-2026-12-21/README.md#paired-timing-controls)
+to compare changed fixtures separately from repeated identical workloads.
+
+For [P3 instruction selection and scheduling](results/gfx950-p3-2026-12-21/README.md),
+use `--p3` with both tools. Compare all four builds in forward and reverse
+order on the same MI350X.
+
+For [P10 uniform parameter operands](results/gfx950-p10-2026-12-21/README.md),
+use `--p10` with both tools to compare four builds against the P3 control.
+
+The AMD08 qualification runner supports `gfx942` (MI300X, default) and `gfx950` (MI350X).
+Build locally with Rust and AMDGPU-enabled Clang/LLD. On the GPU host, use
+Linux, Python 3 and a ROCm development image with hipcc supporting the target.
+
+## CUDA Tensor Core tiles
+
+Build the [PTX to MFMA](../../../docs/amd-backend.md#cuda-tensor-core-tiles)
+qualification bundle from the repository root with Rust and an AMDGPU-enabled
+`llvm-objdump` on PATH.
+
+```sh
+cargo test --offline -p kir-runtime --test amd_tensor
+python3 -B benchmarks/amd/mi300x/tensor.py --package
+```
+
+Packaging compares 12 MI350X cases with a scalar reference, KIR interpreter
+and decoded HSACO execution. It also checks for one MFMA per binary.
+Extract `target/amd-tensor/bundle.tar.xz` into an empty directory on
+a dedicated Linux MI350X with HIP and hipcc. Run `python3 -B tensor.py --live`
+there. Each launch checks three immutable inputs, a poisoned output and
+256-byte guards at both ends of all four buffers. The runner writes
+`results.json` only after all 12 cases pass. This suite checks correctness
+on exactly representable inputs and collects no timings.
+
+## MI350X
+
+The [first MI350X run](results/mi350x-gfx950-2026-12-19/README.md) passed
+all 174 cases on ROCm 7.1.1. The report includes both raw runs and the
+bundle manifest.
+
+Use the [direct dispatch experiment](direct/README.md) to compare HIP streams,
+HIP Graphs and two KFD fence policies. The [P1 results](results/mi350x-p1-2026-12-20/README.md)
+cover the original six objects, accumulation and select. The independent
+three-way HIP qualification below keeps its original six-object matrix.
+
+The [memory and FP64 benchmark](results/mi350x-throughput-2026-12-20/README.md)
+compares the P1 KIR objects with 128-bit memory controls and measures
+Clang FP64 vector FMA throughput. It includes a separate packaging command.
+The [P2.1 comparison](results/mi350x-p21-2026-12-20/README.md) adds native KIR
+128-bit loads and stores to the same sweep.
+The [P2.2–P2.5 results and reproduction steps](results/mi350x-p2-2026-12-20/README.md)
+cover native FP64, scheduling, register tiling, DAXPY, a heat stencil,
+DGEMM versus rocBLAS and a separate Linux CUDA Driver API smoke test.
+
+The [P3 cooperative matrix study](results/mi350x-p3-2026-12-20/README.md)
+compares shared-memory tiling, MFMA, prefetch and automatic selection
+against P2 and rocBLAS. Run `python3 -B benchmarks/amd/mi300x/matrix.py --package --panels`
+to build the fractional-input validation bundle.
+
+The [P4 CDNA4 matrix sweep](results/gfx950-p4-2026-12-21/README.md)
+compares matched K16 controls with K32 FP16 and BF16 schedules. Run
+`python3 -B benchmarks/amd/mi300x/matrix.py --package --p4` to produce
+`target/amd-p4/bundle.tar.xz` and the offline measurements.
+
+The [P5 direct-to-LDS study](results/gfx950-p5-2026-12-21/README.md)
+adds 36 matched panel cases to all 30 P4 controls. Run
+`python3 -B benchmarks/amd/mi300x/matrix.py --package --p5` to produce
+`target/amd-p5/bundle.tar.xz` and a CSV of disassembly counts and compile times.
+
+The [P6 row-major study](results/gfx950-p6-2026-12-21/README.md)
+pairs 12 FP16/BF16 kernels with matched P5 cooperative kernels and six
+K16 controls. Run `python3 -B benchmarks/amd/mi300x/matrix.py --package --p6`.
+The study records host preparation time in `target/amd-p6/measurements.csv`.
+Use `target/amd-p6/bundle.tar.xz` for the separate MI350X timing run.
+
+The [P7 pipeline study](results/gfx950-p7-2026-12-21/README.md)
+adds 24 double-buffered cases to the P6 controls. Run
+`python3 -B benchmarks/amd/mi300x/matrix.py --package --p7` to generate
+`target/amd-p7/bundle.tar.xz` and the offline measurements.
+
+The [P8 FP32 study](results/gfx950-p8-2026-12-21/README.md) compares
+scalar, wide and packed pointwise kernels. Run
+`python3 -B benchmarks/amd/mi300x/packed.py --package` to generate
+`target/amd-p8/bundle.tar.xz` and offline measurements.
+
+The [P14 matrix tuner](results/gfx950-p14-2026-12-21/README.md)
+ships inside the P11 bundle. Run `python3 -B autotune.py --live --out profile.json`
+on a dedicated MI350X to collect separate training and confirmation sweeps.
+
+The [P13 pointwise fusion study](results/gfx950-p13-2026-12-21/README.md)
+times complete chains with and without intermediate dispatches.
+Use `python3 -B benchmarks/amd/mi300x/fusion.py --package`.
+
+The [P12 small-format study](results/gfx950-p12-2026-12-21/README.md)
+compares signed INT8 and unscaled FP8, FP6 and FP4 against FP16.
+Use `python3 -B benchmarks/amd/mi300x/lowp.py --package`.
+
+The [P11 layout study](results/gfx950-p11-2026-12-21/README.md)
+compares grouped workgroups and an XOR permutation of A in LDS.
+Use `python3 -B benchmarks/amd/mi300x/matrix.py --package --p11`.
+
+The [P9 register reduction study](results/gfx950-p9-2026-12-21/README.md)
+compares four wrapping sum schedules at logical width 32 and native
+width 64. Run `python3 -B benchmarks/amd/mi300x/lanes.py --package` to
+generate `target/amd-p9/bundle.tar.xz` and offline measurements.
+
+From the repository root, build and verify the MI350X package.
+
+```sh
+python3 -B benchmarks/amd/mi300x/deploy_runpod.py package --target gfx950
+python3 -B benchmarks/amd/mi300x/deploy_runpod.py verify-bundle target/amd08-mi350x-bundle
+```
+
+Extract `target/amd08-mi350x-bundle.tar.gz` into an empty directory on
+the MI350X host. Run both stages there.
+
+```sh
+python3 -B qualify_mi300x.py --bundle . --out preflight --skip-timing &&
+python3 -B qualify_mi300x.py --bundle . --out full
+```
+
+Alternatively, add `--target gfx950` to both SSH commands below. The runner
+checks the target in the manifests, ELF flags, AMDHSA notes and device probe.
+An architecture override cannot retarget an existing binary. Retrieve
+`mi350x_qualification.json` and `mi350x_qualification.md` from each output
+directory before terminating the Pod. Timing covers five kernels, three
+implementations and four sizes. Exit is a correctness test only.
 
 ## Contents
 

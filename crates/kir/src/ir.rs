@@ -16,14 +16,23 @@ macro_rules! tokens {
             }
         }
 
+        impl $name {
+            // Probing an optional PTX modifier or special register is common.
+            // Construct a diagnostic only when a token is actually required.
+            pub(crate) fn from_token(token: &str) -> Option<Self> {
+                match token {
+                    $($token => Some(Self::$item),)+
+                    _ => None,
+                }
+            }
+        }
+
         impl FromStr for $name {
             type Err = Error;
 
             fn from_str(token: &str) -> Result<Self, Error> {
-                match token {
-                    $($token => Ok(Self::$item),)+
-                    _ => Err(error(format!("invalid {} {token}", stringify!($name)))),
-                }
+                Self::from_token(token)
+                    .ok_or_else(|| error(format!("invalid {} {token}", stringify!($name))))
             }
         }
     };
@@ -163,6 +172,27 @@ tokens!(Cmp {
     Num => "num", Nan => "nan",
 });
 
+impl Cmp {
+    /// Compare two proven i32 bit patterns. Floating predicates yield no fact.
+    /// Callers own operand provenance and decide whether to fold the result.
+    #[must_use]
+    #[inline]
+    pub const fn eval_i32(self, signed: bool, a: u32, b: u32) -> Option<bool> {
+        // Bias signed values so unsigned order matches two's-complement order.
+        let bias = if signed { 1 << 31 } else { 0 };
+        let (a, b) = (a ^ bias, b ^ bias);
+        Some(match self {
+            Self::Eq => a == b,
+            Self::Ne => a != b,
+            Self::Lt => a < b,
+            Self::Le => a <= b,
+            Self::Gt => a > b,
+            Self::Ge => a >= b,
+            _ => return None,
+        })
+    }
+}
+
 tokens!(Special {
     TidX => "tid.x", TidY => "tid.y", TidZ => "tid.z",
     NtidX => "ntid.x", NtidY => "ntid.y", NtidZ => "ntid.z",
@@ -192,6 +222,7 @@ impl Special {
 
 tokens!(MatrixOp {
     LoadA => "load.a", LoadB => "load.b", LoadC => "load.c", StoreD => "store.d", Mma => "mma",
+    Mma16816 => "mma.m16n8k16",
 });
 tokens!(Matrix {
     F16 => "f16", Bf16 => "bf16", Tf32 => "tf32", U8 => "u8", F64 => "f64",

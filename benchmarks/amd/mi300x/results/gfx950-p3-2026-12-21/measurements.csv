@@ -1,0 +1,5 @@
+step,change,profiles,changed_objects,smaller,larger,code_bytes,instructions,waits,vgprs,sgprs,lds_bytes,bytes_delta,instructions_delta,waits_delta,vgprs_delta
+0,P2 final,653,0,0,0,19770612,4364290,196527,26589,15486,3616768,0,0,0,0
+1,three-input logic,653,599,3,0,19770540,4222279,196527,26604,15486,3616768,-72,-142011,0,15
+2,three-input address arithmetic,653,594,4,1,19752484,4123854,192027,26589,15486,3616768,-18056,-98425,-4500,-15
+3,independent VALU scheduling,653,213,2,0,19752476,4123852,192025,26589,15486,3616768,-8,-2,-2,0

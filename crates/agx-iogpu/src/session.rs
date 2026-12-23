@@ -2,12 +2,31 @@
 //! Changing the compiled code, geometry, arguments or allocation size closes it.
 use crate::transport::{LiveKernelInput, TransportError};
 
+/// Readback and the actual GPU completion timestamps for one dispatch.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Completion {
+    pub output: Vec<u8>,
+    pub interval_ns: (u64, u64),
+}
+
 #[derive(Default)]
 pub struct LiveSession {
     #[cfg(any(test, all(target_os = "macos", feature = "live-iogpu-s3")))]
     worker: Option<Worker>,
+    #[cfg(all(target_os = "macos", feature = "session-registry"))]
+    registry_health: bool,
 }
 impl LiveSession {
+    /// Validate the OS and loaded drivers on opening each worker, then check
+    /// the connected accelerator's recovery counter around every dispatch.
+    #[cfg(all(target_os = "macos", feature = "session-registry"))]
+    pub fn with_registry_health() -> Self {
+        Self {
+            worker: None,
+            registry_health: true,
+        }
+    }
+
     /// Performs exactly one dispatch. Reuse requires an identical verified
     /// submission template. Only the contents of global memory may change.
     pub fn dispatch(
@@ -15,6 +34,14 @@ impl LiveSession {
         input: LiveKernelInput,
         data: Vec<u8>,
     ) -> Result<Vec<u8>, TransportError> {
+        self.dispatch_timed(input, data).map(|result| result.output)
+    }
+
+    pub fn dispatch_timed(
+        &mut self,
+        input: LiveKernelInput,
+        data: Vec<u8>,
+    ) -> Result<Completion, TransportError> {
         #[cfg(all(target_os = "macos", feature = "live-iogpu-s3"))]
         {
             self.dispatch_with(input, data, crate::transport::run_session)
@@ -32,7 +59,7 @@ impl LiveSession {
         input: LiveKernelInput,
         data: Vec<u8>,
         run: Runner,
-    ) -> Result<Vec<u8>, TransportError> {
+    ) -> Result<Completion, TransportError> {
         if self
             .worker
             .as_ref()
@@ -41,7 +68,13 @@ impl LiveSession {
             self.close()?;
         }
         if self.worker.is_none() {
-            self.worker = Some(Worker::start(input, data.len(), run)?);
+            self.worker = Some(Worker::start(
+                input,
+                data.len(),
+                run,
+                #[cfg(all(target_os = "macos", feature = "session-registry"))]
+                self.registry_health,
+            )?);
         }
         if let Some(worker) = &self.worker
             && worker.submit.send(data).is_ok()
@@ -78,7 +111,9 @@ type Runner = fn(&[u8], &[LiveKernelInput], &Stream) -> Result<(), TransportErro
 #[cfg(any(test, all(target_os = "macos", feature = "live-iogpu-s3")))]
 pub(crate) struct Stream {
     pub receive: std::sync::mpsc::Receiver<Vec<u8>>,
-    pub respond: std::sync::mpsc::Sender<Vec<u8>>,
+    pub respond: std::sync::mpsc::Sender<Completion>,
+    #[cfg(all(target_os = "macos", feature = "session-registry"))]
+    pub registry_health: bool,
 }
 
 #[cfg(any(test, all(target_os = "macos", feature = "live-iogpu-s3")))]
@@ -86,16 +121,26 @@ struct Worker {
     input: LiveKernelInput,
     len: usize,
     submit: std::sync::mpsc::Sender<Vec<u8>>,
-    output: std::sync::mpsc::Receiver<Vec<u8>>,
+    output: std::sync::mpsc::Receiver<Completion>,
     thread: std::thread::JoinHandle<Result<(), TransportError>>,
 }
 
 #[cfg(any(test, all(target_os = "macos", feature = "live-iogpu-s3")))]
 impl Worker {
-    fn start(input: LiveKernelInput, len: usize, run: Runner) -> Result<Self, TransportError> {
+    fn start(
+        input: LiveKernelInput,
+        len: usize,
+        run: Runner,
+        #[cfg(all(target_os = "macos", feature = "session-registry"))] registry_health: bool,
+    ) -> Result<Self, TransportError> {
         let (submit, receive) = std::sync::mpsc::channel();
         let (respond, output) = std::sync::mpsc::channel();
-        let stream = Stream { receive, respond };
+        let stream = Stream {
+            receive,
+            respond,
+            #[cfg(all(target_os = "macos", feature = "session-registry"))]
+            registry_health,
+        };
         let kernel = input.clone();
         let thread = std::thread::Builder::new()
             .name("kir-g13".into())
@@ -118,7 +163,7 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use super::{LiveKernelInput, LiveSession, Stream, TransportError};
+    use super::{Completion, LiveKernelInput, LiveSession, Stream, TransportError};
     use agx_codegen::SiliconBinary;
     fn input() -> LiveKernelInput {
         LiveKernelInput {
@@ -152,7 +197,10 @@ mod tests {
             }
             stream
                 .respond
-                .send(vec![data[0], i as u8])
+                .send(Completion {
+                    output: vec![data[0], i as u8],
+                    interval_ns: (10, 11 + i as u64),
+                })
                 .expect("receiver");
         }
         Ok(())
@@ -167,15 +215,26 @@ mod tests {
             (vec![7], vec![7, 1]),
             (vec![4, 5], vec![4, 0]),
         ] {
-            assert_eq!(s.dispatch_with(k.clone(), data, fake), Ok(expected));
+            let result = s
+                .dispatch_with(k.clone(), data, fake)
+                .expect("mock dispatch");
+            assert_eq!(result.interval_ns, (10, 11 + u64::from(expected[1])));
+            assert_eq!(result.output, expected);
         }
         k.uniform_template[0] = 1;
-        assert_eq!(s.dispatch_with(k.clone(), vec![2, 3], fake), Ok(vec![2, 0]));
+        assert_eq!(
+            s.dispatch_with(k.clone(), vec![2, 3], fake)
+                .map(|r| r.output),
+            Ok(vec![2, 0])
+        );
         assert_eq!(
             s.dispatch_with(k.clone(), vec![255, 0], fake),
             Err(TransportError::CompletionUncertain("mock".into()))
         );
-        assert_eq!(s.dispatch_with(k, vec![4, 1], fake), Ok(vec![4, 0]));
+        assert_eq!(
+            s.dispatch_with(k, vec![4, 1], fake).map(|r| r.output),
+            Ok(vec![4, 0])
+        );
         s.close().expect("teardown");
     }
 

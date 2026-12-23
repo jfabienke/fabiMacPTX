@@ -33,6 +33,7 @@ pub struct CaseSpec {
 
 #[derive(Debug, Default)]
 struct CaseData {
+    descriptors: BTreeMap<usize, [u32; 4]>,
     buffers: BTreeMap<String, (u64, usize)>,
     buffer_formats: BTreeMap<String, CheckFormat>,
     global_init: Vec<u8>,
@@ -52,14 +53,38 @@ struct CaseData {
 }
 
 impl CaseSpec {
+    /// Explicit texture and surface headers keyed by allocation base.
+    pub fn descriptors(&self) -> &BTreeMap<usize, [u32; 4]> {
+        &self.data.descriptors
+    }
+
     // Private to evaluation. An in-memory case has no JSON source to archive.
     pub(crate) fn arena(
         launch: Launch,
         memory: Vec<u8>,
         args: &[super::ArenaArg],
     ) -> Result<Self, String> {
+        Self::arena_with_length(launch, memory.len(), memory, args)
+    }
+
+    // Compilation needs bounds and bindings only. Keep this layout private
+    // and never pass it to the interpreter or simulator without its bytes.
+    pub(crate) fn arena_layout(
+        launch: Launch,
+        len: usize,
+        args: &[super::ArenaArg],
+    ) -> Result<Self, String> {
+        Self::arena_with_length(launch, len, Vec::new(), args)
+    }
+
+    fn arena_with_length(
+        launch: Launch,
+        len: usize,
+        global_init: Vec<u8>,
+        args: &[super::ArenaArg],
+    ) -> Result<Self, String> {
         use super::ArenaArg;
-        if memory.is_empty() || !memory.len().is_multiple_of(4) {
+        if len == 0 || !len.is_multiple_of(4) {
             return Err("expected a nonempty word-aligned arena".into());
         }
         let num = |n| Val::Num(json::Number::Unsigned(n));
@@ -67,7 +92,7 @@ impl CaseSpec {
         for &arg in args {
             let (key, value) = match arg {
                 ArenaArg::Offset(off) => {
-                    if off >= memory.len() || !off.is_multiple_of(4) {
+                    if off >= len || !off.is_multiple_of(4) {
                         return Err("unaligned or out-of-range buffer offset".into());
                     }
                     (
@@ -82,9 +107,9 @@ impl CaseSpec {
         Ok(Self {
             launch,
             data: Arc::new(CaseData {
-                buffers: BTreeMap::from([("arena".into(), (0, memory.len()))]),
+                buffers: BTreeMap::from([("arena".into(), (0, len))]),
                 buffer_formats: BTreeMap::from([("arena".into(), CheckFormat::U32)]),
-                global_init: memory,
+                global_init,
                 params_raw,
                 ..CaseData::default()
             }),
@@ -114,8 +139,22 @@ impl CaseSpec {
             .ok_or_else(|| "zero_shared needs 4..32768 word-aligned shared bytes".into())
     }
 
+    /// Logical grid width used by a single-CTA replay.
+    pub fn logical_grid_x(&self) -> Option<u32> {
+        self.data.logical_grid_x
+    }
+
+    /// Byte offset of the runtime's two coordination words, relative to the case buffers.
+    pub fn grid_sync_offset(&self) -> Option<u64> {
+        self.data
+            .grid_sync
+            .as_ref()
+            .and_then(|name| self.buffers().get(name))
+            .map(|&(off, _)| off)
+    }
+
     /// Apply identical per-launch semantics before interpretation and code generation.
-    pub(crate) fn bind_kernel<'a>(
+    pub fn bind_kernel<'a>(
         &self,
         module: &kir::ir::Module,
         kernel: &'a Kernel,
@@ -192,6 +231,25 @@ impl CaseSpec {
         Ok(Cow::Owned(bound))
     }
 
+    /// An entry can use a pointer into data declared by another entry.
+    /// Include the module's allocations when a fixture names such a symbol.
+    pub fn needs_linked_data(&self, k: &Kernel) -> bool {
+        self.data
+            .globals
+            .keys()
+            .chain(self.data.check_globals.keys())
+            .any(|name| {
+                !k.data
+                    .iter()
+                    .any(|d| d.space == Space::Global && d.name == *name)
+            })
+            || self.data.constants.keys().any(|name| {
+                !k.data
+                    .iter()
+                    .any(|d| d.space == Space::Const && d.name == *name)
+            })
+    }
+
     // A linked function can access a symbol through a pointer even when
     // the selected kernel has no direct reference to the declaration.
     fn symbol_range(
@@ -220,7 +278,8 @@ impl CaseSpec {
         Ok(start..start.checked_add(size).ok_or("symbol offset overflow")?)
     }
 
-    pub(crate) fn static_memory(
+    /// Materialize per-case module initializers for a device backend.
+    pub fn static_memory(
         &self,
         module: &kir::ir::Module,
     ) -> Result<kir::interp::StaticMemory, String> {
@@ -567,6 +626,7 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
     let mut buffers = BTreeMap::new();
     let mut buffer_formats = BTreeMap::new();
     let mut global_init = Vec::new();
+    let mut descriptors = BTreeMap::new();
     let guard = match obj.get("buffer_guards") {
         None | Some(Val::Bool(false)) => 0,
         Some(Val::Bool(true)) => 256,
@@ -580,6 +640,35 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
             global_init.resize(aligned, if guard == 0 { 0 } else { 0xa5 ^ index as u8 });
             let off = global_init.len() as u64;
             let (bytes, fmt) = decode_buf_spec(spec)?;
+            let fields = spec.as_obj()?;
+            if fields.contains_key("mipmap") {
+                // Metadata only. The table and level headers are part of
+                // the binding, and texels stay in the device allocation.
+                let words = bytes.as_chunks::<4>().0;
+                let top = words
+                    .first_chunk::<4>()
+                    .ok_or("short mipmap header")?
+                    .map(u32::from_le_bytes);
+                descriptors.insert(off as usize, top);
+                for slot in 0..top[0] as usize {
+                    let pos = u32::from_le_bytes(*words.get(4 + slot).ok_or("missing mip level")?)
+                        as usize;
+                    let level = words
+                        .get(pos / 4..)
+                        .and_then(|w| w.first_chunk::<4>())
+                        .ok_or("invalid mip header")?
+                        .map(u32::from_le_bytes);
+                    descriptors.insert(off as usize + pos, level);
+                }
+            } else if fields.contains_key("texture") || fields.contains_key("surface") {
+                let header = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .first_chunk::<4>()
+                    .ok_or("short image header")?
+                    .map(u32::from_le_bytes);
+                descriptors.insert(off as usize, header);
+            }
             let len = bytes.len();
             global_init.extend_from_slice(&bytes);
             global_init.resize(global_init.len() + guard, 0x5a ^ index as u8);
@@ -650,6 +739,7 @@ pub fn load_case(json_text: &str) -> Result<CaseSpec, String> {
             step_limit,
         },
         data: Arc::new(CaseData {
+            descriptors,
             buffers,
             buffer_formats,
             global_init,
@@ -812,6 +902,15 @@ fn pack_params_inner(
             .copy_from_slice(&bytes);
     }
     Ok((out, rebase_offsets))
+}
+
+/// Return the packed bytes and exact byte offsets of buffer pointer fields.
+/// Integer arguments equal to arena offsets are still ordinary scalars.
+pub fn pack_params_with_relocations(
+    kernel: &Kernel,
+    case: &CaseSpec,
+) -> Result<(Vec<u8>, Vec<usize>), String> {
+    pack_params_inner(kernel, case, 0)
 }
 
 pub fn pack_params_with_base(

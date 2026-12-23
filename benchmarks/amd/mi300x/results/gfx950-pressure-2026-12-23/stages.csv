@@ -1,0 +1,17 @@
+cohort,stage,offered,profiles,lower_vgpr_groups,instructions,bytes,vgprs,spills,spill_loads,spill_stores,rematerialized,spill_frame,waits,lds
+pressure,counters,11,11,0,353385,1674060,2772,3739,16630,6117,9899,5852,29096,483328
+pressure,lds,11,11,0,353385,1674060,2772,3739,16630,6117,9899,5852,29096,409600
+pressure,direct,11,11,0,339403,1607000,2772,3738,14013,6116,1119,5852,26478,409600
+pressure,assoc,11,11,0,336763,1591292,2772,3738,12760,6116,1006,5852,25225,409600
+pressure,tie,11,11,0,336729,1591088,2772,3738,12743,6116,1006,5852,25208,409600
+pressure,cost,5,11,0,,,,,,,,,,
+pressure,v9,5,11,0,,,,,,,,,,
+pressure,short,8,11,0,,,,,,,,,,
+pressure,low,8,11,0,,,,,,,,,,
+pressure,bounded,11,11,0,335000,1580664,2772,3738,11905,6077,1006,5852,24331,409600
+pressure,final,11,11,0,335000,1580664,2772,3738,11905,6077,1006,5852,24331,409600
+boundary,counters,47,47,0,478533,2255008,3238,0,0,0,0,0,15714,483328
+boundary,pack,44,47,10,,,,,,,,,,
+boundary,sink,44,47,13,,,,,,,,,,
+boundary,adjacent,44,47,13,,,,,,,,,,
+boundary,final,47,47,13,478519,2254952,3216,0,0,0,0,0,15714,483328

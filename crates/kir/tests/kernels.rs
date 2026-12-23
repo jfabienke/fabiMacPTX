@@ -492,7 +492,7 @@ end
 }
 
 #[test]
-fn mma_lowers_to_opaque_fragments() {
+fn mma_lowers_to_typed_fragments() {
     let ptx = r#"
 .entry matrix() {
     .reg .b32 %a<4>, %b<2>;
@@ -505,9 +505,16 @@ fn mma_lowers_to_opaque_fragments() {
     let module = lower(ptx).expect("lower a typed matrix operation");
     let text = module.to_string();
     assert!(text.contains("frag4.f32"));
-    assert!(text.contains("opaque mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32"));
+    assert!(text.contains("matrix mma.m16n8k16 f16"));
+    assert!(
+        lower(ptx.replace("m16n8k16", "m16n8k32").as_str())
+            .expect("preserve unknown fragments")
+            .to_string()
+            .contains("opaque mma.sync")
+    );
+    assert!(lower(ptx.replace("{%b0, %b1}", "{%b0}").as_str()).is_err());
     assert_eq!(
-        text.parse::<Module>().expect("round-trip opaque operation"),
+        text.parse::<Module>().expect("round-trip matrix operation"),
         module
     );
     let entry = module.kernel("matrix").expect("matrix entry");
@@ -515,7 +522,7 @@ fn mma_lowers_to_opaque_fragments() {
     let err =
         run(entry, Launch::default(), &[], &mut [], &[]).expect_err("MMA needs all warp lanes");
     assert!(
-        err.to_string().contains("MMA requires a complete warp"),
+        err.to_string().contains("requires a complete warp"),
         "{err}"
     );
 }

@@ -21,8 +21,9 @@ pub fn lower(input: &(impl PtxInput + ?Sized)) -> Result<Module, LowerError> {
         .map_err(|why| failure("PTX module", None, why))?;
     let kernels = entries.iter().map(lower_entry).collect::<Result<_, _>>()?;
     let module = Module { kernels };
+    // lower_entry already verified each kernel with entry-specific diagnostics.
     module
-        .verify()
+        .verify_links()
         .map_err(|why| failure("PTX module", None, why))?;
     Ok(module)
 }
@@ -36,7 +37,8 @@ pub fn lower_entry(entry: &Entry) -> Result<Kernel, LowerError> {
     let mut lower = Lowerer::new(entry).map_err(|why| failure(&entry.name, None, why))?;
     let (plan, labels) = plan(entry)?;
     lower.blocks.resize_with(plan.len(), State::default);
-    let mut jumps = Vec::new();
+    let mut jumps = Vec::with_capacity(plan.len());
+    let mut arg_types = Vec::new();
     for (index, block) in plan.iter().enumerate() {
         lower.cur = index;
         for item in &block.code {
@@ -50,7 +52,7 @@ pub fn lower_entry(entry: &Entry) -> Result<Kernel, LowerError> {
             let start = lower.blocks[index].code.len();
             lower
                 .instruction(inst)
-                .and_then(|()| lower.check_types(start))
+                .and_then(|()| lower.check_types(start, &mut arg_types))
                 .map_err(|why| failure(&entry.name, Some(&inst.opcode), why))?;
         }
         let jump = lower
@@ -209,9 +211,9 @@ impl Jump {
 }
 
 #[derive(Default)]
-struct State {
-    incoming: BTreeMap<String, Def>,
-    current: HashMap<String, Def>,
+struct State<'a> {
+    incoming: BTreeMap<&'a str, Def>,
+    current: HashMap<&'a str, Def>,
     code: Vec<Inst>,
 }
 
@@ -230,7 +232,7 @@ struct Lowerer<'a> {
     data: BTreeMap<String, StaticData>,
     params: Vec<Param>,
     layout: Layout,
-    blocks: Vec<State>,
+    blocks: Vec<State<'a>>,
     cur: usize,
     types: Vec<Type>,
 }
@@ -242,14 +244,14 @@ impl<'a> Lowerer<'a> {
         }
         let mut lower = Self {
             entry,
-            regs: HashMap::new(),
+            regs: HashMap::with_capacity(entry.registers.len()),
             symbols: HashMap::new(),
             data: BTreeMap::new(),
-            params: Vec::new(),
+            params: Vec::with_capacity(entry.params.len()),
             layout: Layout::default(),
             blocks: Vec::new(),
             cur: 0,
-            types: Vec::new(),
+            types: Vec::with_capacity(entry.body.len()),
         };
         for reg in &entry.registers {
             if lower.regs.insert(&reg.name, reg.ty).is_some() {
@@ -340,17 +342,20 @@ impl<'a> Lowerer<'a> {
     }
 
     fn one(&mut self, op: Op, args: &[Def], ty: Type) -> Def {
-        self.emit(op, args, &[ty])[0]
+        let result = self.def(ty);
+        self.blocks[self.cur].code.push(Inst {
+            results: vec![result],
+            op,
+            args: args.iter().map(|def| def.id).collect(),
+        });
+        result
     }
 
-    fn check_types(&self, start: usize) -> Result<(), Error> {
+    fn check_types(&self, start: usize, args: &mut Vec<Type>) -> Result<(), Error> {
         for inst in &self.blocks[self.cur].code[start..] {
-            let args: Vec<_> = inst
-                .args
-                .iter()
-                .map(|id| self.types[id.0 as usize])
-                .collect();
-            if !crate::verify::signature(inst, &args) {
+            args.clear();
+            args.extend(inst.args.iter().map(|id| self.types[id.0 as usize]));
+            if !crate::verify::signature(inst, args) {
                 return Err(error(format!("unsupported operand types for {}", inst.op)));
             }
         }
@@ -361,10 +366,10 @@ impl<'a> Lowerer<'a> {
         self.one(Op::Const(bits & mask(ty.bits())), &[], ty)
     }
 
-    fn register_type(&self, name: &str) -> Result<Type, Error> {
+    fn register(&self, name: &str) -> Result<(&'a str, Type), Error> {
         self.regs
-            .get(name)
-            .copied()
+            .get_key_value(name)
+            .map(|(&key, &ty)| (key, ty))
             .ok_or_else(|| error(format!("undeclared register {name}")))
     }
 
@@ -372,18 +377,18 @@ impl<'a> Lowerer<'a> {
         if let Some(def) = self.blocks[self.cur].current.get(name) {
             return Ok(*def);
         }
-        let ty = self.register_type(name)?;
+        let (name, ty) = self.register(name)?;
         let def = self.def(ty);
-        self.blocks[self.cur].incoming.insert(name.to_owned(), def);
-        self.blocks[self.cur].current.insert(name.to_owned(), def);
+        self.blocks[self.cur].incoming.insert(name, def);
+        self.blocks[self.cur].current.insert(name, def);
         Ok(def)
     }
 
     fn write(&mut self, name: &str, value: Def, signed: bool) -> Result<(), Error> {
         if name != "_" {
-            let ty = self.register_type(name)?;
+            let (name, ty) = self.register(name)?;
             let value = self.coerce(value, PtxType { ty, signed })?;
-            self.blocks[self.cur].current.insert(name.to_owned(), value);
+            self.blocks[self.cur].current.insert(name, value);
         }
         Ok(())
     }
@@ -427,10 +432,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn operand(&mut self, name: &str, dst: PtxType) -> Result<Def, Error> {
-        if let Some(reg) = name
-            .strip_prefix('%')
-            .and_then(|token| token.parse::<Special>().ok())
-        {
+        if let Some(reg) = name.strip_prefix('%').and_then(Special::from_token) {
             let value = self.one(Op::Special(reg), &[], reg.ty());
             return self.coerce(value, dst);
         }
@@ -688,7 +690,7 @@ impl<'a> Lowerer<'a> {
                 self.blocks[index]
                     .incoming
                     .keys()
-                    .map(|name| (index, name.clone())),
+                    .map(|&name| (index, name)),
             );
         }
 
@@ -696,17 +698,17 @@ impl<'a> Lowerer<'a> {
         // a reaching definition. The synthetic entry supplies undef at the root.
         while let Some((block, name)) = needs.pop_front() {
             for &pred in &preds[block] {
-                if self.blocks[pred].current.contains_key(&name) {
+                if self.blocks[pred].current.contains_key(name) {
                     continue;
                 }
                 self.cur = pred;
                 if pred == 0 {
-                    let ty = self.register_type(&name)?;
+                    let ty = self.regs[name];
                     let value = self.one(Op::Undef, &[], ty);
-                    self.blocks[0].current.insert(name.clone(), value);
+                    self.blocks[0].current.insert(name, value);
                 } else {
-                    self.read_reg(&name)?;
-                    needs.push_back((pred, name.clone()));
+                    self.read_reg(name)?;
+                    needs.push_back((pred, name));
                 }
             }
         }
@@ -731,7 +733,7 @@ impl<'a> Lowerer<'a> {
                 let args = self.blocks[target]
                     .incoming
                     .keys()
-                    .map(|name| self.blocks[index].current[name].id)
+                    .map(|&name| self.blocks[index].current[name].id)
                     .collect();
                 Edge {
                     target: renamed[target].expect("reachable successor"),
@@ -910,16 +912,20 @@ impl<'a> Opcode<'a> {
         self.suffix.contains(&token)
     }
 
-    fn types(&self, count: usize) -> Result<Vec<PtxType>, Error> {
-        self.suffix
-            .get(self.suffix.len().saturating_sub(count)..)
-            .filter(|tail| tail.len() == count)
-            .ok_or_else(|| error("missing type suffix"))?
-            .iter()
-            .map(|&name| {
-                ptx_type(name).ok_or_else(|| error(format!("unsupported PTX type {name}")))
-            })
-            .collect()
+    // PTX opcodes handled here carry either one or two trailing types.
+    fn types(&self, count: usize) -> Result<[PtxType; 2], Error> {
+        let start = self
+            .suffix
+            .len()
+            .checked_sub(count)
+            .ok_or_else(|| error("missing type suffix"))?;
+        let parse =
+            |name| ptx_type(name).ok_or_else(|| error(format!("unsupported PTX type {name}")));
+        match &self.suffix[start..] {
+            [name] => Ok([parse(name)?; 2]),
+            [a, b] => Ok([parse(a)?, parse(b)?]),
+            _ => Err(error("invalid type count")),
+        }
     }
 
     fn modifiers(&self, types: usize) -> &[&str] {
@@ -968,7 +974,7 @@ impl<'a> Opcode<'a> {
         let scope = self
             .suffix
             .iter()
-            .find_map(|token| token.parse::<Scope>().ok())
+            .find_map(|token| Scope::from_token(token))
             .unwrap_or(if self.space() == Space::Shared {
                 Scope::Cta
             } else {
@@ -977,7 +983,7 @@ impl<'a> Opcode<'a> {
         let order = self
             .suffix
             .iter()
-            .find_map(|token| token.parse::<Ordering>().ok())
+            .find_map(|token| Ordering::from_token(token))
             .unwrap_or(if self.has("sc") {
                 Ordering::Sc
             } else {
@@ -1892,7 +1898,7 @@ impl Lowerer<'_> {
         let kind = op
             .suffix
             .iter()
-            .find_map(|s| s.parse::<Atomic>().ok())
+            .find_map(|s| Atomic::from_token(s))
             .ok_or_else(|| error("missing atomic kind"))?;
         op.allow(
             1,
@@ -2202,6 +2208,12 @@ impl Lowerer<'_> {
         use crate::ir::{Matrix as M, MatrixOp as T};
         let canonical = op.full.replace(".global.", ".").replace(".shared.", ".");
         let tile = match canonical.as_str() {
+            "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32" if canonical == op.full => {
+                Some((T::Mma16816, M::F16))
+            }
+            "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32" if canonical == op.full => {
+                Some((T::Mma16816, M::Bf16))
+            }
             "wmma.mma.sync.aligned.row.col.m16n16k16.f32.f32" => Some((T::Mma, M::F16)),
             "wmma.mma.sync.aligned.row.col.m16n16k16.s32.u8.u8.s32" => Some((T::Mma, M::U8)),
             "wmma.mma.sync.aligned.row.col.m16n16k16.f32.bf16.bf16.f32" => Some((T::Mma, M::Bf16)),
@@ -2230,7 +2242,7 @@ impl Lowerer<'_> {
             }),
         };
         let operation = if let Some((kind, m)) = tile {
-            if kind != T::Mma && values.len() == 1 + usize::from(store) {
+            if !matches!(kind, T::Mma | T::Mma16816) && values.len() == 1 + usize::from(store) {
                 let stride = if matches!(kind, T::LoadA | T::LoadB) {
                     m.depth()
                 } else {
@@ -2259,7 +2271,8 @@ impl Lowerer<'_> {
         let width = u8::try_from(regs.len()).map_err(|_| error("fragment too wide"))?;
         let &first = regs.first().ok_or_else(|| error("empty fragment"))?;
         let element = self
-            .register_type(first)?
+            .register(first)?
+            .1
             .scalar()
             .ok_or_else(|| error("fragment requires scalar registers"))?;
         if regs

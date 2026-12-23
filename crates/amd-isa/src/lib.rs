@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Safe, zero-dependency AMD CDNA3 (`gfx942`) and RDNA4 (`gfx1201`) instruction database,
+//! Safe, zero-dependency AMD CDNA3/4 (`gfx942` and `gfx950`) and RDNA4 (`gfx1201`) instruction database,
 //! typed operand legality checks, encoder, bounded decoder, and disassembler.
 //!
 //! Instruction bit layouts and opcodes are generated offline from AMD's MIT-licensed
@@ -16,8 +16,8 @@ use std::fmt;
 pub use codec::{decode_inst, decode_program, encode_inst, encode_program};
 pub use disasm::{disassemble_inst, disassemble_program};
 pub use generated::{
-    BitSlice, CDNA3_XML_SHA256, CoverageSummary, EncodingSpec, FieldSpec, FormSpec,
-    GENERATOR_VERSION, RDNA4_XML_SHA256, SOURCE_RELEASE_DATE, SOURCE_SCHEMA_VERSION,
+    BitSlice, CDNA3_XML_SHA256, CDNA4_XML_SHA256, CoverageSummary, EncodingSpec, FieldSpec,
+    FormSpec, GENERATOR_VERSION, RDNA4_XML_SHA256, SOURCE_RELEASE_DATE, SOURCE_SCHEMA_VERSION,
 };
 
 /// Supported AMD GPU ISA families.
@@ -25,16 +25,25 @@ pub use generated::{
 pub enum AmdArch {
     /// Instinct MI300X (`gfx942`, CDNA 3, physical wave64).
     Cdna3,
+    /// Instinct MI350X (`gfx950`, CDNA 4, physical wave64).
+    Cdna4,
     /// Radeon RX 9070 XT (`gfx1201`, RDNA 4, physical wave32 or wave64).
     Rdna4,
 }
 
 impl AmdArch {
+    /// CDNA targets sharing the wave64 ABI, counter encoding and scalar bus rules.
+    #[must_use]
+    pub const fn is_cdna(self) -> bool {
+        matches!(self, Self::Cdna3 | Self::Cdna4)
+    }
+
     /// AMDGPU LLVM/HSA processor string.
     #[must_use]
     pub const fn processor(self) -> &'static str {
         match self {
             Self::Cdna3 => "gfx942",
+            Self::Cdna4 => "gfx950",
             Self::Rdna4 => "gfx1201",
         }
     }
@@ -44,6 +53,7 @@ impl AmdArch {
     pub const fn elf_mach(self) -> u32 {
         match self {
             Self::Cdna3 => 0x04c, // EF_AMDGPU_MACH_AMDGCN_GFX942
+            Self::Cdna4 => 0x04f, // EF_AMDGPU_MACH_AMDGCN_GFX950
             Self::Rdna4 => 0x04e, // EF_AMDGPU_MACH_AMDGCN_GFX1201
         }
     }
@@ -52,7 +62,7 @@ impl AmdArch {
     #[must_use]
     pub const fn max_sgpr(self) -> u8 {
         match self {
-            Self::Cdna3 => 101,
+            Self::Cdna3 | Self::Cdna4 => 101,
             Self::Rdna4 => 105,
         }
     }
@@ -68,6 +78,7 @@ impl AmdArch {
     pub const fn coverage(self) -> &'static CoverageSummary {
         match self {
             Self::Cdna3 => &generated::cdna3::COVERAGE,
+            Self::Cdna4 => &generated::cdna4::COVERAGE,
             Self::Rdna4 => &generated::rdna4::COVERAGE,
         }
     }
@@ -77,6 +88,7 @@ impl AmdArch {
     pub const fn admitted_forms(self) -> &'static [FormSpec] {
         match self {
             Self::Cdna3 => generated::cdna3::ADMITTED_FORMS,
+            Self::Cdna4 => generated::cdna4::ADMITTED_FORMS,
             Self::Rdna4 => generated::rdna4::ADMITTED_FORMS,
         }
     }
@@ -86,6 +98,7 @@ impl AmdArch {
     pub const fn admitted_encodings(self) -> &'static [EncodingSpec] {
         match self {
             Self::Cdna3 => generated::cdna3::ENCODINGS,
+            Self::Cdna4 => generated::cdna4::ENCODINGS,
             Self::Rdna4 => generated::rdna4::ENCODINGS,
         }
     }
@@ -112,7 +125,7 @@ impl AmdTarget {
     /// Returns [`IsaError::InvalidTargetWaveSize`] if `wave_size` is unsupported by `arch`.
     pub const fn new(arch: AmdArch, wave_size: u8) -> Result<Self, IsaError> {
         let valid = match arch {
-            AmdArch::Cdna3 => wave_size == 64,
+            AmdArch::Cdna3 | AmdArch::Cdna4 => wave_size == 64,
             AmdArch::Rdna4 => wave_size == 32 || wave_size == 64,
         };
         if !valid {
@@ -132,6 +145,18 @@ impl AmdTarget {
     pub const fn mi300x() -> Self {
         Self {
             arch: AmdArch::Cdna3,
+            wave_size: 64,
+            code_object_version: 5,
+            xnack: None,
+            sramecc: Some(true),
+        }
+    }
+
+    /// Default MI350X (`gfx950:sramecc+`, CDNA4, wave64, COv5) target.
+    #[must_use]
+    pub const fn mi350x() -> Self {
+        Self {
+            arch: AmdArch::Cdna4,
             wave_size: 64,
             code_object_version: 5,
             xnack: None,
@@ -169,7 +194,7 @@ impl AmdTarget {
         self.arch
     }
 
-    /// Physical wavefront width (`64` for CDNA3; `32` or `64` for RDNA4).
+    /// Physical wavefront width (`64` for CDNA3/4; `32` or `64` for RDNA4).
     #[must_use]
     pub const fn wave_size(self) -> u8 {
         self.wave_size
@@ -196,13 +221,13 @@ impl AmdTarget {
     /// Returns whether this architecture exposes the XNACK target feature.
     #[must_use]
     pub const fn supports_xnack(self) -> bool {
-        matches!(self.arch, AmdArch::Cdna3)
+        self.arch.is_cdna()
     }
 
     /// Returns whether this architecture exposes the SRAM ECC target feature.
     #[must_use]
     pub const fn supports_sramecc(self) -> bool {
-        matches!(self.arch, AmdArch::Cdna3)
+        self.arch.is_cdna()
     }
 
     /// Sets the XNACK feature on architectures that support it.
@@ -242,7 +267,7 @@ impl AmdTarget {
     /// Returns [`IsaError`] if wave size, code object version, or target features are illegal.
     pub const fn validate(self) -> Result<(), IsaError> {
         let wave_ok = match self.arch {
-            AmdArch::Cdna3 => self.wave_size == 64,
+            AmdArch::Cdna3 | AmdArch::Cdna4 => self.wave_size == 64,
             AmdArch::Rdna4 => self.wave_size == 32 || self.wave_size == 64,
         };
         if !wave_ok {
@@ -316,7 +341,7 @@ impl AmdTarget {
     }
 }
 
-/// Scalar GPR (`s0..=s101` on CDNA3, `s0..=s105` on RDNA4).
+/// Scalar GPR (`s0..=s101` on CDNA3/4, `s0..=s105` on RDNA4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Sgpr(pub u8);
 
@@ -391,7 +416,7 @@ impl VecSrc {
     }
 }
 
-/// Decoded CDNA3 `s_waitcnt` immediate (`None` = do not wait on that counter).
+/// Decoded CDNA3/4 `s_waitcnt` immediate (`None` = do not wait on that counter).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Cdna3WaitCnt {
     /// Vector memory counter (`0..=63`, split across `simm16[3:0]` and `simm16[15:14]`).
@@ -430,7 +455,7 @@ impl Cdna3WaitCnt {
         }
     }
 
-    /// Encodes into the CDNA3 `s_waitcnt` 16-bit immediate.
+    /// Encodes into the CDNA3/4 `s_waitcnt` 16-bit immediate.
     ///
     /// # Errors
     /// Returns [`IsaError::OperandOutOfRange`] if any counter exceeds its hardware bit width.
@@ -473,18 +498,22 @@ impl Cdna3WaitCnt {
         };
         let vm_lo = (vm & 0x0f) as u16;
         let vm_hi = ((vm >> 4) & 0x03) as u16;
-        // Unused bits [13:12] and [7] are set to 0 per LLVM MC / CDNA3 ISA manual.
+        // Unused bits [13:12] and [7] are set to 0 per LLVM MC / CDNA3/4 ISA manual.
         Ok(vm_lo | ((exp as u16) << 4) | ((lgkm as u16) << 8) | (vm_hi << 14))
     }
 
-    /// Decodes a CDNA3 `s_waitcnt` 16-bit immediate, rejecting reserved bits `[7]` and `[13:12]`.
+    /// Decodes a CDNA3/4 `s_waitcnt` 16-bit immediate, rejecting reserved bits `[7]` and `[13:12]`.
     ///
     /// # Errors
     /// Returns [`IsaError::ReservedBitsSet`] if reserved bits are nonzero.
     pub const fn decode_simm16(simm16: u16, offset: usize) -> Result<Self, IsaError> {
+        Self::decode_for_arch(AmdArch::Cdna3, simm16, offset)
+    }
+
+    const fn decode_for_arch(arch: AmdArch, simm16: u16, offset: usize) -> Result<Self, IsaError> {
         if (simm16 & 0x3080) != 0 {
             return Err(IsaError::ReservedBitsSet {
-                arch: AmdArch::Cdna3,
+                arch,
                 offset,
                 encoding: "ENC_SOPP(S_WAITCNT)",
             });
@@ -500,15 +529,506 @@ impl Cdna3WaitCnt {
     }
 }
 
-/// Admitted AMD GPU instruction set spanning CDNA3 (`gfx942`) and RDNA4 (`gfx1201`).
+/// Full-row, in-place permutations for wrapping sums on gfx950.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum DppSum {
+    Pair,
+    Quad,
+    HalfRow,
+    Row,
+}
+impl DppSum {
+    pub const ALL: [Self; 4] = [Self::Pair, Self::Quad, Self::HalfRow, Self::Row];
+    pub fn control(self) -> u32 {
+        match self {
+            Self::Pair => 0xb1,
+            Self::Quad => 0x4e,
+            Self::HalfRow => 0x141,
+            Self::Row => 0x140,
+        }
+    }
+    pub fn lane_xor(self) -> usize {
+        match self {
+            Self::Pair => 1,
+            Self::Quad => 2,
+            Self::HalfRow => 7,
+            Self::Row => 15,
+        }
+    }
+}
+
+/// Two independent FP32 operations per lane, with default component selection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum PackedF32Op {
+    Add,
+    Mul,
+    Fma(Vgpr),
+}
+impl PackedF32Op {
+    pub fn addend(self) -> Option<Vgpr> {
+        if let Self::Fma(c) = self {
+            Some(c)
+        } else {
+            None
+        }
+    }
+    pub const fn mnemonic(self) -> &'static str {
+        match self {
+            Self::Add => "V_PK_ADD_F32",
+            Self::Mul => "V_PK_MUL_F32",
+            Self::Fma(_) => "V_PK_FMA_F32",
+        }
+    }
+}
+
+/// Register-pair FP64 arithmetic. FMA's third operand is the addend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Fp64Op {
+    Add,
+    Mul,
+    Fma(Vgpr),
+}
+impl Fp64Op {
+    pub fn addend(self) -> Option<Vgpr> {
+        if let Self::Fma(c) = self {
+            Some(c)
+        } else {
+            None
+        }
+    }
+    pub const fn mnemonic(self) -> &'static str {
+        match self {
+            Self::Add => "V_ADD_F64",
+            Self::Mul => "V_MUL_F64",
+            Self::Fma(_) => "V_FMA_F64",
+        }
+    }
+}
+
+/// Full-wave 16x16 matrix multiply-accumulate, VGPR operands, no broadcast.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Mfma {
+    F64,
+    F32,
+    F16,
+    Bf16,
+    F16K32,
+    Bf16K32,
+    I8K64,
+    F8K128,
+    F6K128,
+    F4K128,
+}
+impl Mfma {
+    pub const ALL: [Self; 10] = [
+        Self::F64,
+        Self::F32,
+        Self::F16,
+        Self::Bf16,
+        Self::F16K32,
+        Self::Bf16K32,
+        Self::I8K64,
+        Self::F8K128,
+        Self::F6K128,
+        Self::F4K128,
+    ];
+    /// CDNA4 §7.1.5. This subset uses the same unscaled format for A and B.
+    pub fn format_selector(self) -> u32 {
+        match self {
+            Self::F6K128 => 2,
+            Self::F4K128 => 4,
+            _ => 0,
+        }
+    }
+    pub fn k(self) -> u32 {
+        match self {
+            Self::F64 | Self::F32 => 4,
+            Self::F16 | Self::Bf16 => 16,
+            Self::F16K32 | Self::Bf16K32 => 32,
+            Self::I8K64 => 64,
+            Self::F8K128 | Self::F6K128 | Self::F4K128 => 128,
+        }
+    }
+    pub fn supports(self, arch: AmdArch) -> bool {
+        arch.is_cdna() && (self.k() < 32 || arch == AmdArch::Cdna4)
+    }
+    pub fn mnemonic(self) -> &'static str {
+        match self {
+            Self::F64 => "V_MFMA_F64_16X16X4_F64",
+            Self::F32 => "V_MFMA_F32_16X16X4_F32",
+            Self::F16 => "V_MFMA_F32_16X16X16_F16",
+            Self::Bf16 => "V_MFMA_F32_16X16X16_BF16",
+            Self::F16K32 => "V_MFMA_F32_16X16X32_F16",
+            Self::Bf16K32 => "V_MFMA_F32_16X16X32_BF16",
+            Self::I8K64 => "V_MFMA_I32_16X16X64_I8",
+            Self::F8K128 | Self::F6K128 | Self::F4K128 => "V_MFMA_F32_16X16X128_F8F6F4",
+        }
+    }
+    pub fn src_words(self) -> u8 {
+        match self {
+            Self::F32 => 1,
+            Self::F16K32 | Self::Bf16K32 | Self::I8K64 | Self::F4K128 => 4,
+            Self::F6K128 => 6,
+            Self::F8K128 => 8,
+            _ => 2,
+        }
+    }
+    pub fn dst_words(self) -> u8 {
+        if self == Self::F64 { 8 } else { 4 }
+    }
+}
+
+/// CDNA VOP1 numeric operations with register sources.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum UnaryOp {
+    U32ToF32,
+    I32ToF32,
+    F32ToU32,
+    F32ToI32,
+    F32ToF64,
+    F64ToF32,
+    U32ToF64,
+    I32ToF64,
+    Round,
+    Floor,
+    Ceil,
+    Trunc,
+    Sqrt,
+    Rsqrt,
+    Exp2,
+    Log2,
+    SqrtF64,
+    RsqrtF64,
+    F64ToI32,
+    F64ToU32,
+    F16ToF32,
+    F32ToF16,
+    Round64,
+    Trunc64,
+    Floor64,
+    RcpF64,
+}
+impl UnaryOp {
+    pub const ALL: [Self; 26] = [
+        Self::U32ToF32,
+        Self::I32ToF32,
+        Self::F32ToU32,
+        Self::F32ToI32,
+        Self::F32ToF64,
+        Self::F64ToF32,
+        Self::U32ToF64,
+        Self::I32ToF64,
+        Self::Round,
+        Self::Floor,
+        Self::Ceil,
+        Self::Trunc,
+        Self::Sqrt,
+        Self::Rsqrt,
+        Self::Exp2,
+        Self::Log2,
+        Self::SqrtF64,
+        Self::RsqrtF64,
+        Self::F64ToI32,
+        Self::F64ToU32,
+        Self::F16ToF32,
+        Self::F32ToF16,
+        Self::Round64,
+        Self::Trunc64,
+        Self::Floor64,
+        Self::RcpF64,
+    ];
+    pub const fn mnemonic(self) -> &'static str {
+        match self {
+            Self::U32ToF32 => "V_CVT_F32_U32",
+            Self::I32ToF32 => "V_CVT_F32_I32",
+            Self::F32ToU32 => "V_CVT_U32_F32",
+            Self::F32ToI32 => "V_CVT_I32_F32",
+            Self::F32ToF64 => "V_CVT_F64_F32",
+            Self::F64ToF32 => "V_CVT_F32_F64",
+            Self::U32ToF64 => "V_CVT_F64_U32",
+            Self::I32ToF64 => "V_CVT_F64_I32",
+            Self::Round => "V_RNDNE_F32",
+            Self::Floor => "V_FLOOR_F32",
+            Self::Ceil => "V_CEIL_F32",
+            Self::Trunc => "V_TRUNC_F32",
+            Self::Sqrt => "V_SQRT_F32",
+            Self::Rsqrt => "V_RSQ_F32",
+            Self::Exp2 => "V_EXP_F32",
+            Self::Log2 => "V_LOG_F32",
+            Self::SqrtF64 => "V_SQRT_F64",
+            Self::RsqrtF64 => "V_RSQ_F64",
+            Self::F64ToI32 => "V_CVT_I32_F64",
+            Self::F64ToU32 => "V_CVT_U32_F64",
+            Self::F16ToF32 => "V_CVT_F32_F16",
+            Self::F32ToF16 => "V_CVT_F16_F32",
+            Self::Round64 => "V_RNDNE_F64",
+            Self::Trunc64 => "V_TRUNC_F64",
+            Self::Floor64 => "V_FLOOR_F64",
+            Self::RcpF64 => "V_RCP_F64",
+        }
+    }
+    pub const fn wide_dst(self) -> bool {
+        matches!(
+            self,
+            Self::F32ToF64
+                | Self::I32ToF64
+                | Self::U32ToF64
+                | Self::Round64
+                | Self::Trunc64
+                | Self::Floor64
+                | Self::RcpF64
+                | Self::SqrtF64
+                | Self::RsqrtF64
+        )
+    }
+    pub const fn wide_src(self) -> bool {
+        matches!(
+            self,
+            Self::F64ToF32
+                | Self::Round64
+                | Self::Trunc64
+                | Self::Floor64
+                | Self::RcpF64
+                | Self::SqrtF64
+                | Self::RsqrtF64
+                | Self::F64ToI32
+                | Self::F64ToU32
+        )
+    }
+    pub fn check(self, arch: AmdArch, dst: Vgpr, src: Vgpr) -> Result<(), IsaError> {
+        if !arch.is_cdna() {
+            return Err(IsaError::UnsupportedForTarget {
+                arch,
+                instruction: self.mnemonic(),
+            });
+        }
+        for (r, wide) in [(dst, self.wide_dst()), (src, self.wide_src())] {
+            if wide && !r.0.is_multiple_of(2) {
+                return Err(IsaError::UnalignedRegisterTuple {
+                    kind: "VGPR pair",
+                    base: r.0,
+                    align: 2,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// CDNA global atomics with a returned old value (SC0).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum GlobalAtomicOp {
+    Add,
+    Swap,
+    CmpSwap,
+    SMin,
+    SMax,
+    UMin,
+    UMax,
+    Inc,
+    Dec,
+    And,
+    Or,
+    Xor,
+    AddF32,
+    AddF64,
+    AddX2,
+}
+impl GlobalAtomicOp {
+    pub fn wide(self) -> bool {
+        matches!(self, Self::AddF64 | Self::AddX2)
+    }
+    pub const ALL: [Self; 15] = [
+        Self::Add,
+        Self::Swap,
+        Self::CmpSwap,
+        Self::SMin,
+        Self::SMax,
+        Self::UMin,
+        Self::UMax,
+        Self::Inc,
+        Self::Dec,
+        Self::And,
+        Self::Or,
+        Self::Xor,
+        Self::AddF32,
+        Self::AddF64,
+        Self::AddX2,
+    ];
+    pub fn mnemonic(self) -> &'static str {
+        match self {
+            Self::Add => "GLOBAL_ATOMIC_ADD",
+            Self::Swap => "GLOBAL_ATOMIC_SWAP",
+            Self::CmpSwap => "GLOBAL_ATOMIC_CMPSWAP",
+            Self::SMin => "GLOBAL_ATOMIC_SMIN",
+            Self::SMax => "GLOBAL_ATOMIC_SMAX",
+            Self::UMin => "GLOBAL_ATOMIC_UMIN",
+            Self::UMax => "GLOBAL_ATOMIC_UMAX",
+            Self::Inc => "GLOBAL_ATOMIC_INC",
+            Self::Dec => "GLOBAL_ATOMIC_DEC",
+            Self::And => "GLOBAL_ATOMIC_AND",
+            Self::Or => "GLOBAL_ATOMIC_OR",
+            Self::Xor => "GLOBAL_ATOMIC_XOR",
+            Self::AddF32 => "GLOBAL_ATOMIC_ADD_F32",
+            Self::AddF64 => "GLOBAL_ATOMIC_ADD_F64",
+            Self::AddX2 => "GLOBAL_ATOMIC_ADD_X2",
+        }
+    }
+    pub fn check_data(self, data: Vgpr) -> Result<(), IsaError> {
+        if (self.wide() || self == Self::CmpSwap) && !data.0.is_multiple_of(2) {
+            return Err(IsaError::UnalignedRegisterTuple {
+                kind: "VGPR pair",
+                base: data.0,
+                align: 2,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Returning dword LDS operations used for software coordination.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum LdsAtomic {
+    Exchange,
+    Increment,
+    Or,
+}
+impl LdsAtomic {
+    pub fn mnemonic(self) -> &'static str {
+        match self {
+            Self::Exchange => "DS_WRXCHG_RTN_B32",
+            Self::Increment => "DS_INC_RTN_U32",
+            Self::Or => "DS_OR_RTN_B32",
+        }
+    }
+}
+/// CDNA VOP3 integer operations. Shifts use the low five count bits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum TernaryOp {
+    AndOr,
+    Or3,
+    Add3,
+    ShlAdd,
+    AddShl,
+    ShlOr,
+}
+
+impl TernaryOp {
+    pub const ALL: [Self; 6] = [
+        Self::AndOr,
+        Self::Or3,
+        Self::Add3,
+        Self::ShlAdd,
+        Self::AddShl,
+        Self::ShlOr,
+    ];
+    pub fn mnemonic(self) -> &'static str {
+        match self {
+            Self::AndOr => "V_AND_OR_B32",
+            Self::Or3 => "V_OR3_B32",
+            Self::Add3 => "V_ADD3_U32",
+            Self::ShlAdd => "V_LSHL_ADD_U32",
+            Self::AddShl => "V_ADD_LSHL_U32",
+            Self::ShlOr => "V_LSHL_OR_B32",
+        }
+    }
+}
+
+/// Admitted AMD GPU instruction set spanning CDNA3/4 (`gfx942` and `gfx950`) and RDNA4 (`gfx1201`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum AmdInst {
+    VTernary {
+        op: TernaryOp,
+        dst: Vgpr,
+        src: [VecSrc; 3],
+    },
+    VUnary {
+        op: UnaryOp,
+        dst: Vgpr,
+        src: Vgpr,
+    },
+    SBarrier,
+    DsAtomic {
+        op: LdsAtomic,
+        dst: Vgpr,
+        addr: Vgpr,
+        data: Vgpr,
+    },
+    DsAddReturn {
+        dst: Vgpr,
+        addr: Vgpr,
+        data: Vgpr,
+    },
+    DsAdd {
+        addr: Vgpr,
+        data: Vgpr,
+    },
+    DsSingle {
+        bytes: u8,
+        write: bool,
+        addr: Vgpr,
+        data: Vgpr,
+        offset: u16,
+    },
+    /// CDNA4 16-bit transpose within groups of 16 lanes. Writes a VGPR pair.
+    DsReadTr16 {
+        addr: Vgpr,
+        dst: Vgpr,
+        offset: u16,
+    },
+    Ds64 {
+        write: bool,
+        addr: Vgpr,
+        data: Vgpr,
+        offset: u16,
+    },
+    /// The accumulator is both source C and destination D.
+    Matrix {
+        kind: Mfma,
+        acc: Vgpr,
+        a: Vgpr,
+        b: Vgpr,
+    },
+    /// Signed dword displacement from the next instruction.
+    SBranchScc1(i16),
+    /// CDNA S_SETREG_IMM32_B32 restricted to MODE.FP_ROUND64_16.
+    SetRound64(u8),
+    VF64 {
+        op: Fp64Op,
+        dst: Vgpr,
+        a: Vgpr,
+        b: Vgpr,
+    },
+    VLshrrevB32 {
+        dst: Vgpr,
+        shift: VecSrc,
+        src: Vgpr,
+    },
+    GlobalAtomic {
+        op: GlobalAtomicOp,
+        dst: Vgpr,
+        vaddr: Vgpr,
+        data: Vgpr,
+        saddr: SgprPair,
+    },
+    GlobalLoadU32x2 {
+        dst: Vgpr,
+        vaddr: Vgpr,
+        saddr: SgprPair,
+        offset: i32,
+    },
+    GlobalStoreU32x2 {
+        data: Vgpr,
+        vaddr: Vgpr,
+        saddr: SgprPair,
+        offset: i32,
+    },
     // --- Control & Waits ---
     SEndpgm,
     SNop {
         count: u8,
     },
-    /// CDNA3 combined counter wait (`s_waitcnt`).
+    /// CDNA combined counter wait (`s_waitcnt`).
     SWaitCnt(Cdna3WaitCnt),
     /// RDNA4 load counter wait (`s_wait_loadcnt`).
     SWaitLoadCnt(u8),
@@ -522,13 +1042,13 @@ pub enum AmdInst {
     SWaitAlu(u16),
 
     // --- Scalar Memory (Kernarg / Read-only Loads) ---
-    /// 64-bit scalar load (`s_load_dwordx2` on CDNA3, `s_load_b64` on RDNA4).
+    /// 64-bit scalar load (`s_load_dwordx2` on CDNA3/4, `s_load_b64` on RDNA4).
     SLoad64 {
         dst: SgprPair,
         base: SgprPair,
         offset: i32,
     },
-    /// 128-bit scalar load (`s_load_dwordx4` on CDNA3, `s_load_b128` on RDNA4).
+    /// 128-bit scalar load (`s_load_dwordx4` on CDNA3/4, `s_load_b128` on RDNA4).
     SLoad128 {
         dst: SgprQuad,
         base: SgprPair,
@@ -536,17 +1056,29 @@ pub enum AmdInst {
     },
 
     // --- Scalar ALU ---
+    /// CDNA S_MOV_B64 between EXEC and an aligned scalar pair.
+    ExecMove {
+        pair: SgprPair,
+        restore: bool,
+    },
+    /// CDNA4 panel base (SGPR) or restore the unclamped LDS range (None).
+    SetM0(Option<Sgpr>),
+    /// Zero immediate offset. M0 supplies the wave's LDS base.
+    GlobalLoadLdsX4 {
+        vaddr: Vgpr,
+        saddr: SgprPair,
+    },
     SMovB32 {
         dst: Sgpr,
         src: ScalarSrc,
     },
-    /// Wrapping/carry-out unsigned 32-bit scalar add (`s_add_u32` on CDNA3, `s_add_co_u32` on RDNA4).
+    /// Wrapping/carry-out unsigned 32-bit scalar add (`s_add_u32` on CDNA3/4, `s_add_co_u32` on RDNA4).
     SAddU32 {
         dst: Sgpr,
         lhs: ScalarSrc,
         rhs: ScalarSrc,
     },
-    /// Carry-in unsigned 32-bit scalar add (`s_addc_u32` on CDNA3, `s_add_co_ci_u32` on RDNA4).
+    /// Carry-in unsigned 32-bit scalar add (`s_addc_u32` on CDNA3/4, `s_add_co_ci_u32` on RDNA4).
     SAddcU32 {
         dst: Sgpr,
         lhs: ScalarSrc,
@@ -583,11 +1115,50 @@ pub enum AmdInst {
         dst: Vgpr,
         src: VecSrc,
     },
-    /// Wrapping 32-bit vector add (`v_add_u32` on CDNA3, `v_add_nc_u32` on RDNA4).
+    /// Wrapping 32-bit vector add (`v_add_u32` on CDNA3/4, `v_add_nc_u32` on RDNA4).
     VAddU32 {
         dst: Vgpr,
         lhs: VecSrc,
         rhs: Vgpr,
+    },
+    VSubU32 {
+        dst: Vgpr,
+        lhs: VecSrc,
+        rhs: Vgpr,
+    },
+    VMulF32 {
+        dst: Vgpr,
+        lhs: VecSrc,
+        rhs: Vgpr,
+    },
+    /// Four unsigned packed byte products plus a wrapping 32-bit accumulator.
+    VDot4U8 {
+        dst: Vgpr,
+        a: Vgpr,
+        b: Vgpr,
+        c: Vgpr,
+    },
+    DppAdd {
+        reg: Vgpr,
+        perm: DppSum,
+    },
+    /// Swap upper rows of dst with lower rows of src. Both are read and written.
+    PermlaneSwap {
+        dst: Vgpr,
+        src: Vgpr,
+        half_wave: bool,
+    },
+    PackedF32 {
+        op: PackedF32Op,
+        dst: Vgpr,
+        a: Vgpr,
+        b: Vgpr,
+    },
+    VFmaF32 {
+        dst: Vgpr,
+        a: Vgpr,
+        b: Vgpr,
+        c: Vgpr,
     },
     /// IEEE-754 single-precision vector add (`v_add_f32_e32`).
     VAddF32 {
@@ -616,6 +1187,12 @@ pub enum AmdInst {
         rhs: Vgpr,
     },
     /// Vector compare equal writing `vcc` (`vcc_lo` on RDNA4 wave32).
+    VCmpLt {
+        lhs: VecSrc,
+        rhs: Vgpr,
+        signed: bool,
+        mask: bool,
+    },
     VCmpEqU32 {
         lhs: VecSrc,
         rhs: Vgpr,
@@ -653,21 +1230,248 @@ pub enum AmdInst {
         offset: u16,
     },
 
-    // --- Global Memory (32-bit aligned, SGPR 64-bit base + VGPR 32-bit byte offset) ---
-    /// 32-bit global load (`global_load_dword` on CDNA3, `global_load_b32` on RDNA4).
+    // --- Global Memory (naturally aligned, SGPR 64-bit base + VGPR 32-bit byte offset) ---
+    GlobalLoadU8 {
+        dst: Vgpr,
+        vaddr: Vgpr,
+        saddr: SgprPair,
+        offset: i32,
+    },
+    GlobalLoadU16 {
+        dst: Vgpr,
+        vaddr: Vgpr,
+        saddr: SgprPair,
+        offset: i32,
+    },
+    /// 32-bit global load (`global_load_dword` on CDNA3/4, `global_load_b32` on RDNA4).
     GlobalLoadU32 {
         dst: Vgpr,
         vaddr: Vgpr,
         saddr: SgprPair,
         offset: i32,
     },
-    /// 32-bit global store (`global_store_dword` on CDNA3, `global_store_b32` on RDNA4).
+    GlobalStoreU8 {
+        data: Vgpr,
+        vaddr: Vgpr,
+        saddr: SgprPair,
+        offset: i32,
+    },
+    GlobalStoreU16 {
+        data: Vgpr,
+        vaddr: Vgpr,
+        saddr: SgprPair,
+        offset: i32,
+    },
+    /// 32-bit global store (`global_store_dword` on CDNA3/4, `global_store_b32` on RDNA4).
     GlobalStoreU32 {
         vaddr: Vgpr,
         data: Vgpr,
         saddr: SgprPair,
         offset: i32,
     },
+    /// CDNA 128-bit load into four consecutive registers starting at dst.
+    GlobalLoadU32x4 {
+        dst: Vgpr,
+        vaddr: Vgpr,
+        saddr: SgprPair,
+        offset: i32,
+    },
+    /// CDNA 128-bit store from four consecutive registers starting at data.
+    GlobalStoreU32x4 {
+        vaddr: Vgpr,
+        data: Vgpr,
+        saddr: SgprPair,
+        offset: i32,
+    },
+}
+
+impl AmdInst {
+    pub fn check_cooperative(self, arch: AmdArch) -> Result<(), IsaError> {
+        let tuple = |v: Vgpr, align: u8| {
+            if v.0.is_multiple_of(align) {
+                Ok(())
+            } else {
+                Err(IsaError::UnalignedRegisterTuple {
+                    kind: "cooperative tuple",
+                    base: v.0,
+                    align,
+                })
+            }
+        };
+        match self {
+            Self::PermlaneSwap { dst, src, .. } if arch != AmdArch::Cdna4 || dst == src => {
+                Err(IsaError::UnsupportedForTarget {
+                    arch,
+                    instruction: "V_PERMLANE_SWAP distinct VGPRs",
+                })
+            }
+            Self::DppAdd { .. } if arch != AmdArch::Cdna4 => Err(IsaError::UnsupportedForTarget {
+                arch,
+                instruction: "V_ADD_U32_DPP",
+            }),
+            Self::PackedF32 { op, dst, a, b } => {
+                if arch != AmdArch::Cdna4 {
+                    return Err(IsaError::UnsupportedForTarget {
+                        arch,
+                        instruction: op.mnemonic(),
+                    });
+                }
+                for r in [dst, a, b].into_iter().chain(op.addend()) {
+                    tuple(r, 2)?;
+                }
+                Ok(())
+            }
+            Self::DsReadTr16 { dst, offset, .. } => {
+                if arch != AmdArch::Cdna4 || offset % 8 != 0 {
+                    return Err(IsaError::UnsupportedForTarget {
+                        arch,
+                        instruction: "aligned DS_READ_B64_TR_B16",
+                    });
+                }
+                tuple(dst, 2)
+            }
+            Self::SetM0(_) | Self::GlobalLoadLdsX4 { .. } if arch != AmdArch::Cdna4 => {
+                Err(IsaError::UnsupportedForTarget {
+                    arch,
+                    instruction: "CDNA4 direct LDS panel",
+                })
+            }
+            Self::SBarrier
+            | Self::DsAtomic { .. }
+            | Self::DsAddReturn { .. }
+            | Self::DsAdd { .. }
+            | Self::DsSingle { .. }
+            | Self::Ds64 { .. }
+            | Self::Matrix { .. }
+                if !arch.is_cdna() =>
+            {
+                Err(IsaError::UnsupportedForTarget {
+                    arch,
+                    instruction: "CDNA cooperative operation",
+                })
+            }
+            Self::DsSingle { bytes, .. } if !matches!(bytes, 1 | 2 | 4) => {
+                Err(IsaError::UnsupportedForTarget {
+                    arch,
+                    instruction: "invalid LDS transfer width",
+                })
+            }
+            Self::Ds64 { data, .. } => tuple(data, 2),
+            Self::Matrix { kind, acc, a, b } => {
+                if !kind.supports(arch) {
+                    return Err(IsaError::UnsupportedForTarget {
+                        arch,
+                        instruction: kind.mnemonic(),
+                    });
+                }
+                tuple(acc, kind.dst_words())?;
+                let width = u16::from(kind.src_words());
+                let start = u16::from(acc.0);
+                for r in [a, b] {
+                    tuple(r, if kind.k() == 128 { 2 } else { kind.src_words() })?;
+                }
+                if [a, b].iter().any(|r| {
+                    let s = u16::from(r.0);
+                    s + width > 256
+                        || (s < start + u16::from(kind.dst_words()) && s + width > start)
+                }) {
+                    return Err(IsaError::UnsupportedForTarget {
+                        arch,
+                        instruction: "matrix source exceeds VGPR file or overlaps accumulator",
+                    });
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Number of bytes per VGPR transferred to or from device memory.
+    pub const fn global_element_bytes(self) -> usize {
+        match self {
+            Self::GlobalLoadU8 { .. } | Self::GlobalStoreU8 { .. } => 1,
+            Self::GlobalLoadU16 { .. } | Self::GlobalStoreU16 { .. } => 2,
+            _ => 4,
+        }
+    }
+
+    /// Number of VGPRs transferred by a global memory operation.
+    #[must_use]
+    pub const fn global_dwords(self) -> u8 {
+        match self {
+            Self::GlobalLoadU32x2 { .. } | Self::GlobalStoreU32x2 { .. } => 2,
+            Self::GlobalLoadU32x4 { .. }
+            | Self::GlobalStoreU32x4 { .. }
+            | Self::GlobalLoadLdsX4 { .. } => 4,
+            Self::GlobalLoadU8 { .. }
+            | Self::GlobalLoadU16 { .. }
+            | Self::GlobalStoreU8 { .. }
+            | Self::GlobalStoreU16 { .. }
+            | Self::GlobalLoadU32 { .. }
+            | Self::GlobalStoreU32 { .. }
+            | Self::GlobalAtomic { .. } => 1,
+            _ => 0,
+        }
+    }
+
+    pub fn check_fp64(self, arch: AmdArch) -> Result<(), IsaError> {
+        if let Self::VF64 { op, dst, a, b } = self {
+            if !arch.is_cdna() {
+                return Err(IsaError::UnsupportedForTarget {
+                    arch,
+                    instruction: op.mnemonic(),
+                });
+            }
+            for r in [dst, a, b].into_iter().chain(op.addend()) {
+                if r.0 % 2 != 0 {
+                    return Err(IsaError::UnalignedRegisterTuple {
+                        kind: "VGPR pair",
+                        base: r.0,
+                        align: 2,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the entire VGPR range before encoding or indexing physical registers.
+    pub fn check_global_tuple(self, arch: AmdArch) -> Result<(), IsaError> {
+        if self.global_element_bytes() < 4 && !arch.is_cdna() {
+            return Err(IsaError::UnsupportedForTarget {
+                arch,
+                instruction: "GLOBAL subword",
+            });
+        }
+        let reg = match self {
+            Self::GlobalLoadU32x2 { dst, .. } | Self::GlobalLoadU32x4 { dst, .. } => dst.0,
+            Self::GlobalStoreU32x2 { data, .. } | Self::GlobalStoreU32x4 { data, .. } => data.0,
+            _ => return Ok(()),
+        };
+        if !arch.is_cdna() {
+            return Err(IsaError::UnsupportedForTarget {
+                arch,
+                instruction: "GLOBAL_DWORDX4",
+            });
+        }
+        let max = arch.max_vgpr() - (self.global_dwords() - 1);
+        if reg > max {
+            return Err(IsaError::InvalidRegister {
+                arch,
+                kind: "VGPR quad",
+                reg,
+                max,
+            });
+        }
+        if !reg.is_multiple_of(2) {
+            return Err(IsaError::UnalignedRegisterTuple {
+                kind: "VGPR quad",
+                base: reg,
+                align: 2,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Errors returned by target construction, encoding, or decoding.
@@ -782,7 +1586,7 @@ impl fmt::Display for IsaError {
             Self::UnalignedRegisterTuple { kind, base, align } => {
                 write!(
                     f,
-                    "{kind} base s{base} must be aligned to a multiple of {align}"
+                    "{kind} base {base} must be aligned to a multiple of {align}"
                 )
             }
             Self::OperandOutOfRange {

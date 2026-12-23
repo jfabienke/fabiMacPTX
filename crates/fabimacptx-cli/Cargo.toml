@@ -12,6 +12,8 @@ name = "fabimacptx"
 path = "src/main.rs"
 
 [dependencies]
+amd-codegen = { path = "../amd-codegen" }
+amd-isa = { path = "../amd-isa" }
 kir = { path = "../kir" }
 kir-eval = { path = "../kir-eval" }
 kir-search = { path = "../kir-search" }
@@ -19,6 +21,7 @@ agx-codegen = { path = "../agx-codegen" }
 agx-iogpu = { path = "../agx-iogpu" }
 
 [features]
+hardware-fixtures = ["amd-codegen/hardware-fixtures"]
 default = []
 live-iogpu = ["agx-iogpu/live-iogpu"]
 # Opt in to case-bound O3 lowering without enabling hardware submission.
@@ -29,6 +32,7 @@ o3-tile = ["o3-native", "agx-codegen/o3-tile"]
 o3-cooperative = ["o3-tile", "agx-codegen/o3-packet"]
 o3-loops = ["o3-cooperative", "agx-codegen/o3-loops"]
 o3-immediates = ["o3-loops", "agx-codegen/o3-immediates"]
+o3-canonical = ["o3-immediates", "kir-eval/o3-canonical"]
 
 [lints]
 workspace = true

@@ -3,31 +3,84 @@ name: CI
 on:
   push:
     branches: [main]
+    paths: &inputs
+      - '.github/workflows/ci.yml'
+      - '.github/ci/**'
+      - '.cargo/**'
+      - 'Cargo.*'
+      - 'rust-toolchain*'
+      - 'crates/**'
+      - 'examples/**'
+      - 'benchmarks/cuda/**'
+      - 'benchmarks/metal/**'
+      - 'benchmarks/shared/**'
+      - '!**/*.md'
+      # Published coverage tables and catalogue links have executable checks.
+      - 'benchmarks/cuda/README.md'
+      - 'benchmarks/shared/**/*.md'
   pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Supersede stale PR work. A separate main push may affect different targets.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   offline-check:
-    strategy:
-      matrix:
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      mac: ${{ steps.scope.outputs.mac }}
+      corpus: ${{ steps.scope.outputs.corpus }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select checks from the complete push or PR merge diff
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 -B -m unittest discover -s .github/ci
+          python3 -B .github/ci/scope.py
+      - name: Check shared records and catalogue
+        if: steps.scope.outputs.shared == 'true'
+        run: python3 -B -m unittest discover -s benchmarks/shared
+      - name: Check CUDA fixtures before building
+        if: steps.scope.outputs.cuda == 'true'
+        run: python3 -B -m unittest discover -s benchmarks/cuda
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.scope.outputs.rust == 'true' || steps.scope.outputs.bindings == 'true'
         with:
           components: clippy
-      - name: Clippy (default offline build)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Tests (default offline build)
-        run: cargo test --workspace
-      - name: CUDA fixtures (offline)
+      - name: Clippy and workspace tests
+        if: steps.scope.outputs.rust == 'true'
         run: |
-          python3 -B -m unittest discover -s benchmarks/cuda
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+      - name: Shared backend conformance (offline)
+        if: steps.scope.outputs.shared == 'true' && steps.scope.outputs.rust == 'true'
+        run: |
+          cargo test -p kir-runtime --example shared_bench
+          python3 -B benchmarks/shared/bench.py --smoke --out target/shared-smoke.jsonl
+      - name: CUDA smoke tests at each optimization tier
+        if: steps.scope.outputs.cuda == 'true' && steps.scope.outputs.rust == 'true'
+        run: |
           cargo build -p fabimacptx-cli
           for tier in O1 O2 O3; do
             python3 -B benchmarks/cuda/run.py --cli target/debug/fabimacptx --tier "$tier"
           done
       - name: Native KIR and language bindings
+        if: steps.scope.outputs.bindings == 'true'
         run: |
           cargo test -p kir-runtime --example compare_metal
           python3 -B -m unittest discover -s benchmarks/metal
@@ -38,28 +91,60 @@ jobs:
           cc -Wall -Werror -Icrates/kir-ffi/include crates/kir-ffi/tests/saxpy.c -Ltarget/debug -lkir_ffi -Wl,-rpath,"$PWD/target/debug" -o target/debug/kir-c-test
           target/debug/kir-c-test
           PYTHONPATH=crates/kir-ffi/python python3 -B crates/kir-ffi/tests/test_map.py
+
+  apple:
+    needs: offline-check
+    if: needs.offline-check.outputs.mac == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Check Apple builds and offline runtime
+        run: |
+          cargo clippy --locked --workspace --features live-iogpu --all-targets -- -D warnings
+          cargo test --locked -p agx-iogpu -p kir-metal -p kir-runtime -p kir-ffi
       - name: Objective-C compute adapter (offline)
-        if: runner.os == 'macOS'
         run: |
           bash benchmarks/metal/build_adapter.sh
           python3 -B benchmarks/metal/adapter_cases.py target/metal-adapter/scale --air benchmarks/cuda/workloads/scaling.ll
-      - name: Clippy (macOS live-iogpu feature check)
-        if: runner.os == 'macOS'
-        run: cargo clippy --workspace --features live-iogpu --all-targets -- -D warnings
 
   cuda-coverage:
+    needs: offline-check
+    if: github.event_name != 'pull_request' && needs.offline-check.outputs.corpus == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: cuda-coverage-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      SAMPLES_REV: 0ec046d5e99d7214cc8e9fbac2cc1e66f3019878
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Cache just the generated PTX. Include all inputs to the toolchain
+      # self-test as well, so changes to the CUDA runner cannot bypass it.
+      - uses: actions/cache@v6
+        id: ptx
+        with:
+          path: target/cuda-corpus
+          key: ptx-${{ runner.arch }}-${{ env.SAMPLES_REV }}-${{ hashFiles('benchmarks/cuda/*.sh', 'benchmarks/cuda/samples.txt', 'benchmarks/cuda/cuda_runner/**', 'benchmarks/cuda/workloads/pointwise.*') }}
+      - uses: actions/checkout@v7
+        if: steps.ptx.outputs.cache-hit != 'true'
         with:
           repository: NVIDIA/cuda-samples
-          ref: 0ec046d5e99d7214cc8e9fbac2cc1e66f3019878
+          ref: ${{ env.SAMPLES_REV }}
           path: target/cuda-samples
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
       - name: Rebuild PTX and check CUDA runner without a GPU
+        if: steps.ptx.outputs.cache-hit != 'true'
         run: bash benchmarks/cuda/rebuild.sh
+      - uses: dtolnay/rust-toolchain@stable
       - name: Check entry coverage and simulate newly supported kernels
         run: |
           cargo build --release -p kir-eval --example ptx_coverage
@@ -72,19 +157,14 @@ jobs:
           python3 -B benchmarks/cuda/reference.py target/cuda-corpus > target/m25-offline.jsonl
           python3 -B benchmarks/cuda/orbstack.py target/cuda-corpus --backend g13-sim --preflight > target/n02-preflight.jsonl
           cmp benchmarks/cuda/results/n02-preflight.jsonl target/n02-preflight.jsonl
-          python3 -B benchmarks/cuda/hardware.py --list-cohorts > target/hardware-cohorts.txt || exit 1
-          while IFS= read -r cohort; do
-            pin=$cohort
-            if [ "$cohort" = h02 ]; then pin=h01; fi
-            python3 -B benchmarks/cuda/hardware.py target/cuda-corpus --cohort "$cohort" > "target/$pin-preflight.jsonl" || exit 1
-            cmp "benchmarks/cuda/results/$pin-preflight.jsonl" "target/$pin-preflight.jsonl" || exit 1
-          done < target/hardware-cohorts.txt
+          python3 -B benchmarks/cuda/hardware.py target/cuda-corpus --check-preflights target
           python3 -B benchmarks/cuda/probe_module.py
           python3 -B benchmarks/cuda/run.py --samples target/cuda-corpus
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - uses: actions/upload-artifact@v7
+        if: failure() || github.event_name == 'workflow_dispatch'
         with:
           name: cuda-coverage
+          retention-days: 3
           path: |
             target/cuda-coverage.jsonl
             target/m-current.cases.jsonl

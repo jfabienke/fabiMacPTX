@@ -39,6 +39,19 @@ fn vector() -> VerifiedKernel {
 }
 
 #[test]
+fn verified_builder_and_textual_saxpy_have_matching_requirements() {
+    let kernel = saxpy(true);
+    let native = kernel.requirements(FloatMode::G13);
+    let roundtrip: Module = kernel.module().to_string().parse().expect("text KIR");
+    let raw = roundtrip.kernels[0]
+        .requirements(FloatMode::G13)
+        .expect("raw KIR");
+    let target = kir_runtime::capability::TargetEnvironment::g13();
+    assert_eq!(native.operations(), raw.operations());
+    assert!(target.assess(&native, Some(launch_1d(2, 8))).supported());
+}
+
+#[test]
 fn guarded_launch_reuses_code_and_buffers() {
     let program = saxpy(true);
     let inputs: Vec<_> = (0..16).map(|i| i as f32).collect();
@@ -260,6 +273,28 @@ fn specialization_and_integer_execution() {
         assert_eq!(y.read(), [c - 1, c + 1]);
     }
     assert_eq!(d.cached_kernels(), 2);
+}
+
+#[test]
+fn subgroup_objects_require_matching_target_wave_and_launch() {
+    use kir_runtime::cross::SumStrategy;
+    use kir_runtime::{SubgroupSum, SubgroupWidth};
+    let plan = SubgroupSum::plan(SubgroupWidth::Native, 64, 128).expect("plan");
+    for (target, block_x) in [
+        (ObjectTarget::AmdGfx1100, 128),
+        (ObjectTarget::AmdGfx90a, 64),
+        (ObjectTarget::SpirvOpenCl64, 128),
+    ] {
+        let backend = CrossCompiler {
+            target,
+            block_x,
+            clang: Default::default(),
+        };
+        assert!(matches!(
+            backend.compile_sum(plan, SumStrategy::ReadLane, Default::default()),
+            Err(kir_runtime::Error::Unsupported(_))
+        ));
+    }
 }
 
 #[test]

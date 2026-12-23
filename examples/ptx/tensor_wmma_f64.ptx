@@ -1,0 +1,22 @@
+.version 8.0
+.target sm_80
+.address_size 64
+
+// Launch exactly one warp. A, C, D are row-major. B is column-major.
+.visible .entry tensor_wmma_f64(.param .u64 A, .param .u64 B, .param .u64 C, .param .u64 D)
+{
+    .reg .b64 %p<4>;
+    ld.param.u64 %p0, [A];
+    ld.param.u64 %p1, [B];
+    ld.param.u64 %p2, [C];
+    ld.param.u64 %p3, [D];
+    .reg .f64 %a<1>, %b<1>;
+    .reg .f64 %c<2>, %d<2>;
+    wmma.load.a.sync.aligned.row.m8n8k4.global.f64 {%a0}, [%p0], 4;
+    wmma.load.b.sync.aligned.col.m8n8k4.global.f64 {%b0}, [%p1], 4;
+    wmma.load.c.sync.aligned.row.m8n8k4.global.f64 {%c0, %c1}, [%p2], 8;
+    wmma.mma.sync.aligned.row.col.m8n8k4.f64.f64.f64.f64.rn
+        {%d0, %d1}, {%a0}, {%b0}, {%c0, %c1};
+    wmma.store.d.sync.aligned.row.m8n8k4.global.f64 [%p3], {%d0, %d1}, 8;
+    ret;
+}

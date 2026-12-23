@@ -66,6 +66,57 @@ pub(crate) fn sample(
             .ok_or_else(|| error("unbound mipmap level"))?;
         return sample(Sample::Float2, level, coords, mode);
     }
+    let fp = footprint(kind, h, data.len(), coords, mode)?;
+    let alu = |op, a: f32, b: f32| {
+        let args = [u64::from(a.to_bits()), u64::from(b.to_bits())];
+        let value = match mode {
+            FloatMode::G13 => softfloat::g13_arithmetic(Scalar::F32, op, &args, Float::default()),
+            FloatMode::Ptx => softfloat::arithmetic(Scalar::F32, op, &args, Float::default()),
+        };
+        f32::from_bits(value as u32)
+    };
+    let mut pixels = [[0; 4]; 8];
+    let mut taps = fp.taps;
+    for (pixel, &base) in pixels.iter_mut().zip(&fp.offsets).take(taps) {
+        for (c, word) in pixel.iter_mut().enumerate() {
+            let p = base + 4 * c;
+            *word = u32::from_le_bytes(std::array::from_fn(|i| data[p + i]));
+        }
+    }
+    for t in fp.weights.into_iter().take(kind.filtered_axes()) {
+        taps /= 2;
+        for i in 0..taps {
+            for c in 0..4 {
+                let a = f32::from_bits(pixels[2 * i][c]);
+                let b = f32::from_bits(pixels[2 * i + 1][c]);
+                let left = alu(Alu::Mul, a, alu(Alu::Sub, 1., t));
+                let right = alu(Alu::Mul, b, t);
+                pixels[i][c] = alu(Alu::Add, left, right).to_bits();
+            }
+        }
+    }
+    Ok(pixels[0])
+}
+
+/// Byte offsets in corner order, followed by linear interpolation in axis order.
+/// Only the first `taps` offsets are valid.
+pub struct Footprint {
+    pub offsets: [usize; 8],
+    pub taps: usize,
+    pub weights: [f32; 3],
+}
+
+/// Resolve one level of a texture without consulting its pixel data.
+pub fn footprint(
+    kind: Sample,
+    h: [u32; 4],
+    len: usize,
+    coords: [u32; 3],
+    mode: FloatMode,
+) -> Result<Footprint, Error> {
+    if kind == Sample::Level2 {
+        return Err(error("resolve mipmap level first"));
+    }
     let dims = kind.dimensions();
     let flags = h[3] & 255;
     let count = h[..dims]
@@ -73,7 +124,8 @@ pub(crate) fn sample(
         .try_fold(4usize, |n, &m| n.checked_mul(m as usize))
         .ok_or_else(|| error("texture size overflow"))?;
     if h != header(&h[..dims], flags, count)?
-        || count > (data.len() - 16) / 4
+        || len < 16
+        || count > (len - 16) / 4
         || (flags & UINT != 0) != kind.integer_channels()
         || kind.integer_coordinates() && flags & (NORMALIZED | LINEAR) != 0
     {
@@ -110,7 +162,7 @@ pub(crate) fn sample(
             (x, -y, 4)
         };
         let coord = |a| alu(Alu::Mul, alu(Alu::Add, alu(Alu::Div, a, m), 1.), 0.5).to_bits();
-        return sample(Sample::Layered2, data, [coord(u), coord(v), layer], mode);
+        return footprint(Sample::Layered2, h, len, [coord(u), coord(v), layer], mode);
     }
     let linear = flags & LINEAR != 0;
     let mut low = [0usize; 3];
@@ -135,32 +187,21 @@ pub(crate) fn sample(
         low[axis] = x as usize;
         weights[axis] = alu(Alu::Sub, x, low[axis] as f32);
     }
-    let mut pixels = [[0; 4]; 8];
-    let mut taps = if linear { 1 << kind.filtered_axes() } else { 1 };
-    for (corner, pixel) in pixels.iter_mut().take(taps).enumerate() {
+    let mut offsets = [0; 8];
+    let taps = if linear { 1 << kind.filtered_axes() } else { 1 };
+    for (corner, offset) in offsets.iter_mut().take(taps).enumerate() {
         let mut index = 0;
         for axis in (0..dims).rev() {
             let n = h[axis] as usize;
             index = index * n + (low[axis] + ((corner >> axis) & 1)).min(n - 1);
         }
-        for (c, word) in pixel.iter_mut().enumerate() {
-            let p = 16 + index * 16 + 4 * c;
-            *word = u32::from_le_bytes(std::array::from_fn(|i| data[p + i]));
-        }
+        *offset = 16 + index * 16;
     }
-    for t in weights.into_iter().take(kind.filtered_axes()) {
-        taps /= 2;
-        for i in 0..taps {
-            for c in 0..4 {
-                let a = f32::from_bits(pixels[2 * i][c]);
-                let b = f32::from_bits(pixels[2 * i + 1][c]);
-                let left = alu(Alu::Mul, a, alu(Alu::Sub, 1., t));
-                let right = alu(Alu::Mul, b, t);
-                pixels[i][c] = alu(Alu::Add, left, right).to_bits();
-            }
-        }
-    }
-    Ok(pixels[0])
+    Ok(Footprint {
+        offsets,
+        taps,
+        weights,
+    })
 }
 
 /// Surface dimensions count bytes per row, rows per plane, and planes.
@@ -191,6 +232,16 @@ pub(crate) fn surface_offset(data: &[u8], x: u32, y: u32, z: u32, bytes: u8) -> 
         .first_chunk::<4>()
         .ok_or_else(|| error("invalid header"))?
         .map(u32::from_le_bytes);
+    surface_address([width, height, depth, tag], data.len(), [x, y, z], bytes)
+}
+
+/// Check a byte-addressed surface access using only its descriptor.
+pub fn surface_address(
+    [width, height, depth, tag]: [u32; 4],
+    len: usize,
+    [x, y, z]: [u32; 3],
+    bytes: u8,
+) -> Result<u32, Error> {
     let n = u32::from(bytes);
     let size = width
         .checked_mul(height)
@@ -198,7 +249,9 @@ pub(crate) fn surface_offset(data: &[u8], x: u32, y: u32, z: u32, bytes: u8) -> 
         .ok_or_else(|| error("surface too large"))?;
     if tag != SURFACE_TAG
         || size > u32::MAX - 16
-        || size as usize > data.len() - 16
+        || n == 0
+        || len < 16
+        || size as usize > len - 16
         || x.checked_add(n).is_none_or(|end| end > width)
         || y >= height
         || z >= depth

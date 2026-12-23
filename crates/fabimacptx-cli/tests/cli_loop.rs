@@ -1592,3 +1592,123 @@ fn air_lower_check_eval_and_diff_share_the_frontend() {
         "{err}"
     );
 }
+
+#[test]
+fn requirements_emits_deterministic_decisions_and_fails_closed() {
+    use kir_eval::json::parse;
+    let kernel = include_str!("../../../examples/kir/logical_warps.kir");
+    let args = [
+        "requirements",
+        "-",
+        "--target",
+        "wave64-model",
+        "--case-json",
+        r#"{"block":[8,8,1]}"#,
+    ];
+    let (ok, out, _) = run_cli(&args, Some(kernel));
+    assert!(ok, "{out}");
+    assert_eq!(out, run_cli(&args, Some(kernel)).1);
+    let parsed = parse(&out).expect("valid JSON");
+    let obj = parsed.as_obj().expect("object");
+    assert_eq!(obj["logical_width"].as_u32(), Ok(32));
+    assert_eq!(obj["physical_width"].as_u32(), Ok(64));
+    let ops = obj["operations"].as_arr().expect("operations");
+    let emulated: Vec<_> = ops
+        .iter()
+        .filter_map(|v| v.as_obj().ok()?.get("strategy")?.as_str().ok())
+        .collect();
+    assert_eq!(
+        emulated,
+        ["lane_modulo_32", "select_ballot_half", "rebase_broadcast"]
+    );
+
+    let split = include_str!("../../../examples/ptx/split_warp_barrier.ptx");
+    let (ok, out, _) = run_cli(&["requirements", "-", "--g13"], Some(split));
+    assert!(!ok && out.contains("same-site warp barrier"), "{out}");
+    parse(&out).expect("rejection is JSON");
+    // The profile is conservative. Actual G13 evaluation checks the PCs
+    // reached on this launch, independently of the optional static report.
+    let case = include_str!("../../../examples/ptx/split_warp_barrier.case.json");
+    let mut eval = vec!["eval", "-", "--g13", "--case-json", case];
+    let (ok, out, _) = run_cli(&eval, Some(split));
+    assert!(
+        !ok && out.contains("sim_diff") && out.contains("rendezvous"),
+        "{out}"
+    );
+    eval.push("--interp-only");
+    let (ok, out, _) = run_cli(&eval, Some(split));
+    assert!(ok && out.contains("\"mismatches\":0"), "{out}");
+    let multi = include_str!("../../../benchmarks/cuda/workloads/scaling.kir");
+    for extra in [
+        vec![],
+        vec!["--kernel", "missing"],
+        vec!["--target", "unknown"],
+    ] {
+        let mut flags = vec!["requirements", "-"];
+        flags.extend(extra);
+        assert!(!run_cli(&flags, Some(multi)).0);
+    }
+    let (ok, out, _) = run_cli(
+        &["requirements", "-", "--kernel", "row_sum", "--g13"],
+        Some(multi),
+    );
+    assert!(ok && out.contains("\"kernel\":\"row_sum\""), "{out}");
+    parse(&out).expect("multi-entry selection is JSON");
+}
+
+#[test]
+fn wave64_separates_arithmetic_from_offline_engine_selection() {
+    use kir_eval::json::{Val, parse};
+    let src = include_str!("../../../examples/kir/logical_warps.kir");
+    let case = r#"{"block":[33,1,1],"bufs":{"out":{"u32_fill":[0,33]}},"params":[{"buf":"out"}]}"#;
+    for (profile, supported) in [("wave64-model", false), ("wave64-sim", true)] {
+        let (ok, out, _) = run_cli(
+            &[
+                "requirements",
+                "-",
+                "--g13",
+                "--target",
+                profile,
+                "--case-json",
+                case,
+            ],
+            Some(src),
+        );
+        assert_eq!(ok, supported, "{out}");
+    }
+    for (flag, mode, checked) in [("--compare-g13", "ptx", true), ("--g13", "g13", false)] {
+        let (ok, out, _) = run_cli(
+            &["wave64", "-", "--case-json", case, flag, "--output-hex"],
+            Some(src),
+        );
+        assert!(ok, "{out}");
+        let parsed = parse(&out).expect("wave64 JSON");
+        let obj = parsed.as_obj().expect("object");
+        assert_eq!(obj["target"].as_str(), Ok("wave64-sim"));
+        assert_eq!(obj["mode"].as_str(), Ok(mode));
+        assert_eq!(obj["reference_exact"], Val::Bool(true));
+        assert_eq!(obj["g13_checked"], Val::Bool(checked));
+        assert_eq!(obj["partial_waves"].as_u32(), Ok(1));
+        let hex = obj["wave64_output_hex"].as_str().expect("hex");
+        assert_eq!(
+            hex.len(),
+            2 * obj["arena_bytes"].as_u32().expect("bytes") as usize
+        );
+        assert!(hex[32 * 8..].starts_with("40000000"));
+    }
+    for flags in [
+        vec!["wave64", "-"],
+        vec!["wave64", "-", "--case-json", case, "--live"],
+    ] {
+        let (ok, out, _) = run_cli(&flags, None);
+        assert!(!ok && out.contains(r#""stage":"args""#), "{out}");
+    }
+    let (ok, out, _) = run_cli(
+        &["wave64", "-", "--case-json", case],
+        Some(&src.replace("special tid.y", "special reserved_smem_offset_0")),
+    );
+    assert!(
+        !ok && out.contains(r#""stage":"wave64_requirements""#),
+        "{out}"
+    );
+}

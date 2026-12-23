@@ -19,7 +19,7 @@ class Amd02GeneratorTests(unittest.TestCase):
         first = generate_all(REFS_AMD)
         second = generate_all(REFS_AMD)
         self.assertEqual(first, second)
-        self.assertEqual(sorted(first.keys()), ["cdna3.rs", "mod.rs", "rdna4.rs"])
+        self.assertEqual(sorted(first.keys()), ["cdna3.rs", "cdna4.rs", "mod.rs", "rdna4.rs"])
 
     def test_checked_in_files_match_fresh_generation(self) -> None:
         fresh = generate_all(REFS_AMD)

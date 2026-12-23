@@ -1,6 +1,321 @@
 # Native AMD backend for KIR
 
-**Status — proposed design.** Build a Rust compiler from verified KIR to an
+[Automatic composition](amd-auto-composition.md) is available through
+the Rust API and `amd eval --compose compare`. It keeps the original
+program and checks up to two alternatives. Hardware confirmation is pending.
+
+## Implementation status
+
+The Rust compiler emits wave64 code objects for MI300X (`gfx942`, CDNA3) and
+MI350X (`gfx950`, CDNA4). Use `AmdCompiler::mi350x(128)` or
+`AmdTarget::mi350x()` to select the second target. Both support minimal exit,
+typed `u32` copy, and logical32 and native64 wrapping sums with ReadLane or
+Butterfly schedules. The default runtime adapter compiles offline. The separate
+[HIP harness](../benchmarks/amd/mi300x/README.md) runs the hardware checks.
+
+The [MI350X hardware run](../benchmarks/amd/mi300x/results/mi350x-gfx950-2026-12-19/README.md)
+passed all 174 cases on ROCm 7.1.1 with 128 threads per block. This evidence
+covers the six kernels above on `gfx950` only.
+
+An [isolated KFD runner](../benchmarks/amd/mi300x/direct/README.md) also
+dispatches the same HSACOs through AMDA's Linux HAL. The
+[HIP versus KFD measurements](../benchmarks/amd/mi300x/results/mi350x-direct-2026-12-19/README.md)
+separate single-launch latency from batched throughput. This experiment
+leaves the default Rust runtime and workspace dependencies unchanged.
+
+The compiler also accepts a bounded subset of builder-verified pointwise
+`u32` expressions on both targets. Use two disjoint buffers, index by the
+global X ID and store once to `y[i]`. The planner shares repeated loads,
+supports wrapping add and multiply, bitwise AND/OR/XOR and equality-based
+select, and caps register use at v63. The decoded
+simulator accepts initial output values via `simulate_two_buffer_inout_u32`.
+The shared admission pass rejects unsupported shapes before emission.
+
+The [P1 MI350X run](../benchmarks/amd/mi300x/results/mi350x-p1-2026-12-20/README.md)
+adds accumulation and select to the six fixtures. It compares HIP streams,
+HIP Graphs and two KFD fence policies. The opt-in `kir_runtime::amd::KfdSession`
+uses seven scalar and three vectorized data objects on a dedicated Linux MI350X. Other
+pointwise programs remain offline until individually qualified.
+
+The [MI350X throughput study](../benchmarks/amd/mi300x/results/mi350x-throughput-2026-12-20/README.md)
+provides P2 baselines. At 1 GiB per buffer the wide Clang control reached
+1.92× scalar KIR copy throughput and 1.22× scalar KIR accumulation throughput.
+The [P2.1 hardware run](../benchmarks/amd/mi300x/results/mi350x-p21-2026-12-20/README.md)
+measured 6.25 TB/s copy and 5.67 TB/s accumulation with native wide loads
+and stores. The [P2.2–P2.5 hardware study](../benchmarks/amd/mi300x/results/mi350x-p2-2026-12-20/README.md)
+measured up to 68.74 TFLOP/s in native FP64 vector arithmetic and 19.73
+TFLOP/s in a packed 2048² DGEMM.
+
+### Cooperative matrix API
+
+The [P3 measurements](../benchmarks/amd/mi300x/results/mi350x-p3-2026-12-20/README.md)
+cover native FP64, FP32, FP16 and BF16 matrix operations on MI350X.
+`MatrixPlan` accepts square, power-of-two dimensions from 16 to 4096.
+The output is row-major C = AB. Accumulation uses FP64 for doubles and
+FP32 otherwise. This API permits grouped reductions. Use `Fp64Plan` when
+the precise sequential recurrence matters.
+
+```rust
+use kir_runtime::amd::{AmdCompiler, MatrixInput, MatrixPlan};
+
+let plan = MatrixPlan { n: 1024, input: MatrixInput::F64 };
+let program = AmdCompiler::mi350x(128).compile_matrix_auto(plan)?;
+let (input_bytes, output_bytes) = plan.byte_lengths()?;
+let grid_x = program.grid(input_bytes, output_bytes)?;
+let block_x = program.artifact().contract().block_x;
+assert_eq!((grid_x, block_x), (1024, 64));
+```
+
+Use `program.pack_inputs(&a, &b)` on row-major inputs. For binary16 and
+bfloat16 pass raw u16 bit patterns. The packed input contains A then B.
+For 16-bit types the default layout groups four K values per row or column.
+Allocate two disjoint device buffers aligned to at least eight bytes.
+The explicit K32 schedule requires 16-byte input alignment and groups of
+eight. Repack from the originals when switching schedules because byte
+lengths alone cannot distinguish the two layouts.
+Matrix launch lengths are **bytes**. The automatic scheduler chooses
+the block size as well as the tile. Use the returned launch dimensions.
+
+`compile_matrix(plan, schedule)` honors the explicitly configured block
+size. Available schedules include a two-wave LDS panel, four-wave blocked
+LDS, four-wave LDS/MFMA exchange, and wave-local MFMA with optional
+prefetch or register bursts. Each of these FP64 LDS schedules reserves 4096 bytes per
+workgroup. The verifier checks the phase order and waits. The simulator
+additionally checks LDS addresses, duplicate writes and reads before
+initialization. `simulate_matrix` accepts packed little-endian bytes.
+
+The [P4 study](../benchmarks/amd/mi300x/results/gfx950-p4-2026-12-21/README.md)
+adds an opt-in CDNA4 schedule for FP16 and BF16 with FP32 accumulators.
+Each counted loop consumes `32 * depth` K values and must divide N evenly.
+The compiler rejects this schedule on MI300X.
+
+```rust
+use kir_runtime::amd::{AmdCompiler, MatrixInput, MatrixPlan, MatrixSchedule};
+
+let plan = MatrixPlan { n: 1024, input: MatrixInput::Bf16 };
+let program = AmdCompiler::mi350x(128).compile_matrix(
+    plan, MatrixSchedule::WaveK32 { tiles: 2, depth: 2, prefetch: true },
+)?;
+let packed = program.pack_inputs(&a, &b)?;
+```
+
+The [P5 study](../benchmarks/amd/mi300x/results/gfx950-p5-2026-12-21/README.md)
+adds `MatrixSchedule::PanelK32` on gfx950. Compile with 256 threads and
+pack with the returned program. The four waves cover a square of side
+`32 * tiles`, which must fit within N. Each loop consumes 32 K values.
+
+```rust
+use kir_runtime::amd::{AmdCompiler, MatrixInput, MatrixPlan, MatrixSchedule, PanelTransfer};
+
+let plan = MatrixPlan { n: 1024, input: MatrixInput::F16 };
+let program = AmdCompiler::mi350x(256).compile_matrix(
+    plan, MatrixSchedule::PanelK32 { tiles: 2, transfer: PanelTransfer::Cooperative },
+)?;
+let packed = program.pack_inputs(&a, &b)?;
+```
+
+`Wave` and `Cooperative` accept two or four tiles per axis.
+`Wave` uses independent register loads. `Cooperative` shares each fragment
+between two waves using 8 or 16 KiB of LDS. The two-tile controls
+`Registers` and `Direct` stage private copies through VGPRs and direct
+global-to-LDS loads respectively. Both reserve 16 KiB. These experiments
+leave automatic selection unchanged.
+
+The [P6 row-major schedule](../benchmarks/amd/mi300x/results/gfx950-p6-2026-12-21/README.md)
+uses the same example with `transfer: PanelTransfer::RowMajor`. This
+opt-in gfx950 path supports FP16 or BF16, 256 threads and two or four
+tiles per axis. Each workgroup needs a full square of side `32 * tiles`.
+The input is one 16-byte aligned allocation containing contiguous
+row-major A followed by contiguous row-major B. Use `program.pack_inputs`
+with two slices of 16-bit elements or supply that layout directly.
+The cooperative K8-packed buffer has the same length and a different
+element order. Switching schedules requires checking the layout.
+The simulator models transposed B reads from LDS. Physical verification
+and GPU performance measurements remain pending.
+
+The [P7 pipeline](../benchmarks/amd/mi300x/results/gfx950-p7-2026-12-21/README.md)
+uses `PanelTransfer::Pipelined { row_major: true }` for the P6 input layout
+or `row_major: false` for the P5 K8 layout. The same 256-thread launch
+and FP16/BF16 restrictions apply. N must be a power of two from 128 to
+4096. Two panels share one counted loop. The 2×2 variant uses 16 KiB
+of LDS and the 4×4 variant uses 32 KiB. Both remain opt-in.
+
+For row-major panels, `PanelTransfer::Grouped` visits workgroup rows
+in strips. `GroupedXor` also permutes A's 16-byte chunks in LDS. See
+[P11 measurements](../benchmarks/amd/mi300x/results/gfx950-p11-2026-12-21/README.md)
+for layout assumptions and prospective hardware checks.
+
+The default MI350X profile uses measured schedules for 512, 1024 and 2048.
+Other sizes and MI300X use one 16×16 tile per wave. MI300X has offline
+coverage only. This is a structured Rust compiler API. Hardware execution
+uses the HIP harness. Arbitrary KIR barriers and the u32 KFD worker
+remain outside the cooperative path.
+
+The opt-in [P14 tuner](../benchmarks/amd/mi300x/results/gfx950-p14-2026-12-21/README.md)
+checks two separate hardware runs per device stack, precision, size and
+layout. Use `compile_measured_matrix` after profile lookup. The compiler
+rebuilds the selected program and rejects changed objects. The original
+2048² DGEMM ELF requires remeasurement under this stricter policy.
+
+### Unscaled gfx950 low-precision matrix products
+
+Use `compile_low_precision(n, format, AmdTarget::mi350x())` with
+`LowPrecision::{I8,E4M3,E2M3,E2M1}`. N is a power of two in 128..=4096.
+Pass row-major raw codes, one byte each, to `pack_inputs`. The output
+is row-major INT32 for signed INT8 and FP32 otherwise. Allocate two
+disjoint buffers with 16-byte input and 4-byte output alignment. Use
+`grid` for the group count and 64 threads per group. See the [P12 study](../benchmarks/amd/mi300x/results/gfx950-p12-2026-12-21/README.md)
+for layout, arithmetic limits and the matched FP16 control.
+
+### Explicit gfx950 FP32 pointwise schedules
+
+Use `AmdCompiler::mi350x(128).compile_for_f32_launch(&kernel, elements, alignment, schedule)`
+for a verified straight-line builder kernel with FP32 input and in/out
+buffers. The returned grid covers complete workgroups. `F32Schedule::Scalar`
+requires four-byte alignment. `Wide` and `Packed` require 16-byte alignment
+and four elements per work item. `Packed` issues paired add, multiply and
+explicit FMA. Unsupported expressions and partial groups return errors.
+Use `simulate_pointwise_f32` to check a launch on the CPU. The
+[P8 study](../benchmarks/amd/mi300x/results/gfx950-p8-2026-12-21/README.md)
+keeps this opt-in path separate from automatic backend admission.
+
+For a chain of kernels with identical bindings and no externally
+visible intermediate writes, use `AmdCompiler::compile_fused_f32_launch`.
+The [P13 comparison](../benchmarks/amd/mi300x/results/gfx950-p13-2026-12-21/README.md)
+separates launch fusion from register reuse.
+
+### Register reductions on gfx950
+
+Use `AmdCompiler::compile_sum_schedule(plan, SumSchedule::Register)`
+to reduce wrapping u32 values over full wave64 or logical width 32.
+`SumSchedule::Dpp` keeps the butterfly's exchange across 16-lane rows
+as a control. The [P9 study](../benchmarks/amd/mi300x/results/gfx950-p9-2026-12-21/README.md)
+checks these against the existing schedules. The default sum strategy
+and general shuffles remain unchanged.
+
+### Imported PTX and general KIR
+
+The [P10 scalarization study](../benchmarks/amd/mi300x/results/gfx950-p10-2026-12-21/README.md)
+measures direct integer operands from prefetched parameters. Enable
+`amd-codegen/scalarize` to select the narrow policy. Additional pair
+prefetches are available only in the experimental fixture builds.
+
+The [offline compiler and coverage guide](amd-cuda-coverage.md) describes
+the separate SSA path, Rust CLI, logical warp and shared-memory support,
+and the measured results for each stage on the pinned CUDA Samples corpus.
+The [reusable compiler](amd-general-coverage.md) passes 634 entries and
+744 launches per target offline. It compiles from verified KIR and a block
+shape before the runtime provides the grid, parameters and buffer layout.
+The original scan remains available as a baseline.
+The optional fixed-launch path specializes indices and control flow while
+keeping buffer contents dynamic. The replay reports checked branch profiles,
+audited split barriers, checked warp rendezvous and opt-in KIR shuffle
+zero-fill separately. The [staged matrix schedule](amd-cuda-coverage.md#staged-matrix-kernels)
+uses panel provenance to eliminate shared staging for one logical CTA.
+
+### CUDA Tensor Core tiles
+
+`AmdCompiler::compile_ptx_tensor` lowers a PTX entry to verified KIR.
+`TensorPlan::from_kernel` checks the whole SSA dataflow, including
+addresses, leading dimensions, register order and side effects.
+`compile_tensor` emits a verified HSACO for MI300X or MI350X. Each entry
+computes D = AB + C. FP16, BF16 and preconverted TF32 inputs accumulate in FP32. Double precision uses FP64 MFMA. Unsigned bytes use packed DOT4 with wrapping 32-bit accumulation.
+
+| PTX fixture | M × N × K | A, B, C, D bytes | Memory layout |
+| --- | --- | --- | --- |
+| [WMMA](../examples/ptx/tensor_wmma.ptx) | 16 × 16 × 16 | 512, 512, 1024, 1024 | Row A, column B, row C/D, leading dimension 16 |
+| [MMA](../examples/ptx/tensor_mma.ptx) | 16 × 8 × 16 | 512, 256, 512, 512 | [Per-lane registers](kir-spec.md#62-cooperative-matrix-tiles) in lane order |
+| [WMMA K32](../examples/ptx/tensor_wmma_k32.ptx) | 16 × 16 × 32 | 1024, 1024, 1024, 1024 | Two consecutive FP16 panels |
+| [MMA K32](../examples/ptx/tensor_mma_k32.ptx) | 16 × 8 × 32 | 1024, 512, 512, 512 | Two panels of lane fragments |
+| [TF32](../examples/ptx/tensor_wmma_tf32.ptx) | 16 × 16 × 8 | 512, 512, 1024, 1024 | Dense, two FP32 MFMA operations |
+| [FP64](../examples/ptx/tensor_wmma_f64.ptx) | 8 × 8 × 4 | 256, 256, 512, 512 | Dense, replicated into a 16 × 16 operation |
+| [U8](../examples/ptx/tensor_wmma_u8.ptx) | 16 × 16 × 16 | 256, 256, 1024, 1024 | Dense, unsigned packed byte products |
+
+The compiler checks each panel offset and requires the previous result
+as the next accumulator. Dense inputs may also use contiguous K storage
+for two, four or eight panels. Keep C and D tightly packed.
+
+```rust
+use kir_runtime::amd::{AmdCompiler, simulate_tensor};
+
+let source = std::fs::read_to_string("examples/ptx/tensor_mma.ptx")?;
+let tile = AmdCompiler::mi350x(64).compile_ptx_tensor(&source, "tensor_mma")?;
+let grid_x = tile.grid([512, 256, 512, 512], 32)?;
+let (d, report) = simulate_tensor(&tile, &[0; 512], &[0; 256], &[0; 512])?;
+assert_eq!((grid_x, report.waves_executed, d.len()), (1, 1, 512));
+```
+
+Launch `kir_main` with exactly one 64-thread workgroup. Pass four
+disjoint 32-byte-aligned buffers in CUDA order. The shader maps one
+logical warp to one wave and loads C once per chain. For the 16 × 8
+case, the wave duplicates B and C across both column halves. The halves
+write distinct row pairs so every output has one writer. This consumes
+half the available matrix output capacity. Neither path needs host repacking.
+
+The [tests](../crates/kir-runtime/tests/amd_tensor.rs) check both targets
+against scalar arithmetic. The CLI coverage tests also compare the decoded
+tiles with the KIR interpreter. The inputs have exactly representable sums.
+General
+rounding equivalence, shared-memory tiles, multi-warp loops, alpha/beta
+epilogues and full CUDA Samples GEMMs remain open. See the
+[MI350X harness](../benchmarks/amd/mi300x/README.md#cuda-tensor-core-tiles).
+
+### Compiling structured FP64 programs
+
+`kir::builder::Fp64Plan` describes add, multiply, fused DAXPY, a heat
+stencil, independent FMA chains and packed square DGEMM. Its `expand()`
+produces a verified KIR module with one logical invocation per output.
+CDNA lowering consumes the structured plan directly. Arbitrary double-precision
+PTX and unstructured KIR remain outside this admission path.
+
+```rust
+use kir_runtime::amd::{AmdCompiler, Fp64Plan};
+
+let compiler = AmdCompiler::mi350x(128);
+let program = compiler.compile_fp64_auto(Fp64Plan::Dgemm { n: 2048 })?;
+let grid_x = program.grid(2 * 2048 * 2048, 2048 * 2048)?;
+assert_eq!(grid_x, 512);
+let bytes = program.artifact().hsaco_bytes();
+```
+
+Use disjoint buffers aligned to 16 bytes. Pass lengths in doubles to
+`grid`. Matrix input packs column-major A then row-major B. Output is
+row-major C. Heat input includes one halo element at each end. Add,
+multiply and DAXPY read the original output. Launch only complete blocks
+with the returned physical grid. The existing u32 KFD worker rejects
+this ABI. Use `simulate_fp64` offline and the HIP harness for live checks.
+
+For explicit scheduling use `compile_fp64(plan, schedule)`. Automatic
+selection uses the best measured tiles at 128 threads on MI350X and
+scalar tiles elsewhere. FMA chain scheduling preserves each recurrence
+and the final reduction order. Only one bounded countdown loop is
+admitted. The verifier checks the branch target and counter, limits
+dynamic instruction count and requires drained memory at the branch.
+
+### Selecting a pointwise launch
+
+Use `AmdCompiler::compile_for_u32_launch(kernel, options, elements, alignment)`
+with the common guaranteed device alignment in bytes. Use the returned
+physical grid. Each vectorized work item processes four adjacent elements,
+so a 128-thread block covers 512 words. The compiler requires at least
+16-byte alignment, complete vector groups and at most 13 temporary VGPR
+tuples. It uses scalar code for 4- or 8-byte alignment, excessive pressure,
+incomplete vector groups or disabled optimization. Partial scalar blocks
+are rejected. Geometry-free `Backend::compile` retains scalar semantics.
+Recheck cached artifacts with `contract().grid_for_u32(elements, alignment)`
+before dispatch. Both buffers must be disjoint.
+
+The pinned CDNA4 XML provides 55 admitted forms from 2,568 records. These
+forms have the same layouts on both CDNA generations. They share the counter
+and register model and use the conservative wait-state schedule from
+[AMD CDNA4 ISA §4.5](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna4-instruction-set-architecture.pdf).
+Each target has its own generated tables, metadata and ELF identity. MI350X
+uses COv5 `e_flags=0xd4f` and `gfx950:sramecc+` by default. Keep the
+two qualification results separate. RDNA4 lowering remains deferred.
+
+## Original design
+
+Build a Rust compiler from verified KIR to an
 AMD HSA code object (HSACO). Use HIP to load and launch it. Generate instruction
 tables for CDNA3 and RDNA4 together, bring up the MI300X first, then qualify
 the RX 9070 XT independently. The native compiler must work offline without

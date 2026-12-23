@@ -18,6 +18,11 @@ impl Emitter {
         ptr: Option<Type>,
         args: &[Words],
     ) -> Result<Words> {
+        if op == T::Mma16816 {
+            return Err(unsupported(
+                "m16n8k16 register fragments require lane remapping",
+            ));
+        }
         if op == T::Mma {
             return self.multiply_tile(m, args);
         }

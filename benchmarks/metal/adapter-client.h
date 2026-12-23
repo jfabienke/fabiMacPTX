@@ -6,7 +6,8 @@ static id<KIRDevice> adapterDevice(void) {
     if (!mode || !strcmp(mode, "simulate")) return KIRCreateComputeDevice(KIRSimulate);
     if (!strcmp(mode, "qualify")) return KIRCreateComputeDevice(KIRQualify);
     if (!strcmp(mode, "live")) return KIRCreateComputeDevice(KIRLive);
-    fprintf(stderr, "KIR_COMPUTE_MODE must be simulate, qualify or live\n");
+    if (!strcmp(mode, "replay")) return KIRCreateComputeDevice(KIRReplay);
+    fprintf(stderr, "KIR_COMPUTE_MODE must be simulate, qualify, live or replay\n");
     return nil;
 }
 

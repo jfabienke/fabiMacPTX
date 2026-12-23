@@ -712,6 +712,21 @@ def fixtures(directory, cohort="h02"):
         yield label, name, path, case, access
 
 
+def manifest_access(access):
+    limits = asdict(access)
+    # Preserve the reviewed bytes of earlier manifests.
+    for field in ("write_masks", "active_bytes", "lane_atomic", "image_module",
+                  "loop_repeats", "warp_repeats", "print_case", "cub_layout"):
+        if limits[field] is None:
+            del limits[field]
+    for field in ("masked_reduction", "read_once", "publication", "shared_histogram", "byte_shared",
+                  "return_only", "single_tile_scan", "radix_frame", "param_words", "digit_histogram",
+                  "two_warp_scan", "radix_sweep", "dct_tile", "half_shared", "denoising", "paired_sum"):
+        if not limits[field]:
+            del limits[field]
+    return limits
+
+
 def preflight(directory, cli, tmp, cohort="h02"):
     for label, name, path, case, access in fixtures(directory, cohort):
         folder = tmp/label
@@ -719,17 +734,7 @@ def preflight(directory, cli, tmp, cohort="h02"):
         module = path.read_bytes()
         job = guarded.prepare(folder, cli, module, name, case, access)
         _, expected = dynamic_layout(case)
-        limits = asdict(access)
-        # Preserve the reviewed bytes of earlier manifests.
-        for field in ("write_masks", "active_bytes", "lane_atomic", "image_module",
-                      "loop_repeats", "warp_repeats", "print_case", "cub_layout"):
-            if limits[field] is None:
-                del limits[field]
-        for field in ("masked_reduction", "read_once", "publication", "shared_histogram", "byte_shared",
-                      "return_only", "single_tile_scan", "radix_frame", "param_words", "digit_histogram",
-                      "two_warp_scan", "radix_sweep", "dct_tile", "half_shared", "denoising"):
-            if not limits[field]:
-                del limits[field]
+        limits = manifest_access(access)
         row = dict(label=label, file=path.name, entry=name, ptx_sha256=digest(module),
                    case_sha256=digest(encode(case)), expected_sha256=digest(expected),
                    grid=list(case["grid"]), block=list(case["block"]), access=limits,
@@ -860,6 +865,29 @@ def run_live(jobs, only, cohort="h02"):
                    arena_sha256=digest(output))
 
 
+def check_cohort(directory, cli, output, cohort):
+    pin = manifest(cohort)
+    actual = output/pin.name
+    require(actual.resolve() != pin.resolve(), "use a separate diagnostics directory")
+    with tempfile.TemporaryDirectory() as tmp, actual.open("w") as stream:
+        for row, _ in preflight(directory, cli, Path(tmp), cohort):
+            print(json.dumps(row, sort_keys=True), file=stream)
+    require(actual.read_bytes() == pin.read_bytes(), f"{cohort} preflight differs from {pin}")
+
+
+def check_preflights(directory, cli, output):
+    """Reuse workers across cohorts. Only offline preflights may run concurrently."""
+    from functools import partial
+    from multiprocessing import Pool
+
+    output.mkdir(parents=True, exist_ok=True)
+    check = partial(check_cohort, directory, cli, output)
+    with Pool(3) as pool:
+        for i, _ in enumerate(pool.imap_unordered(check, COHORTS), 1):
+            if i % 25 == 0 or i == len(COHORTS):
+                print(f"Verified {i}/{len(COHORTS)} offline manifests", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, nargs="?")
@@ -868,6 +896,8 @@ def main():
     mode.add_argument("--live", action="store_true", help="approved dedicated Mac only")
     mode.add_argument("--summary", type=Path, help="check a full live report without launching")
     mode.add_argument("--inventory", action="store_true", help="list hardware and remaining entries offline")
+    mode.add_argument("--check-preflights", type=Path, metavar="OUT",
+                      help="compare every offline cohort byte for byte with the reviewed manifests")
     mode.add_argument("--list-cohorts", action="store_true", help="print cohort names in qualification order")
     parser.add_argument("--cohort", choices=COHORTS, default="h02")
     parser.add_argument("--only", help="one reviewed hardware launch")
@@ -887,6 +917,8 @@ def main():
         return
     if not args.directory:
         parser.error("provide the pinned PTX directory")
+    if args.check_preflights:
+        return check_preflights(args.directory, args.cli, args.check_preflights)
     with tempfile.TemporaryDirectory() as tmp:
         jobs = list(preflight(args.directory, args.cli, Path(tmp), args.cohort))
         rows = run_live(jobs, args.only, args.cohort) if args.live else (r for r, _ in jobs)

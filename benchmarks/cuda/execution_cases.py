@@ -753,12 +753,18 @@ def sobol_points(run):
 def ray_angles(run):
     # Unit steps from (0, 0, 3) give distances 1..32. The sampled heights
     # produce both signs and exercise the reciprocal branch above slope 1.
+    # The fixture ID includes binary64 JSON values. Darwin and glibc atan
+    # differ by one ulp here even though their f32 results agree. Retain the
+    # original H49a values. test_denoise recomputes all 32 f32s with atan2.
     slopes = [-0.5, -0.25, 0.125, 0.25, 0.5, 0.75, 1, 2]*4
+    expected = [-0.46364760900080615, -0.24497866312686414, 0.12435499454676144,
+                0.24497866312686414, 0.46364760900080615, 0.6435011087932844,
+                0.7853981633974483, 1.1071487177940906]*4
     rgba = [c for i, v in enumerate([0]+slopes) for c in (3+i*v, 2, 4, 1)]
     ray = {"fields": [{"f32": v} for v in (0, 0, 3, 0, 32, 0)]+[{"u32": 32}, {"f32": 1/32}]}
     run("_Z20computeAngles_kernel3RayPfy", [ray, "z", "x"],
         {"x": {"texture": {"shape": [33, 1], "rgba_f32": rgba}}},
-        [math.atan(v) for v in slopes], block=[32, 1, 1], grid=[1, 1, 1], fmt="f32")
+        expected, block=[32, 1, 1], grid=[1, 1, 1], fmt="f32")
 
 
 def output_masks(run):

@@ -1,0 +1,33 @@
+{
+  "mode": "g13",
+  "tier": "O2",
+  "fp": "strict",
+  "cases": 744,
+  "exact": 268,
+  "exact_pct": 36.02,
+  "outside_profile": 476,
+  "failed": 0,
+  "entries": 634,
+  "entries_with_exact_case": 258,
+  "entry_pct": 40.69,
+  "exact_fixtures_sha256": "bf0c5ab61dfe6e4f0238f0da0b8b5b5acdda2e105c653e0da2a27f760cd55c45",
+  "cases_exercising": {
+    "partial_waves": 166,
+    "divergent_branches": 202,
+    "votes": 45,
+    "shuffles": 105,
+    "reductions": 22,
+    "warp_barriers": 0,
+    "workgroup_barriers": 166
+  },
+  "first_rejection": {
+    "wave64 requires direct buffers without static module data or specialized rendezvous": 184,
+    "memory access width outside the profile": 127,
+    "operation variant outside the profile": 109,
+    "static plus dynamic shared memory exceeds target limit": 21,
+    "64-bit accesses require parameter memory": 16,
+    "no partitioned implementation of this subgroup operation": 8,
+    "only relaxed memory accesses are modeled": 8,
+    "parameters plus grid dimensions exceed the direct ABI limit": 3
+  }
+}

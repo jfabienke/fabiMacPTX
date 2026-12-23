@@ -17,7 +17,8 @@ agx-iogpu = { path = "../agx-iogpu", optional = true }
 
 [features]
 o3-immediates = ["kir-eval/o3-launch", "agx-codegen/o3-immediates"]
-live-iogpu = ["o3-immediates", "agx-iogpu/live-iogpu"]
+live-iogpu = ["o3-immediates", "agx-iogpu/live-iogpu", "agx-iogpu/session-registry"]
+o3-canonical = ["o3-immediates", "kir-eval/o3-canonical"]
 
 [lints]
 workspace = true

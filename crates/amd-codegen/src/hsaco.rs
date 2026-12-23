@@ -36,6 +36,7 @@ const PF_R: u32 = 4;
 
 const SHT_NULL: u32 = 0;
 const SHT_PROGBITS: u32 = 1;
+const SHT_SYMTAB: u32 = 2;
 const SHT_STRTAB: u32 = 3;
 const SHT_HASH: u32 = 5;
 const SHT_DYNAMIC: u32 = 6;
@@ -98,6 +99,24 @@ impl AbiLayout {
             enable_workgroup_id_x: false,
             enable_workitem_id_x: false,
         }
+    }
+
+    pub fn two_f32_buffers() -> Self {
+        let mut abi = Self::two_u32_buffers();
+        // Distinguish pointwise launches from the equal-width GEMM ABI.
+        for (arg, name) in abi.args.iter_mut().zip(["input", "inout"]) {
+            arg.type_name = "float*".to_owned();
+            arg.name = name.to_owned();
+        }
+        abi
+    }
+
+    pub fn two_f64_buffers() -> Self {
+        let mut abi = Self::two_u32_buffers();
+        for arg in &mut abi.args {
+            arg.type_name = "double*".into();
+        }
+        abi
     }
 
     /// Standard two-buffer ABI (`x: const uint*` at 0, `y: uint*` at 8, total 16 B align 8).
@@ -201,10 +220,10 @@ impl TargetResources {
             )));
         }
         match target.arch() {
-            AmdArch::Cdna3 => {
+            AmdArch::Cdna3 | AmdArch::Cdna4 => {
                 if agpr_count > 256 {
                     return Err(HsacoError::InvalidSpec(format!(
-                        "AGPR count {agpr_count} exceeds CDNA3 limit 256"
+                        "AGPR count {agpr_count} exceeds CDNA limit 256"
                     )));
                 }
                 let accum_offset_regs = arch_vgprs.max(1).next_multiple_of(4);
@@ -215,7 +234,7 @@ impl TargetResources {
                 };
                 if total_vgprs > 512 {
                     return Err(HsacoError::InvalidSpec(format!(
-                        "total unified VGPRs {total_vgprs} exceeds CDNA3 limit 512"
+                        "total unified VGPRs {total_vgprs} exceeds CDNA limit 512"
                     )));
                 }
                 let accum_offset_field = u32::from(accum_offset_regs / 4 - 1) & 0x3f;
@@ -223,7 +242,7 @@ impl TargetResources {
                 let granulated_vgpr_count = u32::from(total_vgprs.max(1).div_ceil(8) - 1) & 0x3f;
                 let allocated_vgprs = ((granulated_vgpr_count as u16) + 1) * vgpr_granularity;
 
-                // CDNA3 (gfx942, architected flat scratch) reserves 6 extra SGPRs in the hardware
+                // CDNA3/4 (gfx942 and gfx950, architected flat scratch) reserves 6 extra SGPRs in the hardware
                 // SGPR block (VCC + XNACK + architected flat-scratch reservation), verified against
                 // LLVM 23.1.5 across all reserve_vcc/xnack combinations.
                 let extra_sgprs = 6u16;
@@ -286,7 +305,7 @@ impl TargetResources {
     #[must_use]
     pub const fn vgpr_step(target: AmdTarget) -> u16 {
         match target.arch() {
-            AmdArch::Cdna3 => 8,
+            AmdArch::Cdna3 | AmdArch::Cdna4 => 8,
             AmdArch::Rdna4 => {
                 if target.wave_size() == 32 {
                     8
@@ -301,7 +320,7 @@ impl TargetResources {
     #[must_use]
     pub const fn extra_sgprs_for(target: AmdTarget) -> u16 {
         match target.arch() {
-            AmdArch::Cdna3 => 6,
+            AmdArch::Cdna3 | AmdArch::Cdna4 => 6,
             AmdArch::Rdna4 => 0,
         }
     }
@@ -329,7 +348,7 @@ impl KernelDescriptor {
         let res = TargetResources::for_target(spec.target, spec.sgpr_count, spec.vgpr_count, 0)?;
 
         let (rsrc1, rsrc3) = match spec.target.arch() {
-            AmdArch::Cdna3 => {
+            AmdArch::Cdna3 | AmdArch::Cdna4 => {
                 // CDNA3: VGPR gran = 8 (unified arch+accum), SGPR gran = 8 (including +6 extra
                 // reserved SGPRs), FLOAT_MODE = 0xf0 (RNE, denorms preserved), DX10_CLAMP = 1
                 // (bit 21), IEEE_MODE = 1 (bit 23).
@@ -462,7 +481,7 @@ impl KernelDescriptor {
     #[must_use]
     pub const fn allocated_sgprs(&self, target: AmdTarget) -> u16 {
         match target.arch() {
-            AmdArch::Cdna3 => {
+            AmdArch::Cdna3 | AmdArch::Cdna4 => {
                 let gran = ((self.compute_pgm_rsrc1 >> 6) & 0x0f) as u16;
                 (gran + 1) * 8
             }
@@ -514,6 +533,42 @@ pub struct VerifiedMetadataArg {
     pub type_name: String,
 }
 
+impl VerifiedMetadataArg {
+    fn agrees(&self, exp: &AbiArg) -> bool {
+        self.offset == exp.offset
+            && self.size == exp.size
+            && self.value_kind
+                == if exp.is_global_buffer {
+                    "global_buffer"
+                } else {
+                    "by_value"
+                }
+            && self.address_space.as_deref() == exp.is_global_buffer.then_some("global")
+            && self.is_const == (exp.is_global_buffer && exp.is_const)
+            && self.type_name == exp.type_name
+    }
+}
+
+// The reusable ABI gives each work item one logical invocation. A pair
+// in the parameter image or private spill frame does not widen the grid.
+pub(crate) fn pointwise_width(i: &AmdInst, reusable: bool) -> u8 {
+    use amd_isa::{SgprPair, Vgpr};
+    match *i {
+        AmdInst::GlobalLoadU32x2 {
+            saddr: SgprPair(6),
+            offset: 0,
+            ..
+        } if reusable => 1,
+        AmdInst::GlobalStoreU32x2 {
+            saddr: SgprPair(20),
+            vaddr: Vgpr(8),
+            offset,
+            ..
+        } if reusable && (0..=4088).contains(&offset) && offset % 8 == 0 => 1,
+        _ => i.global_dwords(),
+    }
+}
+
 /// Summary produced by independent HSACO verification.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedHsacoInfo {
@@ -540,6 +595,8 @@ pub struct VerifiedHsacoInfo {
     pub metadata_arg_count: usize,
     pub metadata_args: Vec<VerifiedMetadataArg>,
     pub verified_wait_count: usize,
+    /// Common global transfer width in the decoded instruction stream, zero if absent.
+    pub global_dwords: u8,
 }
 
 fn align_up(v: usize, align: usize) -> usize {
@@ -620,7 +677,7 @@ fn build_metadata_note(spec: &HsacoSpec, res: TargetResources) -> Vec<u8> {
     }
 
     let mut kmap = Vec::new();
-    if spec.target.arch() == AmdArch::Cdna3 {
+    if spec.target.arch().is_cdna() {
         kmap.push((
             MpValue::Str(".agpr_count".to_owned()),
             MpValue::UInt(u64::from(res.agpr_count)),
@@ -782,9 +839,11 @@ pub fn emit_hsaco(spec: &HsacoSpec) -> Result<Vec<u8>, HsacoError> {
         ".text",
         ".dynamic",
         ".shstrtab",
+        ".symtab",
+        ".strtab",
     ];
     let mut shstrtab = Vec::new();
-    let mut sh_name_offs = [0u32; 9];
+    let mut sh_name_offs = [0u32; 11];
     for (idx, name) in sec_names.iter().enumerate() {
         sh_name_offs[idx] = shstrtab.len() as u32;
         shstrtab.extend_from_slice(name.as_bytes());
@@ -810,13 +869,13 @@ pub fn emit_hsaco(spec: &HsacoSpec) -> Result<Vec<u8>, HsacoError> {
 
     // Segment 1 (PT_LOAD RX, page-aligned vaddr congruence):
     let text_off = align_up(seg0_end, TEXT_ALIGN);
-    let text_vaddr = (PAGE_ALIGN + (text_off % PAGE_ALIGN)) as u64;
+    let text_vaddr = (PAGE_ALIGN + text_off) as u64;
     let text_size = spec.code.len();
     let seg1_end = text_off + text_size;
 
     // Segment 2 (PT_LOAD RW, page-aligned vaddr congruence):
     let dynamic_off = align_up(seg1_end, 16);
-    let dynamic_vaddr = (2 * PAGE_ALIGN + (dynamic_off % PAGE_ALIGN)) as u64;
+    let dynamic_vaddr = (2 * PAGE_ALIGN + dynamic_off) as u64;
     let dynamic_entries: [(u64, u64); 6] = [
         (DT_SYMTAB, dynsym_off as u64),
         (DT_SYMENT, 24),
@@ -828,8 +887,12 @@ pub fn emit_hsaco(spec: &HsacoSpec) -> Result<Vec<u8>, HsacoError> {
     let dynamic_size = dynamic_entries.len() * 16;
 
     let shstrtab_off = dynamic_off + dynamic_size;
-    let shoff = align_up(shstrtab_off + shstrtab.len(), 8);
-    let sh_count = 9usize;
+    // ROCm 7.1 InitElf requires .strtab even with a complete dynamic symbol table.
+    // Keep both non-allocated sections outside PT_LOAD so the device layout is unchanged.
+    let symtab_off = align_up(shstrtab_off + shstrtab.len(), 8);
+    let strtab_off = symtab_off + dynsym_size;
+    let shoff = align_up(strtab_off + dynstr.len(), 8);
+    let sh_count = sec_names.len();
     let total_size = shoff + sh_count * 64;
 
     let entry_disp = (text_vaddr as i64) - (rodata_vaddr as i64);
@@ -963,6 +1026,9 @@ pub fn emit_hsaco(spec: &HsacoSpec) -> Result<Vec<u8>, HsacoError> {
     }
     elf[shstrtab_off..shstrtab_off + shstrtab.len()].copy_from_slice(&shstrtab);
 
+    elf.copy_within(dynsym_off..dynsym_off + dynsym_size, symtab_off);
+    elf[strtab_off..strtab_off + dynstr.len()].copy_from_slice(&dynstr);
+
     // --- Section Headers ---
     struct ShdrRow {
         name: u32,
@@ -1080,6 +1146,30 @@ pub fn emit_hsaco(spec: &HsacoSpec) -> Result<Vec<u8>, HsacoError> {
             addr: 0,
             off: shstrtab_off as u64,
             size: shstrtab.len() as u64,
+            link: 0,
+            info: 0,
+            align: 1,
+            entsize: 0,
+        },
+        ShdrRow {
+            name: sh_name_offs[9],
+            ty: SHT_SYMTAB,
+            flags: 0,
+            addr: 0,
+            off: symtab_off as u64,
+            size: dynsym_size as u64,
+            link: 10, // .strtab
+            info: 1,
+            align: 8,
+            entsize: 24,
+        },
+        ShdrRow {
+            name: sh_name_offs[10],
+            ty: SHT_STRTAB,
+            flags: 0,
+            addr: 0,
+            off: strtab_off as u64,
+            size: dynstr.len() as u64,
             link: 0,
             info: 0,
             align: 1,
@@ -1319,6 +1409,51 @@ fn parse_metadata_args(
         )));
     }
     Ok(parsed)
+}
+
+fn has_tile_split(insts: &[AmdInst], scaled_tile: bool, expected_target: AmdTarget) -> bool {
+    use amd_isa::AmdInst as I;
+    // The tiled variant splits workgroup_id_x into 8 columns and
+    // 8 rows. Only its scalar-word transfer ABI consumes this SGPR.
+    let split = |row: u8, col: u8| {
+        insts.windows(3).any(|w| {
+            w == [
+                I::VMovB32 {
+                    dst: amd_isa::Vgpr(row),
+                    src: amd_isa::VecSrc::Scalar(amd_isa::ScalarSrc::Sgpr(amd_isa::Sgpr(2))),
+                },
+                crate::matrix::mask(col, row, 7),
+                crate::matrix::shr(row, row, 3),
+            ]
+        })
+    };
+    // Only the gfx950 runtime-scaled ABI may place the split in
+    // v6:v7. Both layouts retain the scalar transfer checks below.
+    split(26, 27) || (scaled_tile && expected_target == AmdTarget::mi350x() && split(6, 7))
+}
+
+#[test]
+fn compact_tile_split_requires_runtime_scales_and_mi350x() {
+    use amd_isa::{ScalarSrc, Sgpr, VecSrc, Vgpr};
+    let split = |row, col| {
+        [
+            AmdInst::VMovB32 {
+                dst: Vgpr(row),
+                src: VecSrc::Scalar(ScalarSrc::Sgpr(Sgpr(2))),
+            },
+            crate::matrix::mask(col, row, 7),
+            crate::matrix::shr(row, row, 3),
+        ]
+    };
+    let mut compact = split(6, 7);
+    let target = AmdTarget::mi350x();
+    assert!(has_tile_split(&compact, true, target));
+    assert!(!has_tile_split(&compact, false, target));
+    assert!(!has_tile_split(&compact, true, AmdTarget::mi300x()));
+    assert!(!has_tile_split(&split(6, 27), true, target));
+    compact[1] = crate::matrix::mask(7, 6, 3);
+    assert!(!has_tile_split(&compact, true, target));
+    assert!(has_tile_split(&split(26, 27), false, AmdTarget::mi300x()));
 }
 
 /// Independently parses and verifies an ELF64 AMDHSA COv5 HSACO binary against `expected_target`.
@@ -1846,7 +1981,7 @@ pub fn verify_hsaco(
             .ok_or_else(|| HsacoError::InvalidMetadataNote("missing .vgpr_count".to_owned()))?,
     )
     .map_err(|_| HsacoError::InvalidMetadataNote(".vgpr_count overflow".to_owned()))?;
-    let meta_agprs = if expected_target.arch() == AmdArch::Cdna3 {
+    let meta_agprs = if expected_target.arch().is_cdna() {
         u16::try_from(
             kmeta
                 .map_get(".agpr_count")
@@ -1873,6 +2008,19 @@ pub fn verify_hsaco(
     }
     let dynstr = &bytes[dynstr_sec.offset as usize..(dynstr_sec.offset + dynstr_sec.size) as usize];
     let dynsym = &bytes[dynsym_sec.offset as usize..(dynsym_sec.offset + dynsym_sec.size) as usize];
+    let (str_idx, strings) = find_sec(".strtab")?;
+    let (_, symbols) = find_sec(".symtab")?;
+    if strings.sh_type != SHT_STRTAB
+        || symbols.sh_type != SHT_SYMTAB
+        || symbols.link as usize != str_idx
+        || symbols.entsize != 24
+        || bytes[strings.offset as usize..(strings.offset + strings.size) as usize] != *dynstr
+        || bytes[symbols.offset as usize..(symbols.offset + symbols.size) as usize] != *dynsym
+    {
+        return Err(HsacoError::InvalidSymbolTable(
+            "static symbol or string table disagrees with dynamic symbols".to_owned(),
+        ));
+    }
     let hash_slice = &bytes[hash_sec.offset as usize..(hash_sec.offset + hash_sec.size) as usize];
     let sym_count = dynsym.len() / 24;
     for i in 1..sym_count {
@@ -2011,9 +2159,9 @@ pub fn verify_hsaco(
             kd.compute_pgm_rsrc2 & !ALLOWED_RSRC2_MASK
         )));
     }
-    if kd.group_segment_fixed_size != 0 || kd.private_segment_fixed_size != 0 {
+    if kd.private_segment_fixed_size != 0 {
         return Err(HsacoError::InvalidKernelDescriptor(format!(
-            "nonzero group ({}) or private ({}) segment size is unmodeled in current ABI",
+            "unsupported private memory (group {} bytes, private {} bytes)",
             kd.group_segment_fixed_size, kd.private_segment_fixed_size
         )));
     }
@@ -2047,7 +2195,7 @@ pub fn verify_hsaco(
     let alloc_v = kd.allocated_vgprs(expected_target);
     let alloc_s = kd.allocated_sgprs(expected_target);
     match expected_target.arch() {
-        AmdArch::Cdna3 => {
+        AmdArch::Cdna3 | AmdArch::Cdna4 => {
             const CDNA3_MODE_BITS: u32 = (0xf0u32 << 12) | (1 << 21) | (1 << 23);
             if (kd.compute_pgm_rsrc1 & !0x3ff) != CDNA3_MODE_BITS {
                 return Err(HsacoError::InvalidKernelDescriptor(format!(
@@ -2157,10 +2305,17 @@ pub fn verify_hsaco(
         .any(|i| matches!(i, AmdInst::SEndpgm))
     {
         return Err(HsacoError::InvalidCode(
-            "premature S_ENDPGM before end of straight-line shader".to_owned(),
+            "premature S_ENDPGM before end of shader".to_owned(),
         ));
     }
 
+    if kd.group_segment_fixed_size > 65536
+        || kd.group_segment_fixed_size != crate::hazards::lds_size(&insts, reqd_x)
+    {
+        return Err(HsacoError::InvalidKernelDescriptor(
+            "incorrect LDS allocation".into(),
+        ));
+    }
     // Independently verify physical dependencies, wait states, implicit flags, and async counters
     // directly from the decoded bytes using ABI live-ins declared in the kernel descriptor.
     let live_ins = AbiLiveIns {
@@ -2171,6 +2326,201 @@ pub fn verify_hsaco(
     let verified_wait_count = verify_hazards_with_live_ins(expected_target, live_ins, &insts)
         .map_err(|e| HsacoError::InvalidCode(format!("hazard violation: {e}")))?;
 
+    // Current pointwise launch contracts describe one fixed packing for both buffers.
+    let reusable = meta_kernarg == 72 && kd.enable_workgroup_id_x() && {
+        let layout = crate::general::reusable_abi();
+        meta_kernarg_align == layout.kernarg_align
+            && meta_args.len() == layout.args.len()
+            && meta_args
+                .iter()
+                .zip(&layout.args)
+                .all(|(got, exp)| got.agrees(exp))
+    };
+    let mut widths = insts
+        .iter()
+        .map(|i| pointwise_width(i, reusable))
+        .filter(|&w| w != 0);
+    // Only the complete guarded-map ABI and exact verified instruction
+    // templates admit mixed scalar tails and 128-bit vector transfers.
+    let guarded_map = meta_kernarg == 40 && {
+        let layout = crate::compose::map::layout();
+        meta_kernarg_align == layout.kernarg_align
+            && meta_args.len() == layout.args.len()
+            && meta_args.iter().zip(&layout.args).all(|(m, a)| m.agrees(a))
+    };
+    let global_dwords = if guarded_map {
+        if expected_target != AmdTarget::mi350x()
+            || !kd.enable_workgroup_id_x()
+            || !matches!(reqd_x, 64 | 128 | 192 | 256)
+            || kd.group_segment_fixed_size != 0
+            || ![false, true].into_iter().any(|f| {
+                [false, true]
+                    .into_iter()
+                    .any(|p| insts == crate::compose::map::instructions(reqd_x, f, p))
+            })
+        {
+            return Err(HsacoError::InvalidCode("guarded map layout".into()));
+        }
+        4
+    } else {
+        widths.next().unwrap_or(0)
+    };
+    let low = insts.iter().find_map(|op| match op {
+        AmdInst::Matrix { kind, .. } if kind.k() >= 64 => Some(*kind),
+        _ => None,
+    });
+    if let Some(kind) = low {
+        use amd_isa::{Mfma, SgprPair as S};
+        let narrow = kind == Mfma::F6K128;
+        let mut layout = AbiLayout::two_f32_buffers();
+        layout.args[0].type_name = "uchar*".into();
+        if kind == Mfma::I8K64 {
+            layout.args[1].type_name = "int*".into();
+        }
+        let mut loads = 0;
+        let mut stores = 0;
+        for i in &insts {
+            match i {
+                AmdInst::GlobalLoadU32x2 { saddr: S(4), .. } if narrow => loads += 2,
+                AmdInst::GlobalLoadU32x4 { saddr: S(4), .. } if !narrow => loads += 4,
+                AmdInst::GlobalStoreU32 { saddr: S(6), .. } => stores += 1,
+                _ if i.global_dwords() != 0 => {
+                    return Err(HsacoError::InvalidCode("low precision transfer".into()));
+                }
+                _ => {}
+            }
+        }
+        if reqd_x != 64
+            || kd.group_segment_fixed_size != 0
+            || !kd.enable_workgroup_id_x()
+            || meta_args.len() != 2
+            || !meta_args.iter().zip(&layout.args).all(|(m, a)| m.agrees(a))
+            || loads != 2 * kind.src_words()
+            || stores != 4
+        {
+            return Err(HsacoError::InvalidCode("low precision ABI".into()));
+        }
+    }
+    // K32 belongs exclusively to the two-buffer matrix ABI. Each input
+    // tuple holds eight 16-bit values. Outputs are single FP32 words.
+    let k32_type = insts.iter().find_map(|i| match i {
+        AmdInst::Matrix {
+            kind: amd_isa::Mfma::F16K32,
+            ..
+        } => Some("half*"),
+        AmdInst::Matrix {
+            kind: amd_isa::Mfma::Bf16K32,
+            ..
+        } => Some("bfloat16*"),
+        _ => None,
+    });
+    if let Some(input) = k32_type
+        && (meta_args.len() != 2
+            || meta_args[0].type_name != input
+            || meta_args[1].type_name != "float*"
+            || !meta_args[0].is_const
+            || meta_args[1].is_const
+            || !insts
+                .iter()
+                .any(|i| matches!(i, AmdInst::GlobalStoreU32 { .. }))
+            || global_dwords != 4
+            || (kd.group_segment_fixed_size != 0 && reqd_x != 256)
+            || insts.iter().any(|i| match i {
+                AmdInst::GlobalLoadLdsX4 {
+                    saddr: amd_isa::SgprPair(4),
+                    ..
+                }
+                | AmdInst::GlobalLoadU32x4 {
+                    saddr: amd_isa::SgprPair(4),
+                    ..
+                }
+                | AmdInst::GlobalStoreU32 {
+                    saddr: amd_isa::SgprPair(6),
+                    ..
+                } => false,
+                _ => i.global_dwords() != 0,
+            }))
+    {
+        return Err(HsacoError::InvalidCode(
+            "incorrect K32 matrix transfer".into(),
+        ));
+    }
+    // K16 fragments use two input words and one output word.
+    let packed = insts.iter().any(|i| {
+        matches!(
+            i,
+            AmdInst::Matrix {
+                kind: amd_isa::Mfma::F16 | amd_isa::Mfma::Bf16,
+                ..
+            }
+        )
+    });
+    // The reusable tiled ABI appends two runtime scale factors to
+    // the four matrix pointers. Apply the same strict tile checks.
+    let scaled_tile = meta_args.len() == 6
+        && meta_args.iter().enumerate().all(|(i, a)| {
+            if i < 4 {
+                a.offset == 8 * i as u32
+                    && a.size == 8
+                    && a.value_kind == "global_buffer"
+                    && a.is_const == (i < 3)
+            } else {
+                a.offset == 32 + 4 * (i as u32 - 4)
+                    && a.size == 4
+                    && a.value_kind == "by_value"
+                    && a.type_name == "uint"
+            }
+        });
+    if packed && (meta_args.len() == 4 || scaled_tile) {
+        // Dense tiles fetch two words per A/B operand. PTX fragments gather two
+        // separate words. Both paths use scalar FP32 accumulators and stores.
+        use amd_isa::{AmdInst as I, SgprPair as S};
+        let tiled = has_tile_split(&insts, scaled_tile, expected_target);
+        if reqd_x != 64
+            || (scaled_tile && !tiled)
+            || kd.enable_workgroup_id_x() != tiled
+            || (tiled && global_dwords != 1)
+            || insts.iter().any(|i| match i {
+                I::GlobalLoadU32x2 {
+                    saddr: S(4 | 6), ..
+                } => global_dwords != 2,
+                I::GlobalLoadU32 {
+                    saddr: S(4 | 6), ..
+                } => global_dwords != 1,
+                I::GlobalLoadU32 { saddr: S(8), .. } | I::GlobalStoreU32 { saddr: S(10), .. } => {
+                    false
+                }
+                _ => i.global_dwords() != 0,
+            })
+        {
+            return Err(HsacoError::InvalidCode(
+                "incorrect tensor tile transfer".into(),
+            ));
+        }
+    } else if packed
+        && (global_dwords != 2
+            || insts.iter().any(|i| {
+                i.global_dwords() != 0
+                    && !matches!(
+                        i,
+                        AmdInst::GlobalLoadU32x2 { .. } | AmdInst::GlobalStoreU32 { .. }
+                    )
+            }))
+    {
+        return Err(HsacoError::InvalidCode(
+            "incorrect packed matrix width".into(),
+        ));
+    }
+    if !guarded_map
+        && low.is_none()
+        && !packed
+        && k32_type.is_none()
+        && widths.any(|w| w != global_dwords)
+    {
+        return Err(HsacoError::InvalidCode(
+            "mixed global transfer widths".into(),
+        ));
+    }
     let (max_s, max_v) = register_high_water(&insts);
     let needed_sgprs = max_s.saturating_add(extra_sgprs);
     if needed_sgprs > meta_sgprs || needed_sgprs > alloc_s {
@@ -2183,7 +2533,7 @@ pub fn verify_hsaco(
             "decoded shader uses {max_v} VGPRs > declared {meta_vgprs} / allocated {alloc_v}"
         )));
     }
-    if expected_target.arch() == AmdArch::Cdna3 && max_v > kd.accum_offset_regs() {
+    if expected_target.arch().is_cdna() && max_v > kd.accum_offset_regs() {
         return Err(HsacoError::InvalidCode(format!(
             "decoded shader uses {max_v} VGPRs > RSRC3.ACCUM_OFFSET ({})",
             kd.accum_offset_regs()
@@ -2212,6 +2562,7 @@ pub fn verify_hsaco(
         metadata_arg_count: meta_args.len(),
         metadata_args: meta_args,
         verified_wait_count,
+        global_dwords,
     })
 }
 
@@ -2228,6 +2579,20 @@ pub fn verify_hsaco_against_contract(
     contract: &LaunchContract,
 ) -> Result<VerifiedHsacoInfo, HsacoError> {
     let info = verify_hsaco(bytes, expected_target)?;
+    let words = u32::from(info.global_dwords.max(1));
+    if (info.metadata_arg_count == 4
+        && !info.descriptor.enable_workgroup_id_x()
+        && (contract.max_grid_x != 1
+            || contract.logical_width != 32
+            || !contract.requires_disjoint_buffers))
+        || contract.elements_per_work_item != words
+        || u64::from(contract.max_grid_x) * u64::from(contract.block_x)
+            > i32::MAX as u64 / (4 * u64::from(words))
+    {
+        return Err(HsacoError::InvalidSpec(
+            "global transfer width or grid bound disagrees with contract".into(),
+        ));
+    }
     if info.entry_name != contract.entry_name {
         return Err(HsacoError::InvalidMetadataNote(format!(
             "entry `{}` disagrees with contract `{}`",
@@ -2287,24 +2652,7 @@ pub fn verify_hsaco_against_contract(
         .zip(contract.abi.args.iter())
         .enumerate()
     {
-        let exp_kind = if exp.is_global_buffer {
-            "global_buffer"
-        } else {
-            "by_value"
-        };
-        let exp_as = if exp.is_global_buffer {
-            Some("global")
-        } else {
-            None
-        };
-        let exp_const = exp.is_global_buffer && exp.is_const;
-        if got.offset != exp.offset
-            || got.size != exp.size
-            || got.value_kind != exp_kind
-            || got.address_space.as_deref() != exp_as
-            || got.is_const != exp_const
-            || got.type_name != exp.type_name
-        {
+        if !got.agrees(exp) {
             return Err(HsacoError::InvalidMetadataNote(format!(
                 "metadata .args[{idx}] ({got:?}) disagrees with contract ({exp:?})"
             )));
@@ -2336,7 +2684,46 @@ pub fn register_high_water(insts: &[AmdInst]) -> (u16, u16) {
 
     for &inst in insts {
         match inst {
-            AmdInst::SEndpgm
+            AmdInst::DsAddReturn { dst, addr, data }
+            | AmdInst::DsAtomic {
+                dst, addr, data, ..
+            } => {
+                for v in [dst, addr, data] {
+                    bump_v(&mut max_v, v.0);
+                }
+            }
+            AmdInst::DsSingle { addr, data, .. } | AmdInst::DsAdd { addr, data } => {
+                bump_v(&mut max_v, addr.0);
+                bump_v(&mut max_v, data.0);
+            }
+            AmdInst::Ds64 { addr, data, .. }
+            | AmdInst::DsReadTr16 {
+                addr, dst: data, ..
+            } => {
+                bump_v(&mut max_v, addr.0);
+                max_v = max_v.max(u16::from(data.0) + 2);
+            }
+            AmdInst::PermlaneSwap { dst, src, .. } => bump_v(&mut max_v, dst.0.max(src.0)),
+            AmdInst::DppAdd { reg, .. } => bump_v(&mut max_v, reg.0),
+            AmdInst::PackedF32 { op, dst, a, b } => {
+                for r in [dst, a, b].into_iter().chain(op.addend()) {
+                    max_v = max_v.max(u16::from(r.0) + 2);
+                }
+            }
+            AmdInst::VDot4U8 { dst, a, b, c } | AmdInst::VFmaF32 { dst, a, b, c } => {
+                for v in [dst, a, b, c] {
+                    bump_v(&mut max_v, v.0);
+                }
+            }
+            AmdInst::Matrix { kind, acc, a, b } => {
+                max_v = max_v
+                    .max(u16::from(acc.0) + u16::from(kind.dst_words()))
+                    .max(u16::from(a.0.max(b.0)) + u16::from(kind.src_words()));
+            }
+            AmdInst::SBarrier
+            | AmdInst::SEndpgm
+            | AmdInst::SBranchScc1(_)
+            | AmdInst::SetRound64(_)
             | AmdInst::SNop { .. }
             | AmdInst::SWaitCnt(_)
             | AmdInst::SWaitLoadCnt(_)
@@ -2351,6 +2738,13 @@ pub fn register_high_water(insts: &[AmdInst]) -> (u16, u16) {
             AmdInst::SLoad128 { dst, base, .. } => {
                 bump_s(&mut max_s, dst.0 + 4);
                 bump_s(&mut max_s, base.0 + 2);
+            }
+            AmdInst::ExecMove { pair, .. } => bump_s(&mut max_s, pair.0 + 2),
+            AmdInst::SetM0(Some(src)) => bump_s(&mut max_s, src.0 + 1),
+            AmdInst::SetM0(None) => {}
+            AmdInst::GlobalLoadLdsX4 { vaddr, saddr } => {
+                bump_v(&mut max_v, vaddr.0);
+                bump_s(&mut max_s, saddr.0 + 2);
             }
             AmdInst::SMovB32 { dst, src } => {
                 bump_s(&mut max_s, dst.0 + 1);
@@ -2371,11 +2765,17 @@ pub fn register_high_water(insts: &[AmdInst]) -> (u16, u16) {
                 bump_ssrc(&mut max_s, src);
                 bump_ssrc(&mut max_s, shift);
             }
+            AmdInst::VUnary { op, dst, src } => {
+                bump_v(&mut max_v, dst.0 + u8::from(op.wide_dst()));
+                bump_v(&mut max_v, src.0 + u8::from(op.wide_src()));
+            }
             AmdInst::VMovB32 { dst, src } => {
                 bump_v(&mut max_v, dst.0);
                 bump_vsrc(&mut max_s, &mut max_v, src);
             }
             AmdInst::VAddU32 { dst, lhs, rhs }
+            | AmdInst::VMulF32 { dst, lhs, rhs }
+            | AmdInst::VSubU32 { dst, lhs, rhs }
             | AmdInst::VAddF32 { dst, lhs, rhs }
             | AmdInst::VAndB32 { dst, lhs, rhs }
             | AmdInst::VOrB32 { dst, lhs, rhs }
@@ -2384,12 +2784,14 @@ pub fn register_high_water(insts: &[AmdInst]) -> (u16, u16) {
                 bump_vsrc(&mut max_s, &mut max_v, lhs);
                 bump_v(&mut max_v, rhs.0);
             }
-            AmdInst::VLshlrevB32 { dst, shift, src } => {
+            AmdInst::VLshrrevB32 { dst, shift, src } | AmdInst::VLshlrevB32 { dst, shift, src } => {
                 bump_v(&mut max_v, dst.0);
                 bump_vsrc(&mut max_s, &mut max_v, shift);
                 bump_v(&mut max_v, src.0);
             }
-            AmdInst::VCmpEqU32 { lhs, rhs } | AmdInst::VCmpNeU32 { lhs, rhs } => {
+            AmdInst::VCmpLt { lhs, rhs, .. }
+            | AmdInst::VCmpEqU32 { lhs, rhs }
+            | AmdInst::VCmpNeU32 { lhs, rhs } => {
                 bump_vsrc(&mut max_s, &mut max_v, lhs);
                 bump_v(&mut max_v, rhs.0);
             }
@@ -2401,6 +2803,17 @@ pub fn register_high_water(insts: &[AmdInst]) -> (u16, u16) {
                 bump_v(&mut max_v, dst.0);
                 bump_vsrc(&mut max_s, &mut max_v, false_src);
                 bump_v(&mut max_v, true_src.0);
+            }
+            AmdInst::VF64 { op, dst, a, b } => {
+                for r in [dst, a, b].into_iter().chain(op.addend()) {
+                    max_v = max_v.max(u16::from(r.0) + 2);
+                }
+            }
+            AmdInst::VTernary { dst, src, .. } => {
+                bump_v(&mut max_v, dst.0);
+                for operand in src {
+                    bump_vsrc(&mut max_s, &mut max_v, operand);
+                }
             }
             AmdInst::VMulLoU32 { dst, lhs, rhs } => {
                 bump_v(&mut max_v, dst.0);
@@ -2419,18 +2832,58 @@ pub fn register_high_water(insts: &[AmdInst]) -> (u16, u16) {
                 bump_v(&mut max_v, addr.0);
                 bump_v(&mut max_v, data.0);
             }
-            AmdInst::GlobalLoadU32 {
-                dst, vaddr, saddr, ..
+            AmdInst::GlobalAtomic {
+                op,
+                dst,
+                vaddr,
+                data,
+                saddr,
             } => {
                 bump_v(&mut max_v, dst.0);
                 bump_v(&mut max_v, vaddr.0);
+                bump_v(
+                    &mut max_v,
+                    data.0 + u8::from(op.wide() || op == amd_isa::GlobalAtomicOp::CmpSwap),
+                );
+                bump_v(&mut max_v, dst.0 + u8::from(op.wide()));
                 bump_s(&mut max_s, saddr.0 + 2);
             }
-            AmdInst::GlobalStoreU32 {
+            AmdInst::GlobalLoadU32x2 {
+                dst, vaddr, saddr, ..
+            }
+            | AmdInst::GlobalLoadU32x4 {
+                dst, vaddr, saddr, ..
+            }
+            | AmdInst::GlobalLoadU8 {
+                dst, vaddr, saddr, ..
+            }
+            | AmdInst::GlobalLoadU16 {
+                dst, vaddr, saddr, ..
+            }
+            | AmdInst::GlobalLoadU32 {
+                dst, vaddr, saddr, ..
+            } => {
+                max_v = max_v.max(u16::from(dst.0) + u16::from(inst.global_dwords()));
+                bump_v(&mut max_v, vaddr.0);
+                bump_s(&mut max_s, saddr.0 + 2);
+            }
+            AmdInst::GlobalStoreU32x2 {
+                data, vaddr, saddr, ..
+            }
+            | AmdInst::GlobalStoreU32x4 {
+                data, vaddr, saddr, ..
+            }
+            | AmdInst::GlobalStoreU8 {
+                vaddr, data, saddr, ..
+            }
+            | AmdInst::GlobalStoreU16 {
+                vaddr, data, saddr, ..
+            }
+            | AmdInst::GlobalStoreU32 {
                 vaddr, data, saddr, ..
             } => {
                 bump_v(&mut max_v, vaddr.0);
-                bump_v(&mut max_v, data.0);
+                max_v = max_v.max(u16::from(data.0) + u16::from(inst.global_dwords()));
                 bump_s(&mut max_s, saddr.0 + 2);
             }
         }

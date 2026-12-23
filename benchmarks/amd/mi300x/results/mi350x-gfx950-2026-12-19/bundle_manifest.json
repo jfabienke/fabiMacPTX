@@ -1,0 +1,53 @@
+{
+  "block_x": 128,
+  "clang_control_version": "Homebrew clang version 23.1.5",
+  "control_kernels": {
+    "copy": "controls/copy_gfx950.hsaco",
+    "exit": "controls/exit_gfx950.hsaco",
+    "sum_l32_butterfly": "controls/sum_l32_butterfly_gfx950.hsaco",
+    "sum_l32_readlane": "controls/sum_l32_readlane_gfx950.hsaco",
+    "sum_n64_butterfly": "controls/sum_n64_butterfly_gfx950.hsaco",
+    "sum_n64_readlane": "controls/sum_n64_readlane_gfx950.hsaco"
+  },
+  "controls_included": [
+    "copy",
+    "exit",
+    "sum_l32_butterfly",
+    "sum_l32_readlane",
+    "sum_n64_butterfly",
+    "sum_n64_readlane"
+  ],
+  "created_utc": "2026-12-19T23:14:22Z",
+  "files_sha256": {
+    "controls/copy_gfx950.hsaco": "19e7e41522b4f35decf7db847a4cc58b8c77cf7873acde831ce12be033e44964",
+    "controls/exit_gfx950.hsaco": "962dee0a90b211b53c6c0b085a7d3218b8f8d8614526cab8c7fe19b54a07e417",
+    "controls/sum_l32_butterfly_gfx950.hsaco": "6c6504b1c8f7d958e6c1339a3f6f2aa27522184479bb1bc41fe8b1146de4f4d6",
+    "controls/sum_l32_readlane_gfx950.hsaco": "eb926dd54863bcae60a32b3188352d8d8c75f0f77f46eafaec51e8842ab3e815",
+    "controls/sum_n64_butterfly_gfx950.hsaco": "d812088a771960f63469e241c343f9ff0bd2529b69d611e3fe4cc5b6b198128c",
+    "controls/sum_n64_readlane_gfx950.hsaco": "15bbec9a0f7a3caf2a957d2715ec305a72b3ab5d9b80a89f8b83842b3c808796",
+    "hip_probe.cpp": "5724f7123a554dece3b4fd580c13750fb51783c7b0dd4deea536fbc4811268b6",
+    "hip_ref_kernels.hip": "3b7b6382d968cf818b54b97c5f09b45f29e3443e10fe8f33dab0ff712175d3b5",
+    "hip_runtime.py": "5b13292b1b1d8a9a4aa728dd35b426d1fb93134a69b0074b2e652fec5f2815b4",
+    "native/copy_gfx950.hsaco": "c958bda9ee9b7aefbd176738fe15410e6368af0a8d10d0cdc9c84429be7da7f0",
+    "native/exit_gfx950.hsaco": "d348a34b664ab4ab5a7dc177ee1050b87bd3636c84d9e6239cadfc21fae7e80b",
+    "native/native_manifest.json": "8de1ec80e3b55818f35eeca974d9d43d47c1915d91b3cdea83447426be6eda89",
+    "native/sum_l32_butterfly_gfx950.hsaco": "7b43dd9ead58d7a421fce4b094a4ad04a08fd0c2ffd990c0408d76c4b7d76c3a",
+    "native/sum_l32_readlane_gfx950.hsaco": "22815bf53239a3e79a2b5f060ab96555fc20974127899d2436a49fcf89f4ad2f",
+    "native/sum_n64_butterfly_gfx950.hsaco": "f09500072ebe336d013b0e3329a568677d6063b3bd3afc642b0c462e72adbf04",
+    "native/sum_n64_readlane_gfx950.hsaco": "0288e26a13f4b0f3365480e9e3bdeab8bdae77088513a282851dab7d3be3bb66",
+    "qualify_mi300x.py": "343e0b3c12c04f446dd6398860a52aa2fc301d4b2315f2534109dc80b4970497"
+  },
+  "git_rev": "3e66b50",
+  "milestone": "AMD08",
+  "native_kernels": {
+    "copy": "native/copy_gfx950.hsaco",
+    "exit": "native/exit_gfx950.hsaco",
+    "sum_l32_butterfly": "native/sum_l32_butterfly_gfx950.hsaco",
+    "sum_l32_readlane": "native/sum_l32_readlane_gfx950.hsaco",
+    "sum_n64_butterfly": "native/sum_n64_butterfly_gfx950.hsaco",
+    "sum_n64_readlane": "native/sum_n64_readlane_gfx950.hsaco"
+  },
+  "native_manifest": "native/native_manifest.json",
+  "schema_version": 2,
+  "target_id": "amdgcn-amd-amdhsa-unknown-gfx950:sramecc+"
+}

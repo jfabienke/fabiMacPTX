@@ -1,5 +1,5 @@
 mod link;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{Entry, Guard, Instruction, Item, Object, Register};
@@ -30,8 +30,7 @@ impl TextEntry<'_> {
     }
 
     fn parse_body(&self) -> Result<Entry, Error> {
-        let params = split(&self.params, ",")
-            .into_iter()
+        let params = split(&self.params)
             .map(|param| object(param, Space::Param))
             .collect::<Result<Vec<_>, _>>()?;
         let mut prototypes = HashMap::new();
@@ -87,12 +86,12 @@ impl TextEntry<'_> {
                         }
                     } else if stmt[0] == ".reg" {
                         for mut reg in parse_registers(&stmt[1..])? {
-                            reg.name = names.declare(&reg.name)?;
+                            reg.name = names.declare(reg.name)?;
                             registers.push(reg);
                         }
                     } else if let Some(space) = statement_space(stmt) {
                         let mut object = object(stmt, space)?;
-                        object.name = names.declare(&object.name)?;
+                        object.name = names.declare(object.name)?;
                         objects.push(object);
                     } else {
                         body.push(Item::Inst(instruction(stmt, &names)?));
@@ -196,7 +195,16 @@ pub fn text_entries(source: &str) -> Result<Vec<TextEntry<'_>>, Error> {
 fn lex(source: &str) -> Result<Vec<&str>, Error> {
     let mut tokens = Vec::new();
     let input = source.as_bytes();
-    let delimiter = |byte: u8| b"()[]{}<>;,:|=+!@".contains(&byte);
+    const DELIMITERS: [bool; 256] = {
+        let bytes = b"()[]{}<>;,:|=+!@";
+        let mut table = [false; 256];
+        let mut pos = 0;
+        while pos < bytes.len() {
+            table[bytes[pos] as usize] = true;
+            pos += 1;
+        }
+        table
+    };
     let mut i = 0;
     while i < input.len() {
         let start = i;
@@ -225,18 +233,17 @@ fn lex(source: &str) -> Result<Vec<&str>, Error> {
             }
             i += 1;
             tokens.push(&source[start..i]);
-        } else if delimiter(byte) {
+        } else if DELIMITERS[byte as usize] {
             i += 1;
             tokens.push(&source[start..i]);
         } else {
             i += 1;
             while i < input.len() && !input[i].is_ascii_whitespace() {
                 // PTX scoped-space modifiers such as shared::cta belong to one token.
-                if input[i..].starts_with(b"::") {
+                if input[i] == b':' && input.get(i + 1) == Some(&b':') {
                     i += 2;
-                } else if delimiter(input[i])
-                    || input[i..].starts_with(b"//")
-                    || input[i..].starts_with(b"/*")
+                } else if DELIMITERS[input[i] as usize]
+                    || (input[i] == b'/' && matches!(input.get(i + 1), Some(b'/' | b'*')))
                 {
                     break;
                 } else {
@@ -269,26 +276,19 @@ fn closing(tokens: &[&str], start: usize, open: &str, close: &str) -> Result<usi
     Err(error(format!("unclosed {open}")))
 }
 
-fn split<'a, 'b>(tokens: &'a [&'b str], separator: &str) -> Vec<&'a [&'b str]> {
-    if tokens.is_empty() {
-        return Vec::new();
-    }
-    let mut parts = Vec::new();
-    let mut start = 0;
+fn split<'a, 'b>(tokens: &'a [&'b str]) -> impl Iterator<Item = &'a [&'b str]> {
     let mut depth: i32 = 0;
-    for (i, &token) in tokens.iter().enumerate() {
-        match token {
-            "{" | "(" | "[" => depth += 1,
-            "}" | ")" | "]" => depth -= 1,
-            _ if token == separator && depth == 0 => {
-                parts.push(&tokens[start..i]);
-                start = i + 1;
+    tokens
+        .split(move |&token| {
+            match token {
+                "{" | "(" | "[" => depth += 1,
+                "}" | ")" | "]" => depth -= 1,
+                "," => return depth == 0,
+                _ => {}
             }
-            _ => {}
-        }
-    }
-    parts.push(&tokens[start..]);
-    parts
+            false
+        })
+        .filter(|_| !tokens.is_empty())
 }
 
 fn instruction(tokens: &[&str], names: &Scopes) -> Result<Instruction, Error> {
@@ -310,14 +310,8 @@ fn instruction(tokens: &[&str], names: &Scopes) -> Result<Instruction, Error> {
         _ => (None, tokens),
     };
     let (opcode, operands) = rest.split_first().ok_or_else(|| error("missing opcode"))?;
-    let operands = split(operands, ",")
-        .into_iter()
-        .map(|operand| {
-            operand
-                .iter()
-                .map(|token| names.resolve_token(token))
-                .collect()
-        })
+    let operands = split(operands)
+        .map(|operand| names.operand(operand))
         .collect();
     Ok(Instruction {
         opcode: (*opcode).to_owned(),
@@ -337,7 +331,7 @@ pub(super) fn space(token: &str) -> Option<Space> {
     match token {
         "shared::cta" => Some(Space::Shared),
         "param::entry" | "param::func" => Some(Space::Param),
-        _ => token.parse().ok(),
+        _ => Space::from_token(token),
     }
 }
 
@@ -469,7 +463,7 @@ fn parse_registers(tokens: &[&str]) -> Result<Vec<Register>, Error> {
         .ok_or_else(|| error(format!("unknown register type {ty}")))?
         .ty;
     let mut regs = Vec::new();
-    for spec in split(names, ",") {
+    for spec in split(names) {
         match spec {
             [name] => regs.push(Register {
                 name: (*name).to_owned(),
@@ -498,6 +492,7 @@ fn number<T: std::str::FromStr>(token: &str) -> Result<T, Error> {
 }
 
 pub(super) struct Scopes {
+    root: HashSet<String>,
     scopes: Vec<HashMap<String, String>>,
     serial: usize,
 }
@@ -505,7 +500,8 @@ pub(super) struct Scopes {
 impl Scopes {
     pub fn new() -> Self {
         Self {
-            scopes: vec![HashMap::new()],
+            root: HashSet::new(),
+            scopes: Vec::new(),
             serial: 0,
         }
     }
@@ -515,22 +511,24 @@ impl Scopes {
     }
 
     pub fn pop(&mut self) -> Result<(), Error> {
-        if self.scopes.len() == 1 {
+        if self.scopes.is_empty() {
             return Err(error("unbalanced PTX block scope"));
         }
         self.scopes.pop();
         Ok(())
     }
 
-    pub fn declare(&mut self, name: &str) -> Result<String, Error> {
-        let renamed = if self.scopes.len() == 1 {
-            name.to_owned()
-        } else {
-            self.serial += 1;
-            format!("{name}:kir{}", self.serial)
+    fn declare(&mut self, name: String) -> Result<String, Error> {
+        // Root names never change. Only nested scopes need a substitution map.
+        let Some(scope) = self.scopes.last_mut() else {
+            if !self.root.insert(name.clone()) {
+                return Err(error(format!("duplicate declaration {name}")));
+            }
+            return Ok(name);
         };
-        let scope = self.scopes.last_mut().expect("root PTX scope exists");
-        if scope.insert(name.to_owned(), renamed.clone()).is_some() {
+        self.serial += 1;
+        let renamed = format!("{name}:kir{}", self.serial);
+        if scope.insert(name.clone(), renamed.clone()).is_some() {
             return Err(error(format!("duplicate declaration {name}")));
         }
         Ok(renamed)
@@ -544,12 +542,22 @@ impl Scopes {
             .map_or(name, String::as_str)
     }
 
-    pub fn resolve_token(&self, token: &str) -> String {
-        if let Some((base, rest)) = token.split_once('-')
-            && !base.is_empty()
-        {
-            return format!("{}-{rest}", self.resolve(base));
+    fn operand(&self, tokens: &[&str]) -> String {
+        if self.scopes.is_empty() {
+            return tokens.concat();
         }
-        self.resolve(token).to_owned()
+        let mut result = String::new();
+        for &token in tokens {
+            if let Some((base, rest)) = token.split_once('-')
+                && !base.is_empty()
+            {
+                result.push_str(self.resolve(base));
+                result.push('-');
+                result.push_str(rest);
+            } else {
+                result.push_str(self.resolve(token));
+            }
+        }
+        result
     }
 }

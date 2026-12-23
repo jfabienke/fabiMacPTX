@@ -4,7 +4,7 @@
 
 # KIR v1 — Preliminary Specification
 
-> **Status:** Preliminary (`kir 1`). KIR is the typed SSA kernel intermediate representation used by `fabiMacPTX` between NVIDIA PTX ingestion (`crates/kir`) and Apple Silicon code generation (`crates/agx-codegen`). The textual format, verifier invariants, and execution model below match the current implementation in `crates/kir/src/{ir,text,verify,interp,softfloat}.rs` and may evolve as new GPU targets and kernel features are added.
+> **Preliminary format (`kir 1`).** PTX, AIR and Native KIR share this typed SSA representation. This document describes the current implementation. The [KIR architecture proposal](kir-architecture.md) covers portable semantics, optional structured operations and the experiments required before stabilization.
 
 ---
 
@@ -139,7 +139,7 @@ Memory attributes are printed as `<scope> <order>`:
 | `activemask` | Bitmask of currently active warp lanes |
 | `match <all>` | Warp value match (`match.any` / `match.all`) |
 | `redux <kind> <signed>` | Warp synchronous reduction (`redux.sync`) |
-| `matrix <op> <format>` | Cooperative warp tile load, multiply-accumulate or store (see §6.1) |
+| `matrix <op> <format>` | Cooperative warp tile load, multiply-accumulate or store (see §6.2) |
 | `movmatrix` | Warp matrix transpose (`movmatrix.sync`) |
 | `sample <opcode>` | Typed read from a bound RGBA32 texture |
 | `surface_address <bytes>` | Bounds-checked global pointer for a 1, 4 or 16 byte surface access |
@@ -228,6 +228,8 @@ Every lowered or parsed KIR module must pass the verifier before interpretation 
 - **IEEE-754 Softfloat (default):** `kir::softfloat` computes exact binary significands with a single rounding step after FMA for `f16`, `bf16`, `f32`, and `f64`, supporting `rne`/`rz`/`rm`/`rp`/`rna`, signed zero, gradual underflow, `ftz`, and `sat`.
 - **Opt-in Apple G13 Numeric Mode:** `kir` provides an opt-in G13 arithmetic mode matching Apple G13 hardware behavior (single-precision subnormal flush-before-rounding, half-precision subnormal preservation, canonical quiet NaNs, and G13 saturation/signed-zero rules) so `agx-codegen` silicon outputs can be verified bit-for-bit against the interpreter. FP32 multiplication preserves the XOR of the operand signs for a zero product. This also applies to half products widened to FP32. An explicit FMA with a positive zero addend can instead produce positive zero.
 
+The [logical warp fixture](kir-architecture.md#first-portability-fixture) checks the observable 32-lane partition across three workgroup shapes. Physical wave size is a separate backend property.
+
 ### 6.1 Standalone G13 bindings
 
 These provisional conventions apply to standalone PTX evaluation and
@@ -252,7 +254,9 @@ for complete launch cases.
 - **Case constants.** Use `constants` to supply a declared constant symbol for one evaluation. For example, `{"constants":{"weights":{"f32":[0.25,0.5,0.25]}}}` binds a 12-byte table. Each symbol must resolve unambiguously in constant space and match the full declared size. Omitted symbols keep their module initializers. The interpreter, simulator and live dispatch use the same constant image.
 - **Case globals.** Use `globals` to initialize a module symbol and `check_globals` to require its complete final contents on both execution paths. Sizes must match. For example, `{"zeros":64,"u32_at":{"3":9}}` places 9 at byte offset 12 in an otherwise zeroed buffer.
 
-The `matrix` operations are `load.a`, `load.b`, `load.c`, `mma` and `store.d`.
+### 6.2 Cooperative matrix tiles
+
+The dense `matrix` operations are `load.a`, `load.b`, `load.c`, `mma` and `store.d`.
 All 32 lanes must participate. Memory operations use a uniform pointer and
 leading dimension in elements. A, C and D are row-major and B is column-major.
 The software implementation partitions rows and columns across lanes, then
@@ -265,6 +269,26 @@ internal to KIR. The arithmetic order can differ from a hardware tensor core.
 | `tf32` | 16 × 16 × 8 | f32 |
 | `u8` | 16 × 16 × 16 | wrapping i32 |
 | `f64` | 8 × 8 × 4 | f64 |
+
+The register form `matrix mma.m16n8k16 f16` (or `bf16`) takes
+`frag4.i32`, `frag2.i32` and `frag4.f32` and returns `frag4.f32`.
+All 32 lanes participate in D = AB + C. Each A/B word packs two adjacent
+K elements, lower K in the low half. This form preserves the
+[PTX m16n8k16 register layout](https://docs.nvidia.com/cuda/parallel-thread-execution/#warp-level-matrix-fragment-mma-16816-float).
+For lane `l`, let `g = l / 4` and `t = l % 4` using integer division.
+Word `w` and half `h` address the following elements.
+
+| Operand | Row | Column |
+| --- | --- | --- |
+| A | `g + 8*(w%2)` | `2*t + h + 8*(w/2)` |
+| B | `2*t + h + 8*w` | `g` |
+| C, D | `g + 8*(w/2)` | `2*t + w%2` |
+
+The interpreter accumulates in increasing K order. Hardware may group
+products differently. See [AMD tile admission](amd-backend.md#cuda-tensor-core-tiles)
+for the current restrictions on complete kernels.
+
+### 6.3 Texture bindings
 
 A texture buffer starts with four little-endian words for width, height,
 depth and flags. Missing dimensions are one. The [sampler](../crates/kir/src/texture.rs)

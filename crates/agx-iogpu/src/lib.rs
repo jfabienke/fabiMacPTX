@@ -7,6 +7,10 @@
 pub mod builder;
 pub mod cdm;
 pub mod gate;
+#[cfg(all(target_os = "macos", feature = "session-registry"))]
+mod registry;
+#[cfg(any(test, all(target_os = "macos", feature = "session-registry")))]
+pub mod resident;
 pub mod session;
 pub mod transport;
 pub mod wire;

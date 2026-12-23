@@ -3,6 +3,8 @@
 
 mod input;
 #[cfg(target_os = "macos")]
+pub use input::preimport_metallib;
+#[cfg(target_os = "macos")]
 mod mac;
 
 use agx_codegen::{FpPolicy, OptLevel, ScoreboardPolicy};
@@ -15,6 +17,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 pub struct Library {
     module: Module,
     compiler: Compiler,
+    #[cfg(all(target_os = "macos", feature = "live-iogpu"))]
+    replay: std::sync::Mutex<Option<mac::Replay>>,
 }
 
 const LIMIT: usize = 256 << 20;
@@ -33,6 +37,25 @@ pub struct Slot {
 pub struct Timing {
     start_ns: u64,
     end_ns: u64,
+    compile_ns: u64,
+    uploaded: u64,
+    published: u64,
+    // Non-null only on a successful capture. ARC takes ownership immediately.
+    plan: *mut ReplayPlan,
+    // Read-only, valid until the next use or release of the resident plan.
+    mapped: *const u8,
+    mapped_len: usize,
+    filled: u64,
+    dispatches: u64,
+    gpu_ns: u64,
+}
+
+/// An exact, already qualified launch independent of the library cache.
+pub struct ReplayPlan {
+    #[cfg(all(target_os = "macos", feature = "live-iogpu"))]
+    mapped: bool,
+    #[cfg(all(target_os = "macos", feature = "live-iogpu"))]
+    replay: std::sync::Mutex<Option<mac::Replay>>,
 }
 
 thread_local! {
@@ -72,6 +95,8 @@ pub unsafe extern "C" fn kir_air_open(bytes: *const u8, length: usize, kind: u32
         Ok(Box::into_raw(Box::new(Library {
             module,
             compiler: Compiler::new(32),
+            #[cfg(all(target_os = "macos", feature = "live-iogpu"))]
+            replay: Default::default(),
         })))
     })
 }
@@ -140,8 +165,8 @@ impl Library {
                 kernel.params.len()
             ));
         }
-        let mut memory = arena.to_vec();
-        let mut args = Vec::new();
+        let mut memory = std::borrow::Cow::Borrowed(&arena[..]);
+        let mut args = Vec::with_capacity(slots.len());
         for (param, slot) in kernel.params.iter().zip(slots) {
             args.push(match (param.ty, slot) {
                 (Type::I64, Arg::Offset(offset)) if *offset < arena.len() => {
@@ -151,8 +176,8 @@ impl Library {
                     if !data.is_empty() && data.len().is_multiple_of(4) =>
                 {
                     let offset = memory.len().next_multiple_of(256);
-                    memory.resize(offset, 0);
-                    memory.extend_from_slice(data);
+                    memory.to_mut().resize(offset, 0);
+                    memory.to_mut().extend_from_slice(data);
                     ArenaArg::Offset(offset)
                 }
                 (Type::I32 | Type::Scalar(kir::ir::Scalar::F32), Arg::Bytes(data))
@@ -170,28 +195,98 @@ impl Library {
             fp_policy: FpPolicy::Strict,
             scoreboard: ScoreboardPolicy::BatchSlotZero,
         };
-        let result = self
-            .compiler
-            .evaluate_arena(
-                &self.module,
-                &kernel.name,
-                launch,
-                memory.clone(),
-                &args,
-                opt,
-            )
-            .map_err(|e| e.to_string())?;
-        if !result.simulation.ok
-            || result.simulation.max_ulp != 0
-            || result.cpu.output.len() != memory.len()
-            || result.cpu.output[arena.len()..] != memory[arena.len()..]
-        {
-            return Err("arena mismatch or write to inline data".into());
-        }
+        let evaluate = || -> Result<kir_eval::Evaluation, String> {
+            let result = self
+                .compiler
+                .evaluate_arena(
+                    &self.module,
+                    &kernel.name,
+                    launch,
+                    memory.to_vec(),
+                    &args,
+                    opt,
+                )
+                .map_err(|e| e.to_string())?;
+            if !result.simulation.ok
+                || result.simulation.max_ulp != 0
+                || result.cpu.output.len() != memory.len()
+                || result.cpu.output[arena.len()..] != memory[arena.len()..]
+            {
+                return Err("arena mismatch or write to inline data".into());
+            }
+            Ok(result)
+        };
         let (output, timing) = match mode {
-            0 => (result.cpu.output, Timing::default()),
+            0 => (evaluate()?.cpu.output, Timing::default()),
             #[cfg(target_os = "macos")]
-            1 | 2 => mac::checked_dispatch(&kernel.name, launch, &memory, result, mode == 2)?,
+            1 | 2 => mac::checked_dispatch(&kernel.name, launch, &memory, evaluate()?, mode == 2)?,
+            #[cfg(all(target_os = "macos", feature = "live-iogpu"))]
+            3..=9 | 18..=24 if memory.len() == arena.len() => {
+                let mut slot = self.replay.lock().map_err(|_| "replay session failed")?;
+                let mut compile_ns = 0;
+                let mapped = mode >= 5;
+                let cached = if mapped { None } else { slot.take() };
+                let (mut replay, proof_ns) = match cached {
+                    Some(r) if r.matches(index, launch, &args, &memory) => (r, 0),
+                    previous => {
+                        if let Some(old) = previous {
+                            old.close()?;
+                        }
+                        mac::Replay::new(index, &kernel.name, launch, &args, &memory, mode, || {
+                            let start = std::time::Instant::now();
+                            let fixed = || {
+                                self.compiler
+                                    .compile_arena(
+                                        &self.module,
+                                        &kernel.name,
+                                        launch,
+                                        memory.len(),
+                                        &args,
+                                        opt,
+                                    )
+                                    .map(|(metrics, bindings)| (metrics, bindings, launch))
+                            };
+                            #[cfg(feature = "o3-canonical")]
+                            // Both M1 Ultra trials favored the original GPU
+                            // interval at 64 rows. Keep small grids fixed.
+                            let result = if mode >= 18 && launch.grid[0] > 64 {
+                                self.compiler
+                                    .plan_arena(
+                                        &self.module,
+                                        &kernel.name,
+                                        launch,
+                                        memory.len(),
+                                        &args,
+                                        opt,
+                                    )
+                                    .map(|plan| (plan.metrics, plan.bindings, plan.launch))
+                            } else {
+                                fixed()
+                            };
+                            #[cfg(not(feature = "o3-canonical"))]
+                            let result = fixed();
+                            let compilation = result.map_err(|e| e.to_string())?;
+                            compile_ns = start.elapsed().as_nanos() as u64;
+                            Ok(compilation)
+                        })?
+                    }
+                };
+                let mut timing = if mapped {
+                    replay.run_mapped(if mode >= 18 { (mode - 16) as usize } else { 1 })?
+                } else {
+                    replay.run(Some(arena))?
+                };
+                timing.compile_ns = compile_ns + proof_ns;
+                if mode != 3 {
+                    timing.plan = Box::into_raw(Box::new(ReplayPlan {
+                        mapped,
+                        replay: std::sync::Mutex::new(Some(replay)),
+                    }));
+                } else {
+                    *slot = Some(replay);
+                }
+                return Ok(timing);
+            }
             _ => return Err("unsupported adapter mode".into()),
         };
         arena.copy_from_slice(&output[..arena.len()]);
@@ -200,12 +295,18 @@ impl Library {
 }
 
 /// Execute a 1D dispatch. Writes only on success. Mode 0 simulates, 1 also
-/// validates hardware eligibility offline, and 2 requests gated hardware.
+/// validates hardware eligibility offline, 2 requests gated hardware, and
+/// 3 retains an exact qualification in the library. Private mode 4 transfers
+/// that qualification to the caller in Timing.plan after a successful launch.
+/// Modes 5..=9 create resident plans. Modes 16 + N for N in 2..=8
+/// commit a native fixed-width group with a borrowed final output.
 ///
 /// # Safety
 /// The library and count slots must be live. Each non-null slot pointer must
 /// describe length readable bytes. The two outputs must be writable and may
-/// not alias one another or any input during this call.
+/// not alias one another or any input during this call. Each returned plan
+/// must be released once with kir_air_plan_release. A non-null mapped result
+/// is read-only for size bytes and expires at the next plan call or release.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kir_air_dispatch(
     library: *const Library,
@@ -263,4 +364,57 @@ pub unsafe extern "C" fn kir_air_dispatch(
         unsafe { timing.write(interval) };
         Ok(true)
     })
+}
+
+/// Submit one captured launch, or 1..=128 mapped launches. The worker
+/// checks every completed mapping before moving on to the next command.
+///
+/// # Safety
+/// Pass a live capture handle or null, and separate aligned writable Timing storage.
+/// End all previous reads before calling. The same mapping lifetime and
+/// read-only restrictions as kir_air_dispatch apply to the returned view.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kir_air_plan_run(
+    plan: *const ReplayPlan,
+    count: usize,
+    timing: *mut Timing,
+) -> bool {
+    boundary(|| {
+        if !(1..=128).contains(&count) || plan.is_null() || timing.is_null() || !timing.is_aligned()
+        {
+            return Err("invalid replay plan or timing".into());
+        }
+        #[cfg(all(target_os = "macos", feature = "live-iogpu"))]
+        {
+            // SAFETY: The caller holds the plan for the duration of this call.
+            let plan = unsafe { &*plan };
+            if count != 1 && !plan.mapped {
+                return Err("grouped dispatch requires a resident buffer".into());
+            }
+            let mut slot = plan.replay.lock().map_err(|_| "replay plan failed")?;
+            // An error or unwind retires the session. No stale result can pass.
+            let mut replay = slot.take().ok_or("replay plan retired")?;
+            let result = if plan.mapped {
+                replay.run_mapped(count)?
+            } else {
+                replay.run(None)?
+            };
+            *slot = Some(replay);
+            // SAFETY: The caller supplied separate, aligned, writable storage.
+            unsafe { timing.write(result) };
+            Ok(true)
+        }
+        #[cfg(not(all(target_os = "macos", feature = "live-iogpu")))]
+        Err("live-iogpu build required".into())
+    })
+}
+
+/// # Safety
+/// Pass null or release a successful capture once after all uses have ended.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kir_air_plan_release(plan: *mut ReplayPlan) {
+    if !plan.is_null() {
+        // SAFETY: This returns exclusive ownership of the captured allocation.
+        drop(unsafe { Box::from_raw(plan) });
+    }
 }

@@ -4,13 +4,22 @@ set -euo pipefail
 out=target/metal-adapter
 features=o3-immediates
 frameworks=(-framework Foundation)
+canonical=false
+if [[ ${1:-} == --canonical ]]; then
+    out="$out/canonical"
+    canonical=true
+    shift
+fi
 if [[ $# == 1 && $1 == --live-iogpu ]]; then
     out="$out/hardware"
     features=live-iogpu
     frameworks+=(-framework IOKit)
 elif [[ $# != 0 ]]; then
-    echo "usage: bash benchmarks/metal/build_adapter.sh [--live-iogpu]" >&2
+    echo "usage: bash benchmarks/metal/build_adapter.sh [--canonical] [--live-iogpu]" >&2
     exit 2
+fi
+if [[ $canonical == true ]]; then
+    features="$features,o3-canonical"
 fi
 cargo build --offline --release -p kir-metal --features "$features" --target-dir "$out"
 objc=crates/kir-metal/objc

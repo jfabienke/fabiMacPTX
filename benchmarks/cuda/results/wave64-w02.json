@@ -1,0 +1,33 @@
+{
+  "mode": "g13",
+  "tier": "O2",
+  "fp": "strict",
+  "cases": 744,
+  "exact": 293,
+  "exact_pct": 39.38,
+  "outside_profile": 451,
+  "failed": 0,
+  "entries": 634,
+  "entries_with_exact_case": 276,
+  "entry_pct": 43.53,
+  "exact_fixtures_sha256": "67a2890c949dd34a8f1928aa60483baf5866000faff42c83ff47eb7479625344",
+  "cases_exercising": {
+    "partial_waves": 179,
+    "divergent_branches": 214,
+    "votes": 45,
+    "shuffles": 105,
+    "reductions": 22,
+    "warp_barriers": 0,
+    "workgroup_barriers": 177
+  },
+  "first_rejection": {
+    "memory access width outside the profile": 162,
+    "operation variant outside the profile": 134,
+    "only relaxed memory accesses are modeled": 58,
+    "64-bit accesses require parameter memory": 46,
+    "static plus dynamic shared memory exceeds target limit": 21,
+    "specialized rendezvous requires a different scheduler": 15,
+    "no partitioned implementation of this subgroup operation": 8,
+    "parameters plus grid dimensions exceed the direct ABI limit": 7
+  }
+}

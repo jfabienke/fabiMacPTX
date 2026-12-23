@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Deterministic Rust ISA table generator for AMD CDNA3 (gfx942) and RDNA4 (gfx1201).
+"""Deterministic Rust ISA table generator for AMD CDNA3 (gfx942), CDNA4 (gfx950) and RDNA4 (gfx1201).
 
 Development-only tool (Python stdlib only, never invoked by Cargo builds).
 Reads pinned XML specs verified by schema.py and emits sorted, byte-reproducible
@@ -22,6 +22,91 @@ GENERATOR_VERSION = "amd-isa-gen-0.1.0"
 # Explicit admitted emitter/decoder forms per architecture: (InstructionName, EncodingName, ResolvedCondition)
 # Every form here is derived directly from the pinned AMD XML and cross-checked in AMD03/AMD04.
 ADMITTED_FORMS_CDNA3: Tuple[Tuple[str, str, str], ...] = (
+    ("S_BARRIER", "ENC_SOPP", "default"),
+    ("DS_READ_U8", "ENC_DS", "default"),
+    ("DS_READ_U16", "ENC_DS", "default"),
+    ("DS_WRITE_B8", "ENC_DS", "default"),
+    ("DS_WRITE_B16", "ENC_DS", "default"),
+    ("DS_ADD_U32", "ENC_DS", "default"),
+    ("DS_WRXCHG_RTN_B32", "ENC_DS", "default"),
+    ("DS_INC_RTN_U32", "ENC_DS", "default"),
+    ("DS_OR_RTN_B32", "ENC_DS", "default"),
+    ("DS_ADD_RTN_U32", "ENC_DS", "default"),
+    ("DS_READ_B32", "ENC_DS", "default"),
+    ("DS_WRITE_B32", "ENC_DS", "default"),
+    ("DS_READ_B64", "ENC_DS", "default"),
+    ("DS_WRITE_B64", "ENC_DS", "default"),
+    ("V_MFMA_F64_16X16X4_F64", "VOP3P_MFMA", "default"),
+    ("V_MFMA_F32_16X16X4_F32", "VOP3P_MFMA", "default"),
+    ("V_MFMA_F32_16X16X16_F16", "VOP3P_MFMA", "default"),
+    ("V_MFMA_F32_16X16X16_BF16", "VOP3P_MFMA", "default"),
+    ("S_CBRANCH_SCC1", "ENC_SOPP", "default"),
+    ("S_SETREG_IMM32_B32", "SOPK_INST_LITERAL", "default"),
+    ("V_CVT_F32_U32", "ENC_VOP1", "default"),
+    ("V_CVT_F32_I32", "ENC_VOP1", "default"),
+    ("V_CVT_U32_F32", "ENC_VOP1", "default"),
+    ("V_CVT_I32_F32", "ENC_VOP1", "default"),
+    ("V_CVT_F64_F32", "ENC_VOP1", "default"),
+    ("V_CVT_F32_F64", "ENC_VOP1", "default"),
+    ("V_CVT_F64_U32", "ENC_VOP1", "default"),
+    ("V_CVT_F64_I32", "ENC_VOP1", "default"),
+    ("V_RNDNE_F32", "ENC_VOP1", "default"),
+    ("V_FLOOR_F32", "ENC_VOP1", "default"),
+    ("V_CEIL_F32", "ENC_VOP1", "default"),
+    ("V_TRUNC_F32", "ENC_VOP1", "default"),
+    ("V_SQRT_F32", "ENC_VOP1", "default"),
+    ("V_RSQ_F32", "ENC_VOP1", "default"),
+    ("V_EXP_F32", "ENC_VOP1", "default"),
+    ("V_LOG_F32", "ENC_VOP1", "default"),
+    ("V_SQRT_F64", "ENC_VOP1", "default"),
+    ("V_RSQ_F64", "ENC_VOP1", "default"),
+    ("V_CVT_I32_F64", "ENC_VOP1", "default"),
+    ("V_CVT_U32_F64", "ENC_VOP1", "default"),
+    ("V_CVT_F32_F16", "ENC_VOP1", "default"),
+    ("V_CVT_F16_F32", "ENC_VOP1", "default"),
+    ("V_RNDNE_F64", "ENC_VOP1", "default"),
+    ("V_TRUNC_F64", "ENC_VOP1", "default"),
+    ("V_FLOOR_F64", "ENC_VOP1", "default"),
+    ("V_RCP_F64", "ENC_VOP1", "default"),
+    ("V_MUL_F32", "ENC_VOP2", "default"),
+    ("V_DOT4_U32_U8", "ENC_VOP3P", "default"),
+    ("V_AND_OR_B32", "ENC_VOP3", "default"),
+    ("V_OR3_B32", "ENC_VOP3", "default"),
+    ("V_ADD3_U32", "ENC_VOP3", "default"),
+    ("V_LSHL_ADD_U32", "ENC_VOP3", "default"),
+    ("V_ADD_LSHL_U32", "ENC_VOP3", "default"),
+    ("V_LSHL_OR_B32", "ENC_VOP3", "default"),
+    ("V_FMA_F32", "ENC_VOP3", "default"),
+    ("V_SUB_U32", "ENC_VOP2", "default"),
+    ("V_CMPX_LT_U32", "ENC_VOPC", "default"),
+    ("V_CMPX_LT_I32", "ENC_VOPC", "default"),
+    ("V_CMP_LT_U32", "ENC_VOPC", "default"),
+    ("V_CMP_LT_I32", "ENC_VOPC", "default"),
+    ("V_ADD_F64", "ENC_VOP3", "default"),
+    ("V_MUL_F64", "ENC_VOP3", "default"),
+    ("V_FMA_F64", "ENC_VOP3", "default"),
+    ("V_LSHRREV_B32", "ENC_VOP2", "default"),
+    ("GLOBAL_ATOMIC_ADD", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_SWAP", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_CMPSWAP", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_SMIN", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_SMAX", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_UMIN", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_UMAX", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_INC", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_DEC", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_AND", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_OR", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_XOR", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_ADD_F64", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_ADD_X2", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_ATOMIC_ADD_F32", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_LOAD_UBYTE", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_LOAD_USHORT", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_STORE_BYTE", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_STORE_SHORT", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_LOAD_DWORDX2", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_STORE_DWORDX2", "ENC_FLAT_GLBL", "implicit_default"),
     # Control / wait
     ("S_ENDPGM", "ENC_SOPP", "default"),
     ("S_NOP", "ENC_SOPP", "default"),
@@ -30,6 +115,7 @@ ADMITTED_FORMS_CDNA3: Tuple[Tuple[str, str, str], ...] = (
     ("S_LOAD_DWORDX2", "ENC_SMEM", "default"),
     ("S_LOAD_DWORDX4", "ENC_SMEM", "default"),
     # Scalar ALU (default + literal extension)
+    ("S_MOV_B64", "ENC_SOP1", "default"),
     ("S_MOV_B32", "ENC_SOP1", "default"),
     ("S_MOV_B32", "SOP1_INST_LITERAL", "has_lit_0"),
     ("S_ADD_U32", "ENC_SOP2", "default"),
@@ -67,6 +153,8 @@ ADMITTED_FORMS_CDNA3: Tuple[Tuple[str, str, str], ...] = (
     # Global memory (32-bit aligned)
     ("GLOBAL_LOAD_DWORD", "ENC_FLAT_GLBL", "implicit_default"),
     ("GLOBAL_STORE_DWORD", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_LOAD_DWORDX4", "ENC_FLAT_GLBL", "implicit_default"),
+    ("GLOBAL_STORE_DWORDX4", "ENC_FLAT_GLBL", "implicit_default"),
 )
 
 ADMITTED_FORMS_RDNA4: Tuple[Tuple[str, str, str], ...] = (
@@ -123,6 +211,20 @@ ADMITTED_FORMS_RDNA4: Tuple[Tuple[str, str, str], ...] = (
 
 ADMITTED_BY_KEY: Mapping[str, Tuple[Tuple[str, str, str], ...]] = {
     "cdna3": ADMITTED_FORMS_CDNA3,
+    "cdna4": ADMITTED_FORMS_CDNA3 + (
+        ("V_PERMLANE16_SWAP_B32", "ENC_VOP1", "default"),
+        ("V_PERMLANE32_SWAP_B32", "ENC_VOP1", "default"),
+        ("V_ADD_U32", "VOP2_VOP_DPP", "has_dpp"),
+        ("V_PK_ADD_F32", "ENC_VOP3P", "default"),
+        ("V_PK_MUL_F32", "ENC_VOP3P", "default"),
+        ("V_PK_FMA_F32", "ENC_VOP3P", "default"),
+        ("DS_READ_B64_TR_B16", "ENC_DS", "default"),
+        ("GLOBAL_LOAD_LDS_DWORDX4", "ENC_FLAT_GLBL", "implicit_default"),
+        ("V_MFMA_I32_16X16X64_I8", "VOP3P_MFMA", "default"),
+        ("V_MFMA_F32_16X16X128_F8F6F4", "VOP3P_MFMA", "default"),
+        ("V_MFMA_F32_16X16X32_F16", "VOP3P_MFMA", "default"),
+        ("V_MFMA_F32_16X16X32_BF16", "VOP3P_MFMA", "default"),
+    ),
     "rdna4": ADMITTED_FORMS_RDNA4,
 }
 
@@ -182,6 +284,7 @@ def encoding_base_bits_and_mask(enc: EncodingDef) -> Tuple[int, int]:
 
 def render_mod_rs(specs: Mapping[str, IsaSpec]) -> str:
     cdna3 = specs["cdna3"]
+    cdna4 = specs["cdna4"]
     rdna4 = specs["rdna4"]
     lines = [
         "// SPDX-License-Identifier: MIT OR Apache-2.0",
@@ -189,6 +292,7 @@ def render_mod_rs(specs: Mapping[str, IsaSpec]) -> str:
         "// Source data derived from AMD Machine-Readable ISA XML (MIT License, release 2026-02-20, schema 1.1.1).",
         "",
         "pub mod cdna3;",
+        "pub mod cdna4;",
         "pub mod rdna4;",
         "",
         f"pub const GENERATOR_VERSION: &str = \"{GENERATOR_VERSION}\";",
@@ -196,6 +300,8 @@ def render_mod_rs(specs: Mapping[str, IsaSpec]) -> str:
         f"pub const SOURCE_SCHEMA_VERSION: &str = \"{cdna3.document.schema_version}\";",
         "pub const CDNA3_XML_SHA256: &str =",
         f"    \"{cdna3.sha256}\";",
+        "pub const CDNA4_XML_SHA256: &str =",
+        f"    \"{cdna4.sha256}\";",
         "pub const RDNA4_XML_SHA256: &str =",
         f"    \"{rdna4.sha256}\";",
         "",
@@ -284,6 +390,11 @@ def render_target_rs(key: str, spec: IsaSpec, admitted_list: Sequence[Tuple[str,
                 op_mask = ((1 << op_r.count) - 1) << op_r.offset
                 match_mask_w0 = (fixed_mask & 0xFFFF_FFFF) | op_mask
                 match_bits_w0 = (fixed_bits & 0xFFFF_FFFF) | (ie.opcode << op_r.offset)
+                if ie.encoding_name == "VOP2_VOP_DPP":
+                    # The XML separates this operand selector into the has_dpp
+                    # condition. Distinguish it from ordinary VOP2 before decode.
+                    match_mask_w0 |= 0x1FF
+                    match_bits_w0 |= 0xFA
                 has_lit = "LITERAL" in enc.fields
                 forms.append(
                     (
@@ -331,15 +442,17 @@ def render_target_rs(key: str, spec: IsaSpec, admitted_list: Sequence[Tuple[str,
         const_fields = f"FIELDS_{en}"
         lines.append(f"const {const_fields}: &[FieldSpec] = &[")
         sorted_fields = sorted(enc.fields.values(), key=lambda bf: (bf.ranges[0].offset, bf.name))
-        for bf in sorted_fields:
-            if len(bf.ranges) != 1:
+        # OP_SEL_HI on VOP3P spans both instruction words. Give each
+        # physical slice a unique name so field lookup stays unambiguous.
+        for bf, r in ((bf, r) for bf in sorted_fields for r in bf.ranges):
+            if len(bf.ranges) != 1 and (en, bf.name) != ("ENC_VOP3P", "OP_SEL_HI"):
                 raise ValueError(f"{key}: admitted encoding {en} field {bf.name} has multi-range layout")
-            r = bf.ranges[0]
+            name = bf.name if len(bf.ranges) == 1 else f"{bf.name}_W{r.offset // 32}"
             cond_lit = "true" if bf.is_conditional else "false"
             lines.extend(
                 [
                     "    FieldSpec {",
-                    f"        name: \"{bf.name}\",",
+                    f"        name: \"{name}\",",
                     "        slice: BitSlice {",
                     f"            offset: {r.offset},",
                     f"            width: {r.count},",
@@ -426,11 +539,12 @@ def render_target_rs(key: str, spec: IsaSpec, admitted_list: Sequence[Tuple[str,
 def generate_all(refs_dir: Path) -> Dict[str, str]:
     specs = {
         "cdna3": load_pinned_spec(refs_dir, "isa/amdgpu_isa_cdna3.xml"),
+        "cdna4": load_pinned_spec(refs_dir, "isa/amdgpu_isa_cdna4.xml"),
         "rdna4": load_pinned_spec(refs_dir, "isa/amdgpu_isa_rdna4.xml"),
     }
     out: Dict[str, str] = {}
     out["mod.rs"] = render_mod_rs(specs)
-    for key in ("cdna3", "rdna4"):
+    for key in ("cdna3", "cdna4", "rdna4"):
         out[f"{key}.rs"] = render_target_rs(key, specs[key], ADMITTED_BY_KEY[key])
     return out
 

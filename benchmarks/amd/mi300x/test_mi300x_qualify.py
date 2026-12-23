@@ -245,6 +245,23 @@ class MockHipBackend:
         return per_launch_ms * launches
 
 
+def mock_hsaco(block_x: int) -> bytes:
+    # Minimal ELF with a real MessagePack target and kernel note for offline tests.
+    tgt = hip_runtime.target_id("gfx942").encode()
+    note = (b"\x82\xadamdhsa.target\xd9" + bytes([len(tgt)]) + tgt
+            + b"\xaeamdhsa.kernels\x91\x83\xa5.name\xa8kir_main"
+              b"\xaf.wavefront_size\x40\xb4.reqd_workgroup_size\x93\xcd"
+            + struct.pack(">H", block_x) + b"\x01\x01")
+    payload = struct.pack("<III", 7, len(note), 32) + b"AMDGPU\0\0" + note
+    hdr = bytearray(120)
+    hdr[:9] = b"\x7fELF\x02\x01\x01\x40\x03"
+    struct.pack_into("<Q", hdr, 32, 64)
+    struct.pack_into("<I", hdr, 48, 0xd4c)
+    struct.pack_into("<HH", hdr, 54, 56, 1)
+    struct.pack_into("<IIQQQQ", hdr, 64, 4, 0, 120, 0, 0, len(payload))
+    return bytes(hdr) + payload
+
+
 def make_fake_bundle(
     root: Path,
     include_controls: bool = True,
@@ -266,10 +283,10 @@ def make_fake_bundle(
         sub.mkdir(parents=True, exist_ok=True)
         for kind, _default_fname, logical_w, _ in KERNEL_ORDER:
             fname = hip_runtime.hsaco_filename(kind, block_x)
-            (sub / fname).write_bytes(b"\x7fELF" + fname.encode("utf-8").ljust(60, b"\x00"))
+            (sub / fname).write_bytes(mock_hsaco(block_x))
             if d == "native":
                 native_kernels[kind] = f"native/{fname}"
-                nm_kernels.append({"kind": kind, "file": fname, "block_x": block_x, "logical_width": logical_w})
+                nm_kernels.append({"target_id": hip_runtime.target_id("gfx942"), "kind": kind, "file": fname, "block_x": block_x, "logical_width": logical_w})
             elif d == "controls":
                 control_kernels[kind] = f"controls/{fname}"
     if write_manifest:
@@ -288,6 +305,7 @@ def make_fake_bundle(
                 {
                     "schema_version": 2,
                     "milestone": "AMD08",
+                    "target_id": hip_runtime.target_id("gfx942"),
                     "block_x": block_x,
                     "native_manifest": f"native/{nm_name}",
                     "native_kernels": native_kernels,
@@ -630,6 +648,58 @@ Agent 2
         ptilde = deploy_runpod.build_remote_deploy_plan("~/amd08-mi300x", "20261219T231000Z-cccccc")
         self.assertIn('"$HOME/"', ptilde["prep_cmd"])
         self.assertEqual(ptilde["run_scp"], "amd08-mi300x/run-20261219T231000Z-cccccc")
+
+    def test_hipcc_clang_bundle_extracts_exactly_one_device_object(self) -> None:
+        elf = mock_hsaco(128)
+        name = b"hipv4-amdgcn-amd-amdhsa--gfx942:sramecc+"
+        hdr = b"__CLANG_OFFLOAD_BUNDLE__" + struct.pack("<Q", 2)
+        host = struct.pack("<QQQ", 128, 0, 4) + b"host"
+        device = struct.pack("<QQQ", 256, len(elf), len(name)) + name
+        bundle = (hdr + host + device).ljust(256, b"\0") + elf
+        extract = qualify_mi300x.hip_device_object
+        self.assertEqual(extract(elf), elf)
+        self.assertEqual(extract(bundle), elf)
+        for bad in (bundle[:-1], hdr, (hdr + device * 2).ljust(256, b"\0") + elf):
+            with self.assertRaises(ValueError):
+                extract(bad)
+
+    def test_gfx950_bundle_and_cross_target_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle = root / "bundle"
+            manifest = deploy_runpod.package_bundle(
+                Path(__file__).resolve().parents[3], bundle, None, arch="gfx950"
+            )
+            self.assertEqual(manifest["target_id"], hip_runtime.target_id("gfx950"))
+            self.assertEqual(deploy_runpod.verify_bundle(bundle), [])
+            refs = {kind: bundle / path for kind, path in manifest["control_kernels"].items()}
+            self.assertEqual(len(refs), 6)
+            cfg = QualificationConfig(bundle_dir=bundle, out_dir=root / "reports",
+                                      scale_elements=(256,), warmup_launches=1,
+                                      timing_batches=2, small_launches_per_batch=2)
+            mi350 = make_mi300x_device(name="AMD Instinct MI350X", gcn_arch_name="gfx950:sramecc+:xnack-")
+            report = run_qualification(cfg, MockHipBackend(mi350), hip_ref_paths=refs)
+            self.assertEqual(report["summary"]["overall_status"], "QUALIFIED_PASS")
+            self.assertTrue((cfg.out_dir / "mi350x_qualification.json").exists())
+            self.assertEqual(report["config"]["arch"], "gfx950")
+            wrong_device = MockHipBackend(make_mi300x_device())
+            report = run_qualification(cfg, wrong_device, hip_ref_paths=refs)
+            self.assertEqual(report["summary"]["overall_status"], "REJECTED_INCOMPATIBLE_DEVICE")
+            self.assertEqual(wrong_device.launch_count, 0)
+
+            # A matching SHA after relabelling the ELF still must not allow dispatch.
+            rel = manifest["native_kernels"]["copy"]
+            obj = bundle / rel
+            data = bytearray(obj.read_bytes())
+            data[48] = 0x4c
+            obj.write_bytes(data)
+            manifest["files_sha256"][rel] = deploy_runpod.sha256_file(obj)
+            (bundle / "bundle_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            self.assertTrue(deploy_runpod.verify_bundle(bundle))
+            backend = MockHipBackend(mi350)
+            report = run_qualification(cfg, backend, hip_ref_paths=refs)
+            self.assertEqual(report["summary"]["overall_status"], "REJECTED_BUNDLE_MISMATCH")
+            self.assertEqual(backend.launch_count, 0)
 
     def test_real_bundle_package_block_x_128_and_256_and_tamper_detection(self) -> None:
         """Verifies real packaging & ELF metadata for both default block_x=128 and AMD-R16 block_x=256."""

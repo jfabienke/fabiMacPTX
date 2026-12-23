@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         require(device != nil, @"Metal device unavailable");
 #ifdef KIR_ADAPTER
-        BOOL offline = device.mode != KIRLive;
+        BOOL offline = device.mode == KIRSimulate || device.mode == KIRQualify;
 #else
         BOOL offline = NO;
 #endif

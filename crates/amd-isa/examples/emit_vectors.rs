@@ -290,7 +290,237 @@ fn boundary_fixtures(arch: AmdArch) -> Vec<AmdInst> {
     ];
 
     match arch {
-        AmdArch::Cdna3 => {
+        AmdArch::Cdna3 | AmdArch::Cdna4 => {
+            v.push(AmdInst::GlobalLoadU8 {
+                dst: Vgpr(4),
+                vaddr: Vgpr(1),
+                saddr: SgprPair(6),
+                offset: -8,
+            });
+            v.push(AmdInst::GlobalLoadU16 {
+                dst: Vgpr(4),
+                vaddr: Vgpr(1),
+                saddr: SgprPair(6),
+                offset: -8,
+            });
+            v.push(AmdInst::GlobalStoreU8 {
+                data: Vgpr(4),
+                vaddr: Vgpr(1),
+                saddr: SgprPair(6),
+                offset: -8,
+            });
+            v.push(AmdInst::GlobalStoreU16 {
+                data: Vgpr(4),
+                vaddr: Vgpr(1),
+                saddr: SgprPair(6),
+                offset: -8,
+            });
+            for op in amd_isa::TernaryOp::ALL {
+                for src in [
+                    [
+                        VecSrc::Vgpr(Vgpr(1)),
+                        VecSrc::Vgpr(Vgpr(2)),
+                        VecSrc::Vgpr(Vgpr(3)),
+                    ],
+                    [
+                        VecSrc::Vgpr(Vgpr(255)),
+                        VecSrc::from_u32(2),
+                        VecSrc::Scalar(ScalarSrc::Sgpr(Sgpr(4))),
+                    ],
+                ] {
+                    v.push(AmdInst::VTernary {
+                        op,
+                        dst: Vgpr(0),
+                        src,
+                    });
+                }
+            }
+            v.extend(amd_isa::UnaryOp::ALL.map(|op| AmdInst::VUnary {
+                op,
+                dst: Vgpr(4),
+                src: Vgpr(2),
+            }));
+            v.extend([
+                AmdInst::VSubU32 {
+                    dst: Vgpr(4),
+                    lhs: VecSrc::Vgpr(Vgpr(1)),
+                    rhs: Vgpr(3),
+                },
+                AmdInst::VMulF32 {
+                    dst: Vgpr(2),
+                    lhs: VecSrc::Vgpr(Vgpr(1)),
+                    rhs: Vgpr(5),
+                },
+                AmdInst::ExecMove {
+                    pair: SgprPair(12),
+                    restore: false,
+                },
+                AmdInst::ExecMove {
+                    pair: SgprPair(12),
+                    restore: true,
+                },
+                AmdInst::VDot4U8 {
+                    dst: Vgpr(8),
+                    a: Vgpr(2),
+                    b: Vgpr(3),
+                    c: Vgpr(8),
+                },
+                AmdInst::VFmaF32 {
+                    dst: Vgpr(6),
+                    a: Vgpr(3),
+                    b: Vgpr(5),
+                    c: Vgpr(4),
+                },
+            ]);
+            for signed in [true, false] {
+                for mask in [true, false] {
+                    v.push(AmdInst::VCmpLt {
+                        lhs: VecSrc::Vgpr(Vgpr(1)),
+                        rhs: Vgpr(3),
+                        signed,
+                        mask,
+                    });
+                }
+            }
+            use amd_isa::Fp64Op;
+            for op in [Fp64Op::Add, Fp64Op::Mul, Fp64Op::Fma(Vgpr(254))] {
+                v.push(AmdInst::VF64 {
+                    op,
+                    dst: Vgpr(2),
+                    a: Vgpr(4),
+                    b: Vgpr(6),
+                });
+            }
+            v.extend((0..=2).map(AmdInst::SetRound64));
+            v.push(AmdInst::SBranchScc1(-4));
+            v.push(AmdInst::SBarrier);
+            for op in [
+                amd_isa::LdsAtomic::Exchange,
+                amd_isa::LdsAtomic::Or,
+                amd_isa::LdsAtomic::Increment,
+            ] {
+                v.push(AmdInst::DsAtomic {
+                    op,
+                    dst: Vgpr(4),
+                    addr: Vgpr(2),
+                    data: Vgpr(3),
+                });
+            }
+            v.push(AmdInst::DsAddReturn {
+                dst: Vgpr(253),
+                addr: Vgpr(4),
+                data: Vgpr(7),
+            });
+            v.push(AmdInst::DsAdd {
+                addr: Vgpr(4),
+                data: Vgpr(7),
+            });
+            for write in [false, true] {
+                for bytes in [1, 2, 4] {
+                    v.push(AmdInst::DsSingle {
+                        bytes,
+                        write,
+                        addr: Vgpr(4),
+                        data: Vgpr(3),
+                        offset: 0,
+                    });
+                }
+                v.push(AmdInst::Ds64 {
+                    write,
+                    addr: Vgpr(4),
+                    data: Vgpr(2),
+                    offset: 32,
+                });
+            }
+            if arch == AmdArch::Cdna4 {
+                for half_wave in [false, true] {
+                    v.push(AmdInst::PermlaneSwap {
+                        dst: Vgpr(3),
+                        src: Vgpr(4),
+                        half_wave,
+                    });
+                }
+                for perm in amd_isa::DppSum::ALL {
+                    v.push(AmdInst::DppAdd { reg: Vgpr(3), perm });
+                }
+                use amd_isa::PackedF32Op as Op;
+                for op in [Op::Add, Op::Mul, Op::Fma(Vgpr(6))] {
+                    for dst in [Vgpr(0), Vgpr(254)] {
+                        v.push(AmdInst::PackedF32 {
+                            op,
+                            dst,
+                            a: Vgpr(2),
+                            b: Vgpr(4),
+                        });
+                    }
+                }
+                v.extend([
+                    AmdInst::SetM0(Some(Sgpr(10))),
+                    AmdInst::GlobalLoadLdsX4 {
+                        vaddr: Vgpr(2),
+                        saddr: SgprPair(4),
+                    },
+                    AmdInst::SetM0(None),
+                    AmdInst::DsReadTr16 {
+                        addr: Vgpr(2),
+                        dst: Vgpr(4),
+                        offset: 0,
+                    },
+                    AmdInst::DsReadTr16 {
+                        addr: Vgpr(11),
+                        dst: Vgpr(254),
+                        offset: 14464,
+                    },
+                ]);
+            }
+            for kind in amd_isa::Mfma::ALL.into_iter().filter(|k| k.supports(arch)) {
+                v.push(AmdInst::Matrix {
+                    kind,
+                    acc: Vgpr(32),
+                    a: Vgpr(4),
+                    b: Vgpr(4 + kind.src_words()),
+                });
+            }
+            v.push(AmdInst::VLshrrevB32 {
+                dst: Vgpr(1),
+                shift: VecSrc::from_u32(2),
+                src: Vgpr(3),
+            });
+            for op in amd_isa::GlobalAtomicOp::ALL {
+                v.push(AmdInst::GlobalAtomic {
+                    op,
+                    dst: Vgpr(if op.wide() { 6 } else { 1 }),
+                    vaddr: Vgpr(2),
+                    data: Vgpr(4),
+                    saddr: SgprPair(4),
+                });
+            }
+            v.push(AmdInst::GlobalLoadU32x2 {
+                dst: Vgpr(254),
+                saddr: SgprPair(4),
+                vaddr: Vgpr(0),
+                offset: 8,
+            });
+            v.push(AmdInst::GlobalStoreU32x2 {
+                data: Vgpr(6),
+                saddr: SgprPair(4),
+                vaddr: Vgpr(0),
+                offset: 8,
+            });
+            for (base, offset) in [(4, 0), (252, 4080), (6, -4096)] {
+                v.push(AmdInst::GlobalLoadU32x4 {
+                    dst: Vgpr(base),
+                    vaddr: Vgpr(2),
+                    saddr: SgprPair(4),
+                    offset,
+                });
+                v.push(AmdInst::GlobalStoreU32x4 {
+                    data: Vgpr(base),
+                    vaddr: Vgpr(2),
+                    saddr: SgprPair(6),
+                    offset,
+                });
+            }
             v.push(AmdInst::VMulLoU32 {
                 dst: Vgpr(0),
                 lhs: VecSrc::Scalar(ScalarSrc::Sgpr(Sgpr(4))),
@@ -347,7 +577,7 @@ fn boundary_fixtures(arch: AmdArch) -> Vec<AmdInst> {
 /// Negative fixtures that MUST be rejected by BOTH our Rust encoder AND LLVM MC.
 fn negative_constant_bus_fixtures(arch: AmdArch) -> Vec<AmdInst> {
     match arch {
-        AmdArch::Cdna3 => vec![
+        AmdArch::Cdna3 | AmdArch::Cdna4 => vec![
             AmdInst::VMulLoU32 {
                 dst: Vgpr(0),
                 lhs: VecSrc::Scalar(ScalarSrc::Sgpr(Sgpr(0))),
@@ -384,7 +614,7 @@ fn negative_constant_bus_fixtures(arch: AmdArch) -> Vec<AmdInst> {
 }
 
 fn main() {
-    for arch in [AmdArch::Cdna3, AmdArch::Rdna4] {
+    for arch in [AmdArch::Cdna3, AmdArch::Cdna4, AmdArch::Rdna4] {
         for inst in boundary_fixtures(arch) {
             let mut bytes = Vec::new();
             if let Err(e) = encode_inst(arch, inst, &mut bytes) {

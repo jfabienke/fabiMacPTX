@@ -17,10 +17,7 @@ pub(super) struct Signature {
 }
 
 fn params(t: &[&str]) -> Result<Vec<Object>, Error> {
-    split(t, ",")
-        .into_iter()
-        .map(|p| object(p, Space::Param))
-        .collect()
+    split(t).map(|p| object(p, Space::Param)).collect()
 }
 
 pub(super) fn signature(t: &[&str]) -> Result<Signature, Error> {

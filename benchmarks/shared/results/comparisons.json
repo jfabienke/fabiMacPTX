@@ -1,0 +1,686 @@
+{
+  "builds": {
+    "old": {
+      "profile": "release",
+      "revision": "3e66b5037009b22e015b37139c16754e6e2427a5",
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-apple-darwin\nrelease: 1.100.0\nLLVM version: 23.1.5",
+      "driver": "959347a2ff0c833d92b34b78a60a017a9bb81cf53f9074e4f86c7653ac670d41",
+      "host": [
+        "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "Mac13,2"
+      ],
+      "compiler_sources": "a327b1991e32f5530c04fd7c9b84fd91c54f9d5061ab6e2426134f7d66ff39e8"
+    },
+    "new": {
+      "profile": "release",
+      "revision": "3e66b5037009b22e015b37139c16754e6e2427a5",
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-apple-darwin\nrelease: 1.100.0\nLLVM version: 23.1.5",
+      "driver": "56676296100ea09c7873e2aaebf8fbebaeae02bb91b1b4a241a0b33a2ac5e0dd",
+      "host": [
+        "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "Mac13,2"
+      ],
+      "compiler_sources": "dbc9e265828b2220c61fb7a5fbfc190b509a9bd3b1e134e16c79b74a16b7aaea"
+    },
+    "before": {
+      "profile": "release",
+      "revision": "3e66b5037009b22e015b37139c16754e6e2427a5",
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-apple-darwin\nrelease: 1.100.0\nLLVM version: 23.1.5",
+      "driver": "58360c7679376ce18c6a5067238bf53e9675d30eff7426bfb9dd656be15021b8",
+      "host": [
+        "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "Mac13,2"
+      ],
+      "compiler_sources": "a327b1991e32f5530c04fd7c9b84fd91c54f9d5061ab6e2426134f7d66ff39e8"
+    },
+    "proof": {
+      "profile": "release",
+      "revision": "3e66b5037009b22e015b37139c16754e6e2427a5",
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-apple-darwin\nrelease: 1.100.0\nLLVM version: 23.1.5",
+      "driver": "edbc6e749fa7714e7fbaf402e6460091979e77bdb6ccdc2c329ed86728d62337",
+      "host": [
+        "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "Mac13,2"
+      ],
+      "compiler_sources": "d6b0d9f51d05d29381d3a1fee2c9775c955bca2b61e76bc456be4089fb2ff9b1"
+    }
+  },
+  "rows": [
+    {
+      "case": "vec_add",
+      "target": "g13",
+      "before": {
+        "compile_ns": 9875.0,
+        "checked_replay_ns": 7667.0
+      },
+      "proof": {
+        "compile_ns": 9792.0,
+        "checked_replay_ns": 7750.0
+      },
+      "old": {
+        "compile_ns": 9833.0,
+        "checked_replay_ns": 7750.0,
+        "cache_hit_ns": 12.0
+      },
+      "new": {
+        "compile_ns": 9833.0,
+        "checked_replay_ns": 7667.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "vec_add",
+      "target": "gfx942",
+      "before": {
+        "compile_ns": 255208.0,
+        "checked_replay_ns": 136687.5
+      },
+      "proof": {
+        "compile_ns": 257021.0,
+        "checked_replay_ns": 137520.5
+      },
+      "old": {
+        "compile_ns": 256313.0,
+        "checked_replay_ns": 136875.0,
+        "cache_hit_ns": 135.0
+      },
+      "new": {
+        "compile_ns": 254750.0,
+        "checked_replay_ns": 136334.0,
+        "cache_hit_ns": 133.0
+      }
+    },
+    {
+      "case": "vec_add",
+      "target": "gfx950",
+      "before": {
+        "compile_ns": 259520.5,
+        "checked_replay_ns": 138458.0
+      },
+      "proof": {
+        "compile_ns": 257958.5,
+        "checked_replay_ns": 138083.0
+      },
+      "old": {
+        "compile_ns": 259062.5,
+        "checked_replay_ns": 139125.0,
+        "cache_hit_ns": 129.0
+      },
+      "new": {
+        "compile_ns": 257041.5,
+        "checked_replay_ns": 137958.0,
+        "cache_hit_ns": 131.0
+      }
+    },
+    {
+      "case": "saxpy",
+      "target": "g13",
+      "before": {
+        "compile_ns": 13000.0,
+        "checked_replay_ns": 8834.0
+      },
+      "proof": {
+        "compile_ns": 12895.5,
+        "checked_replay_ns": 8917.0
+      },
+      "old": {
+        "compile_ns": 12958.0,
+        "checked_replay_ns": 8792.0,
+        "cache_hit_ns": 12.0
+      },
+      "new": {
+        "compile_ns": 12834.0,
+        "checked_replay_ns": 8625.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "saxpy",
+      "target": "gfx942",
+      "before": {
+        "compile_ns": 272312.5,
+        "checked_replay_ns": 137562.5
+      },
+      "proof": {
+        "compile_ns": 271292.0,
+        "checked_replay_ns": 137833.0
+      },
+      "old": {
+        "compile_ns": 273021.0,
+        "checked_replay_ns": 137812.5,
+        "cache_hit_ns": 148.0
+      },
+      "new": {
+        "compile_ns": 276770.5,
+        "checked_replay_ns": 136166.0,
+        "cache_hit_ns": 146.0
+      }
+    },
+    {
+      "case": "saxpy",
+      "target": "gfx950",
+      "before": {
+        "compile_ns": 274916.5,
+        "checked_replay_ns": 139604.5
+      },
+      "proof": {
+        "compile_ns": 275937.5,
+        "checked_replay_ns": 140145.5
+      },
+      "old": {
+        "compile_ns": 273333.5,
+        "checked_replay_ns": 139083.0,
+        "cache_hit_ns": 144.0
+      },
+      "new": {
+        "compile_ns": 278625.0,
+        "checked_replay_ns": 139167.0,
+        "cache_hit_ns": 144.0
+      }
+    },
+    {
+      "case": "vec_add_ptx",
+      "target": "g13",
+      "before": {
+        "compile_ns": 10084.0,
+        "checked_replay_ns": 7500.0
+      },
+      "proof": {
+        "compile_ns": 9875.0,
+        "checked_replay_ns": 7542.0
+      },
+      "old": {
+        "compile_ns": 10000.0,
+        "checked_replay_ns": 7583.0,
+        "cache_hit_ns": 12.0
+      },
+      "new": {
+        "compile_ns": 9917.0,
+        "checked_replay_ns": 7459.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "vec_add_ptx",
+      "target": "gfx942",
+      "before": {
+        "compile_ns": 257875.0,
+        "checked_replay_ns": 135292.0
+      },
+      "proof": {
+        "compile_ns": 257958.0,
+        "checked_replay_ns": 135542.0
+      },
+      "old": {
+        "compile_ns": 257167.0,
+        "checked_replay_ns": 135500.0,
+        "cache_hit_ns": 142.0
+      },
+      "new": {
+        "compile_ns": 262875.0,
+        "checked_replay_ns": 136292.0,
+        "cache_hit_ns": 144.0
+      }
+    },
+    {
+      "case": "vec_add_ptx",
+      "target": "gfx950",
+      "before": {
+        "compile_ns": 266438.0,
+        "checked_replay_ns": 140125.0
+      },
+      "proof": {
+        "compile_ns": 266833.0,
+        "checked_replay_ns": 139958.0
+      },
+      "old": {
+        "compile_ns": 266979.0,
+        "checked_replay_ns": 138833.0,
+        "cache_hit_ns": 140.0
+      },
+      "new": {
+        "compile_ns": 267291.5,
+        "checked_replay_ns": 139959.0,
+        "cache_hit_ns": 142.0
+      }
+    },
+    {
+      "case": "vec_add_air",
+      "target": "g13",
+      "before": {
+        "compile_ns": 10292.0,
+        "checked_replay_ns": 7666.0
+      },
+      "proof": {
+        "compile_ns": 10166.0,
+        "checked_replay_ns": 7667.0
+      },
+      "old": {
+        "compile_ns": 10166.0,
+        "checked_replay_ns": 7625.0,
+        "cache_hit_ns": 12.0
+      },
+      "new": {
+        "compile_ns": 10208.0,
+        "checked_replay_ns": 7666.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "vec_add_air",
+      "target": "gfx942",
+      "before": {
+        "compile_ns": 289813.0,
+        "checked_replay_ns": 146916.5
+      },
+      "proof": {
+        "compile_ns": 290292.0,
+        "checked_replay_ns": 146687.5
+      },
+      "old": {
+        "compile_ns": 291395.5,
+        "checked_replay_ns": 148667.0,
+        "cache_hit_ns": 150.0
+      },
+      "new": {
+        "compile_ns": 289666.5,
+        "checked_replay_ns": 147333.0,
+        "cache_hit_ns": 150.0
+      }
+    },
+    {
+      "case": "vec_add_air",
+      "target": "gfx950",
+      "before": {
+        "compile_ns": 299104.5,
+        "checked_replay_ns": 154792.0
+      },
+      "proof": {
+        "compile_ns": 299938.0,
+        "checked_replay_ns": 155125.0
+      },
+      "old": {
+        "compile_ns": 297521.0,
+        "checked_replay_ns": 154583.5,
+        "cache_hit_ns": 149.0
+      },
+      "new": {
+        "compile_ns": 300208.5,
+        "checked_replay_ns": 153083.0,
+        "cache_hit_ns": 149.0
+      }
+    },
+    {
+      "case": "vec_add_native",
+      "target": "g13",
+      "before": {
+        "compile_ns": 10375.0,
+        "checked_replay_ns": 7542.0
+      },
+      "proof": {
+        "compile_ns": 10167.0,
+        "checked_replay_ns": 7583.0
+      },
+      "old": {
+        "compile_ns": 10125.0,
+        "checked_replay_ns": 7750.0,
+        "cache_hit_ns": 12.0
+      },
+      "new": {
+        "compile_ns": 10166.0,
+        "checked_replay_ns": 7708.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "vec_add_native",
+      "target": "gfx942",
+      "before": {
+        "compile_ns": 310250.0,
+        "checked_replay_ns": 161417.0
+      },
+      "proof": {
+        "compile_ns": 305667.0,
+        "checked_replay_ns": 157667.0
+      },
+      "old": {
+        "compile_ns": 314250.0,
+        "checked_replay_ns": 159562.5,
+        "cache_hit_ns": 155.0
+      },
+      "new": {
+        "compile_ns": 309583.0,
+        "checked_replay_ns": 158271.0,
+        "cache_hit_ns": 159.0
+      }
+    },
+    {
+      "case": "vec_add_native",
+      "target": "gfx950",
+      "before": {
+        "compile_ns": 318250.0,
+        "checked_replay_ns": 167145.5
+      },
+      "proof": {
+        "compile_ns": 317541.5,
+        "checked_replay_ns": 165083.0
+      },
+      "old": {
+        "compile_ns": 319792.0,
+        "checked_replay_ns": 167937.5,
+        "cache_hit_ns": 159.0
+      },
+      "new": {
+        "compile_ns": 317271.0,
+        "checked_replay_ns": 164542.0,
+        "cache_hit_ns": 159.0
+      }
+    },
+    {
+      "case": "disjoint",
+      "target": "g13",
+      "before": {
+        "compile_ns": 11459.0,
+        "checked_replay_ns": 875.0
+      },
+      "proof": {
+        "compile_ns": 11209.0,
+        "checked_replay_ns": 875.0
+      },
+      "old": {
+        "compile_ns": 11250.0,
+        "checked_replay_ns": 875.0,
+        "cache_hit_ns": 12.0
+      },
+      "new": {
+        "compile_ns": 11208.0,
+        "checked_replay_ns": 875.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "disjoint",
+      "target": "gfx942",
+      "before": {
+        "compile_ns": 164541.5,
+        "checked_replay_ns": 119334.0
+      },
+      "proof": {
+        "compile_ns": 164395.5,
+        "checked_replay_ns": 119541.0
+      },
+      "old": {
+        "compile_ns": 165708.5,
+        "checked_replay_ns": 118833.0,
+        "cache_hit_ns": 157.0
+      },
+      "new": {
+        "compile_ns": 165854.5,
+        "checked_replay_ns": 119000.0,
+        "cache_hit_ns": 157.0
+      }
+    },
+    {
+      "case": "disjoint",
+      "target": "gfx950",
+      "before": {
+        "compile_ns": 172709.0,
+        "checked_replay_ns": 123333.0
+      },
+      "proof": {
+        "compile_ns": 171104.0,
+        "checked_replay_ns": 124708.0
+      },
+      "old": {
+        "compile_ns": 172312.5,
+        "checked_replay_ns": 121437.5,
+        "cache_hit_ns": 157.0
+      },
+      "new": {
+        "compile_ns": 169542.0,
+        "checked_replay_ns": 120916.5,
+        "cache_hit_ns": 153.0
+      }
+    },
+    {
+      "case": "same_view",
+      "target": "g13",
+      "before": {
+        "compile_ns": 10916.0,
+        "checked_replay_ns": 875.0
+      },
+      "proof": {
+        "compile_ns": 10959.0,
+        "checked_replay_ns": 875.0
+      },
+      "old": {
+        "compile_ns": 10917.0,
+        "checked_replay_ns": 875.0,
+        "cache_hit_ns": 12.0
+      },
+      "new": {
+        "compile_ns": 10917.0,
+        "checked_replay_ns": 875.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "same_view",
+      "target": "gfx942",
+      "before": {
+        "compile_ns": 162167.0,
+        "checked_replay_ns": 116291.0
+      },
+      "proof": {
+        "compile_ns": 163708.0,
+        "checked_replay_ns": 116917.0
+      },
+      "old": {
+        "compile_ns": 162708.0,
+        "checked_replay_ns": 115375.0,
+        "cache_hit_ns": 153.0
+      },
+      "new": {
+        "compile_ns": 162542.0,
+        "checked_replay_ns": 115583.0,
+        "cache_hit_ns": 153.0
+      }
+    },
+    {
+      "case": "same_view",
+      "target": "gfx950",
+      "before": {
+        "compile_ns": 175145.5,
+        "checked_replay_ns": 124958.5
+      },
+      "proof": {
+        "compile_ns": 174125.0,
+        "checked_replay_ns": 124375.0
+      },
+      "old": {
+        "compile_ns": 175270.5,
+        "checked_replay_ns": 123937.0,
+        "cache_hit_ns": 157.0
+      },
+      "new": {
+        "compile_ns": 171083.0,
+        "checked_replay_ns": 123208.5,
+        "cache_hit_ns": 155.0
+      }
+    },
+    {
+      "case": "one_word",
+      "target": "g13",
+      "before": {
+        "compile_ns": 10834.0,
+        "checked_replay_ns": 875.0
+      },
+      "proof": {
+        "compile_ns": 10792.0,
+        "checked_replay_ns": 834.0
+      },
+      "old": {
+        "compile_ns": 10917.0,
+        "checked_replay_ns": 875.0,
+        "cache_hit_ns": 12.0
+      },
+      "new": {
+        "compile_ns": 10833.0,
+        "checked_replay_ns": 875.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "one_word",
+      "target": "gfx942",
+      "before": {
+        "compile_ns": 162104.5,
+        "checked_replay_ns": 115833.0
+      },
+      "proof": {
+        "compile_ns": 161583.0,
+        "checked_replay_ns": 116167.0
+      },
+      "old": {
+        "compile_ns": 162583.5,
+        "checked_replay_ns": 115291.0,
+        "cache_hit_ns": 153.0
+      },
+      "new": {
+        "compile_ns": 160166.0,
+        "checked_replay_ns": 115417.0,
+        "cache_hit_ns": 152.0
+      }
+    },
+    {
+      "case": "one_word",
+      "target": "gfx950",
+      "before": {
+        "compile_ns": 169666.5,
+        "checked_replay_ns": 121250.0
+      },
+      "proof": {
+        "compile_ns": 170937.0,
+        "checked_replay_ns": 121500.0
+      },
+      "old": {
+        "compile_ns": 171916.0,
+        "checked_replay_ns": 120916.0,
+        "cache_hit_ns": 153.0
+      },
+      "new": {
+        "compile_ns": 169979.0,
+        "checked_replay_ns": 120750.0,
+        "cache_hit_ns": 153.0
+      }
+    },
+    {
+      "case": "tickets",
+      "target": "g13",
+      "before": {
+        "compile_ns": 19292.0,
+        "checked_replay_ns": 2500.0
+      },
+      "proof": {
+        "compile_ns": 19209.0,
+        "checked_replay_ns": 2541.0
+      },
+      "old": {
+        "compile_ns": 19334.0,
+        "checked_replay_ns": 2500.0,
+        "cache_hit_ns": 12.0
+      },
+      "new": {
+        "compile_ns": 19208.0,
+        "checked_replay_ns": 2500.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "tickets",
+      "target": "gfx942",
+      "before": {
+        "compile_ns": 90645.5,
+        "checked_replay_ns": 60375.0
+      },
+      "proof": {
+        "compile_ns": 91500.0,
+        "checked_replay_ns": 60084.0
+      },
+      "old": {
+        "compile_ns": 91458.0,
+        "checked_replay_ns": 60667.0,
+        "cache_hit_ns": 92.0
+      },
+      "new": {
+        "compile_ns": 91334.0,
+        "checked_replay_ns": 60250.0,
+        "cache_hit_ns": 93.0
+      }
+    },
+    {
+      "case": "tickets",
+      "target": "gfx950",
+      "before": {
+        "compile_ns": 97834.0,
+        "checked_replay_ns": 65000.0
+      },
+      "proof": {
+        "compile_ns": 98645.5,
+        "checked_replay_ns": 64750.0
+      },
+      "old": {
+        "compile_ns": 96500.0,
+        "checked_replay_ns": 64333.0,
+        "cache_hit_ns": 93.0
+      },
+      "new": {
+        "compile_ns": 97084.0,
+        "checked_replay_ns": 64604.5,
+        "cache_hit_ns": 94.0
+      }
+    },
+    {
+      "case": "saxpy_alias",
+      "target": "g13",
+      "old": {
+        "compile_ns": 12583.0,
+        "checked_replay_ns": 8709.0,
+        "cache_hit_ns": 12.0
+      },
+      "new": {
+        "compile_ns": 12666.0,
+        "checked_replay_ns": 8709.0,
+        "cache_hit_ns": 12.0
+      }
+    },
+    {
+      "case": "saxpy_alias",
+      "target": "gfx942",
+      "old": {
+        "compile_ns": 271979.5,
+        "checked_replay_ns": 137312.5,
+        "cache_hit_ns": 148.0
+      },
+      "new": {
+        "compile_ns": 270145.5,
+        "checked_replay_ns": 134895.5,
+        "cache_hit_ns": 148.0
+      }
+    },
+    {
+      "case": "saxpy_alias",
+      "target": "gfx950",
+      "old": {
+        "compile_ns": 280333.5,
+        "checked_replay_ns": 140729.5,
+        "cache_hit_ns": 148.0
+      },
+      "new": {
+        "compile_ns": 279166.5,
+        "checked_replay_ns": 138917.0,
+        "cache_hit_ns": 146.0
+      }
+    }
+  ]
+}

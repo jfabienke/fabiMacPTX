@@ -1,0 +1,5 @@
+step,change,profiles,changed_objects,smaller,larger,code_bytes,instructions,waits,vgprs,sgprs,lds_bytes,bytes_delta,instructions_delta,waits_delta,vgprs_delta
+0,P3 final,653,0,0,0,19752476,4123852,192025,26589,15486,3616768,0,0,0,0
+1,uniform parameter loads,653,355,20,265,19755240,4124851,192197,26585,16902,3616768,2764,999,172,-4
+2,direct uniform operands,653,359,305,35,19753104,4124317,192197,26031,16902,3616768,-2136,-534,0,-554
+3,reuse existing scalar loads,653,355,119,100,19752244,4123794,192025,26537,15486,3616768,-860,-523,-172,506

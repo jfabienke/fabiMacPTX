@@ -1,0 +1,9 @@
+{
+  "grid": [1, 1, 1],
+  "block": [1, 1, 1],
+  "globals": {"state": {"u32": [91]}},
+  "bufs": {"out": {"zeros": 4}},
+  "params": [{"buf": "out"}],
+  "check": {"buf": "out", "u32": [91], "max_ulp": 0},
+  "check_globals": {"state": {"u32": [7]}}
+}

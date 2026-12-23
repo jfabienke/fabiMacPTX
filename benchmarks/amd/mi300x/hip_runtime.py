@@ -483,11 +483,22 @@ class CtypesHipBackend:
         return float(ms.value)
 
 
-def hsaco_filename(kind: str, block_x: int = 128) -> str:
+# ELF machine identifiers for the two wave64 targets admitted by the native backend.
+CDNA_MACH = {"gfx942": 0x4C, "gfx950": 0x4F}
+DEVICE_NAMES = {"gfx942": "MI300X", "gfx950": "MI350X"}
+
+
+def target_id(arch: str) -> str:
+    if arch not in CDNA_MACH:
+        raise ValueError(f"unsupported AMD08 target {arch}")
+    return f"amdgcn-amd-amdhsa-unknown-{arch}:sramecc+"
+
+
+def hsaco_filename(kind: str, block_x: int = 128, arch: str = "gfx942") -> str:
     """Canonical HSACO filename matching `amd-codegen/examples/dump_hsaco.rs`."""
     if block_x == 128:
-        return f"{kind}_gfx942.hsaco"
-    return f"{kind}_b{block_x}_gfx942.hsaco"
+        return f"{kind}_{arch}.hsaco"
+    return f"{kind}_b{block_x}_{arch}.hsaco"
 
 
 def native_manifest_filename(block_x: int = 128) -> str:
@@ -587,12 +598,16 @@ def _decode_msgpack(buf: bytes, pos: int = 0) -> Tuple[Any, int]:
 
 
 def extract_hsaco_kernel_metadata(
-    hsaco_path: Path, entry: str = "kir_main"
+    hsaco_path: Path, entry: str = "kir_main", *, arch: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
     """Extracts the AMDHSA V5 kernel metadata dict for `entry` from ELF `PT_NOTE`, if present."""
     data = hsaco_path.read_bytes()
     if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
         return None
+    if arch is not None:
+        # XNACK any, SRAM ECC enabled. Do not let a manifest relabel an ELF.
+        if arch not in CDNA_MACH or struct.unpack_from("<I", data, 48)[0] != (0xD00 | CDNA_MACH[arch]):
+            return None
     e_phoff = struct.unpack_from("<Q", data, 32)[0]
     e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
     if e_phoff == 0 or e_phentsize < 56 or e_phnum == 0:
@@ -620,8 +635,15 @@ def extract_hsaco_kernel_metadata(
                     return None
                 if not isinstance(meta, dict):
                     return None
+                if arch is not None:
+                    # LLVM 20 spells the empty environment as "--", LLVM 23 as "-unknown-".
+                    expected = target_id(arch)
+                    if meta.get("amdhsa.target") not in (expected, expected.replace("-unknown-", "--")):
+                        return None
                 for k in meta.get("amdhsa.kernels", []):
                     if isinstance(k, dict) and k.get(".name") == entry:
+                        if arch is not None and k.get(".wavefront_size") != 64:
+                            return None
                         return k
     return None
 
@@ -651,12 +673,12 @@ def validate_mi300x_compatibility(
     if require_sramecc:
         if "sramecc-" in features:
             issues.append(
-                f"device reports `sramecc-` (`{dev.gcn_arch_name}`), incompatible with `gfx942:sramecc+` HSACOs"
+                f"device reports `sramecc-` (`{dev.gcn_arch_name}`), incompatible with `{required_arch}:sramecc+` HSACOs"
             )
         elif "sramecc+" not in features:
             issues.append(
                 f"device gcnArchName `{dev.gcn_arch_name}` does not explicitly confirm `sramecc+`, "
-                f"required for `gfx942:sramecc+` HSACOs"
+                f"required for `{required_arch}:sramecc+` HSACOs"
             )
     return issues
 

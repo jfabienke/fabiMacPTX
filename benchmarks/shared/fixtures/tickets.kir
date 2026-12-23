@@ -1,0 +1,23 @@
+kir 1
+kernel tickets 0 0 16
+param counter i64 0 8
+param tickets i64 8 8
+block ^0
+  %0:i64 = const 0x0
+  %1:ptr.param = address %0
+  %2:i64 = load gpu relaxed %1
+  %3:i64 = const 0x8
+  %4:ptr.param = address %3
+  %5:i64 = load gpu relaxed %4
+  %6:ptr.global = address %2
+  %7:i32 = const 0x1
+  %8:i32 = atomic add false gpu relaxed %6 %7
+  %9:i32 = special tid.x
+  %10:i64 = cvt true true false rne false false %9
+  %11:i64 = const 0x4
+  %12:i64 = alu mul true true rne false false %10 %11
+  %13:i64 = alu add true true rne false false %5 %12
+  %14:ptr.global = address %13
+  = store gpu relaxed %14 %8
+  ret
+end

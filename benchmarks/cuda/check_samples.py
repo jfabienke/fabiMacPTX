@@ -306,8 +306,13 @@ def check_half_products(directory, index, evaluate):
 
 
 def check(directory, report, evaluate):
-    index = {r["entry"]: r["file"] for r in map(json.loads, report.read_text().splitlines())
-             if r["stage"] == "g13"}
+    rows = [r for r in map(json.loads, report.read_text().splitlines()) if r["stage"] == "g13"]
+    check_entries(directory, rows, evaluate)
+
+
+def check_entries(directory, rows, evaluate):
+    """Emit the same independent cases for an explicit file and entry inventory."""
+    index = {r["entry"]: r["file"] for r in rows}
     from qualify import samples
     for file, entry, _, case in samples(directory):
         evaluate(directory/file, entry, json.loads(case), file)
@@ -335,7 +340,7 @@ def check(directory, report, evaluate):
         evaluate(directory/index[name], name, dict(async_tile_case(name), split_barrier="collective"))
     # Exercise byte parameters and an unaligned tail without overwriting the sentinel.
     name = "_Z12simpleKernelPcic"
-    for row in map(json.loads, report.read_text().splitlines()):
+    for row in rows:
         if row["entry"] == name:
             evaluate(directory/row["file"], name, ipc_case(), row["file"])
     name = "_Z18histogram256KernelPjS_j"

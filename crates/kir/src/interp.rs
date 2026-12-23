@@ -13,9 +13,10 @@ use crate::{Error, error};
 mod matrix;
 mod rendezvous;
 mod split;
+pub mod wave64;
 pub use rendezvous::ordered_rendezvous;
 pub use split::collective_split;
-const WARP: usize = 32;
+const WARP: usize = crate::requirements::LOGICAL_WARP_SIZE as usize;
 
 /// Launch dimensions and the execution budget.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -180,7 +181,85 @@ impl crate::builder::VerifiedKernel {
     }
 }
 
+/// Bounded conditional-branch history for one logical warp. No operands,
+/// addresses or computed results are available to the compiler.
+#[derive(Clone, Debug)]
+pub struct BranchProfile {
+    paths: Vec<std::collections::VecDeque<(usize, bool)>>,
+    recorded: usize,
+}
+
+impl BranchProfile {
+    /// Consume exactly the next decision for this lane and block.
+    pub fn next_edge(&mut self, lane: usize, block: usize) -> Option<bool> {
+        self.paths
+            .get_mut(lane)?
+            .pop_front()
+            .and_then(|(pc, taken)| (pc == block).then_some(taken))
+    }
+    pub fn is_empty(&self) -> bool {
+        self.paths.iter().all(|p| p.is_empty())
+    }
+}
+
+impl MemoryAudit for BranchProfile {
+    fn branch(&mut self, lane: usize, block: usize, taken: bool) -> Result<(), Error> {
+        if self.recorded >= 65_536 {
+            return Err(error("branch profile budget"));
+        }
+        self.recorded += 1;
+        self.paths[lane].push_back((block, taken));
+        Ok(())
+    }
+    fn observe(
+        &mut self,
+        _: Pc,
+        _: usize,
+        _: &Op,
+        _: [Type; 2],
+        _: &[Value],
+        _: Option<&Value>,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// Train a guarded path on a private copy. Callers must still validate the
+/// emitted program against an independent execution and reject any side exit.
+pub fn profile_branches(
+    kernel: &Kernel,
+    launch: Launch,
+    params: &[u8],
+    global: &[u8],
+    constant: &[u8],
+) -> Result<BranchProfile, Error> {
+    kernel.verify()?;
+    let Some(width) = launch.block.into_iter().try_fold(1u32, u32::checked_mul) else {
+        return Err(error("invalid profile dimensions"));
+    };
+    if launch.grid != [1; 3] || !(1..=32).contains(&width) {
+        return Err(error("branch profile requires one warp"));
+    }
+    let mut profile = BranchProfile {
+        paths: vec![Default::default(); width as usize],
+        recorded: 0,
+    };
+    execute(
+        kernel,
+        launch,
+        params,
+        &mut global.to_vec(),
+        constant,
+        FloatMode::Ptx,
+        Some(&mut profile),
+    )?;
+    Ok(profile)
+}
+
 trait MemoryAudit {
+    fn branch(&mut self, _lane: usize, _block: usize, _taken: bool) -> Result<(), Error> {
+        Ok(())
+    }
     fn barrier(&mut self, _lane: usize, _op: &Op) -> Result<(), Error> {
         Ok(())
     }
@@ -203,8 +282,56 @@ fn execute(
     global: &mut [u8],
     constant: &[u8],
     float_mode: FloatMode,
-    mut audit: Option<&mut (dyn MemoryAudit + 'static)>,
+    audit: Option<&mut (dyn MemoryAudit + 'static)>,
 ) -> Result<(), Error> {
+    execute_grid(
+        kernel,
+        launch,
+        params,
+        global,
+        constant,
+        float_mode,
+        Engine::Reference(audit),
+    )
+    .map(|_| ())
+}
+
+/// Execute verified KIR and return the number of issued interpreter steps,
+/// including terminators. This is a virtual clock for differential testing.
+pub fn run_counted(
+    kernel: &Kernel,
+    launch: Launch,
+    params: &[u8],
+    global: &mut [u8],
+    constant: &[u8],
+    float_mode: FloatMode,
+) -> Result<u64, Error> {
+    kernel.verify()?;
+    execute_grid(
+        kernel,
+        launch,
+        params,
+        global,
+        constant,
+        float_mode,
+        Engine::Reference(None),
+    )
+}
+
+enum Engine<'a> {
+    Reference(Option<&'a mut (dyn MemoryAudit + 'static)>),
+    Wave64(&'a mut wave64::Stats, &'a [std::ops::Range<usize>]),
+}
+
+fn execute_grid(
+    kernel: &Kernel,
+    launch: Launch,
+    params: &[u8],
+    global: &mut [u8],
+    constant: &[u8],
+    float_mode: FloatMode,
+    mut engine: Engine<'_>,
+) -> Result<u64, Error> {
     if params.len() != kernel.layout.param || launch.grid.contains(&0) || launch.block.contains(&0)
     {
         return Err(error("invalid launch allocation or dimensions"));
@@ -240,7 +367,10 @@ fn execute(
         .and_then(|max| max.checked_add(1))
         .filter(|&n| n <= value_types.len().saturating_mul(2) && n <= MAX_DENSE_VALUES / threads);
     let mut registers = Registers::new(slots, threads);
-    let lane_ids: Vec<_> = (0..threads).collect();
+    let lane_ids: Vec<_> = match engine {
+        Engine::Reference(_) => (0..threads).collect(),
+        Engine::Wave64(..) => Vec::new(),
+    };
     let mut remaining = launch.step_limit;
     for z in 0..launch.grid[2] {
         for y in 0..launch.grid[1] {
@@ -250,8 +380,13 @@ fn execute(
                 if let Registers::Sparse(values) = &mut registers {
                     values.clear();
                 }
+                let (audit, wave_stats, resources) = match &mut engine {
+                    Engine::Reference(audit) => (audit.as_deref_mut(), None, None),
+                    Engine::Wave64(stats, ranges) => (None, Some(&mut **stats), Some(*ranges)),
+                };
                 let mut cta = Cta {
-                    audit: audit.as_deref_mut(),
+                    audit,
+                    resources,
                     registers: &mut registers,
                     cta_waiting: 0,
                     warp_waiting: 0,
@@ -273,11 +408,15 @@ fn execute(
                     joins: &joins,
                     types: &value_types,
                 };
-                cta.execute(&mut remaining, &lane_ids)?;
+                if let Some(stats) = wave_stats {
+                    wave64::execute_cta(&mut cta, &mut remaining, stats)?;
+                } else {
+                    cta.execute(&mut remaining, &lane_ids)?;
+                }
             }
         }
     }
-    Ok(())
+    Ok(launch.step_limit - remaining)
 }
 
 fn zero_bytes(len: usize) -> Result<Vec<u8>, Error> {
@@ -442,6 +581,7 @@ struct Arrivals {
 }
 
 struct Cta<'a> {
+    resources: Option<&'a [std::ops::Range<usize>]>,
     audit: Option<&'a mut (dyn MemoryAudit + 'static)>,
     registers: &'a mut Registers,
     cta_waiting: usize,
@@ -464,6 +604,16 @@ struct Cta<'a> {
 }
 
 impl Cta<'_> {
+    // Keep an invalid descriptor from consuming padding or the next buffer.
+    fn resource(&self, base: u64) -> Option<&[u8]> {
+        let start = usize::try_from(base).ok()?;
+        let end = match self.resources {
+            Some(ranges) => ranges.iter().find(|r| r.contains(&start))?.end,
+            None => self.global.len(),
+        };
+        self.global.get(start..end)
+    }
+
     fn enter(&mut self, lane: usize, edge: &Edge) {
         let args = &self.kernel.blocks[edge.target.0].args;
         // A loop backedge can swap block arguments. Read all inputs before
@@ -770,6 +920,9 @@ impl Cta<'_> {
                     }
                 }
                 for (&lane, bit) in lanes.iter().zip(conditions) {
+                    if let Some(audit) = &mut self.audit {
+                        audit.branch(lane, pc.block, bit != 0)?;
+                    }
                     let edge = if bit != 0 { yes } else { no };
                     self.enter(lane, edge);
                 }
@@ -1273,9 +1426,8 @@ impl Cta<'_> {
             }
             Op::SurfaceAddress(n) => {
                 let base = bits(0)?;
-                let data = usize::try_from(base)
-                    .ok()
-                    .and_then(|i| self.global.get(i..))
+                let data = self
+                    .resource(base)
                     .ok_or_else(|| error("invalid surface binding"))?;
                 let offset = crate::texture::surface_offset(
                     data,
@@ -1287,11 +1439,8 @@ impl Cta<'_> {
                 Value::Bits(base + u64::from(offset))
             }
             Op::Sample(kind) => {
-                let offset =
-                    usize::try_from(bits(0)?).map_err(|_| error("invalid texture offset"))?;
                 let data = self
-                    .global
-                    .get(offset..)
+                    .resource(bits(0)?)
                     .ok_or_else(|| error("unbound texture"))?;
                 let mut coords = [0; 3];
                 for (i, c) in coords
@@ -1503,7 +1652,8 @@ fn checked_range(offset: u64, count: usize, align: usize) -> Result<std::ops::Ra
 const TAG_SHIFT: u32 = 61;
 const OFFSET_BITS: u64 = (1 << TAG_SHIFT) - 1;
 
-fn cast_address(from: Type, to: Type, raw: u64) -> Result<u64, Error> {
+/// Check a KIR address-space cast on an explicit integer address.
+pub fn cast_address(from: Type, to: Type, raw: u64) -> Result<u64, Error> {
     let (space, offset) = resolve_address(from, raw)?;
     if to == Type::Ptr(Space::Generic) {
         let tag = match space {
@@ -1590,6 +1740,69 @@ fn compare(kind: Cmp, ordering: Option<Compare>) -> bool {
         Cmp::Num => ordering.is_some(),
         Cmp::Nan => ordering.is_none(),
     }
+}
+
+/// Fold one pure, scalar instruction over known bits. The compiler supplies
+/// the operand types from SSA. Memory, control flow and special registers
+/// are deliberately outside this operation.
+pub fn fold_scalar(inst: &Inst, types: &[Type], raw: &[u64]) -> Option<u64> {
+    let [result] = inst.results.as_slice() else {
+        return None;
+    };
+    let dst = result.ty.scalar()?;
+    let src = types.first()?.scalar()?;
+    if raw.len() != types.len()
+        || raw.len() > 4
+        || !matches!(
+            inst.op,
+            Op::Alu { .. } | Op::Cmp { .. } | Op::Convert { .. }
+        )
+        || !crate::verify::signature(inst, types)
+    {
+        return None;
+    }
+    let mut args = [0u64; 4];
+    for ((slot, &value), ty) in args.iter_mut().zip(raw).zip(types) {
+        *slot = value & mask(ty.scalar()?.bits());
+    }
+    let [a, b, ..] = args;
+    let inputs = &args[..raw.len()];
+    let value = match inst.op {
+        Op::Alu {
+            kind,
+            signed,
+            signed_rhs,
+            float,
+        } => {
+            if dst.is_float() {
+                softfloat::arithmetic(dst, kind, inputs, float)
+            } else {
+                integer_alu(kind, inputs, src.bits(), signed, signed_rhs)
+            }
+        }
+        Op::Cmp {
+            kind,
+            signed: is_signed,
+            ftz,
+        } => {
+            let ordering = if src.is_float() {
+                softfloat::compare(src, a, b, ftz)
+            } else if is_signed {
+                Some(signed(a, src.bits()).cmp(&signed(b, src.bits())))
+            } else {
+                Some(a.cmp(&b))
+            };
+            u64::from(compare(kind, ordering))
+        }
+        Op::Convert {
+            from_signed,
+            to_signed,
+            integral,
+            float,
+        } => softfloat::convert(a, src, dst, from_signed, to_signed, integral, float),
+        _ => return None,
+    };
+    Some(value & mask(dst.bits()))
 }
 
 fn evaluate_alu(

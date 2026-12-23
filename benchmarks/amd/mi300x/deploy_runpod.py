@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""AMD08 automated MI300X bundle packager, verifier, and RunPod/SSH deployment harness.
+"""AMD08 automated MI300X/MI350X bundle packager, verifier, and RunPod/SSH deployment harness.
 
-Packages verified native `gfx942` HSACO objects (emitted offline by `amd-codegen`), optional
-Clang+LLD `gfx942:sramecc+` OpenCL C controls (built in a separate `controls/` directory),
+Packages verified native CDNA HSACO objects (emitted offline by `amd-codegen`), optional
+Clang+LLD CDNA OpenCL C controls (built in a separate `controls/` directory),
 independent HIP reference sources, and the guarded Python HIP runner into a self-contained
-tarball that runs on any Linux ROCm MI300X pod without needing Rust installed on the GPU host.
+tarball that runs on any Linux ROCm MI300X/MI350X pod without needing Rust installed on the GPU host.
 
 Subcommands:
   package        Build bundle directory + tarball with SHA-256 manifest
   verify-bundle  Verify SHA-256 digests and ELF64 AMDGPU headers of a packaged bundle
-  run            Package, upload via SCP/SSH, run MI300X qualification, and download results
+  run            Package, upload via SCP/SSH, run MI300X/MI350X qualification, and download results
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 from hip_runtime import (  # noqa: E402
+    CDNA_MACH, DEVICE_NAMES, target_id,
     extract_hsaco_kernel_metadata,
     hsaco_filename,
     native_manifest_filename,
@@ -58,7 +59,7 @@ def sha256_file(path: Path) -> str:
 
 
 def opencl_control_source(kind: str, block_x: int) -> str:
-    """Generates independent OpenCL C control source for Clang+LLD `gfx942:sramecc+`."""
+    """Generates independent OpenCL C control source for Clang+LLD CDNA."""
     if kind == "exit":
         return (
             f"__attribute__((reqd_work_group_size({block_x},1,1)))\n"
@@ -110,20 +111,20 @@ def opencl_control_source(kind: str, block_x: int) -> str:
 
 
 def build_clang_controls(
-    controls_dir: Path, block_x: int, clang_exe: str, arch_target: str = "gfx942:sramecc+"
+    controls_dir: Path, block_x: int, clang_exe: str, arch: str = "gfx942"
 ) -> Dict[str, str]:
-    """Compiles independent Clang+LLD `gfx942` HSACO controls into `controls_dir`."""
+    """Compiles independent Clang+LLD CDNA HSACO controls into `controls_dir`."""
     controls_dir.mkdir(parents=True, exist_ok=True)
     built: Dict[str, str] = {}
     for kind in KERNEL_ORDER:
         src = opencl_control_source(kind, block_x)
-        out_path = controls_dir / hsaco_filename(kind, block_x)
+        out_path = controls_dir / hsaco_filename(kind, block_x, arch)
         res = subprocess.run(
             [
                 clang_exe,
                 "-target",
                 "amdgcn-amd-amdhsa",
-                f"-mcpu={arch_target}",
+                f"-mcpu={arch}:sramecc+",
                 "-mcode-object-version=5",
                 "-cl-std=CL2.0",
                 "-ffp-contract=off",
@@ -204,10 +205,12 @@ def package_bundle(
     tarball_path: Optional[Path],
     *,
     block_x: int = 128,
+    arch: str = "gfx942",
     include_clang_controls: bool = True,
     clang_override: Optional[str] = None,
 ) -> Dict[str, object]:
     """Emits native HSACOs, optional Clang controls, and runner scripts into `bundle_dir`."""
+    target = target_id(arch)
     if bundle_dir.exists():
         shutil.rmtree(bundle_dir)
     native_dir = bundle_dir / "native"
@@ -228,6 +231,7 @@ def package_bundle(
             "dump_hsaco",
             "--",
             str(native_dir),
+            "--target", arch,
             "--block-x",
             str(block_x),
             "--manifest",
@@ -247,7 +251,7 @@ def package_bundle(
     if include_clang_controls:
         clang_exe = find_amdgpu_clang(clang_override)
         if clang_exe:
-            controls_built = build_clang_controls(bundle_dir / "controls", block_x, clang_exe)
+            controls_built = build_clang_controls(bundle_dir / "controls", block_x, clang_exe, arch)
             cv = subprocess.run([clang_exe, "--version"], text=True, capture_output=True)
             clang_version = cv.stdout.splitlines()[0].strip() if cv.returncode == 0 else "unknown"
 
@@ -257,7 +261,7 @@ def package_bundle(
             rel = str(p.relative_to(bundle_dir)).replace("\\", "/")
             files_sha[rel] = sha256_file(p)
 
-    native_kernels = {kind: f"native/{hsaco_filename(kind, block_x)}" for kind in KERNEL_ORDER}
+    native_kernels = {kind: f"native/{hsaco_filename(kind, block_x, arch)}" for kind in KERNEL_ORDER}
     control_kernels = {
         kind: f"controls/{fname}" for kind, fname in sorted(controls_built.items())
     }
@@ -268,7 +272,7 @@ def package_bundle(
         "milestone": "AMD08",
         "created_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "git_rev": git_rev(repo),
-        "target_id": "amdgcn-amd-amdhsa-unknown-gfx942:sramecc+",
+        "target_id": target,
         "block_x": block_x,
         "native_manifest": native_manifest_rel,
         "native_kernels": native_kernels,
@@ -296,6 +300,9 @@ def verify_bundle(bundle_dir: Path) -> List[str]:
     if not mpath.exists():
         return ["missing bundle_manifest.json"]
     manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    arch = next((a for a in CDNA_MACH if manifest.get("target_id") == target_id(a)), None)
+    if arch is None:
+        return ["unsupported or missing target_id in bundle_manifest.json"]
     block_x = manifest.get("block_x")
     if not isinstance(block_x, int) or block_x <= 0 or block_x % 64 != 0:
         return [f"invalid or missing block_x in bundle_manifest.json: {block_x!r}"]
@@ -321,9 +328,9 @@ def verify_bundle(bundle_dir: Path) -> List[str]:
             e_mach = int.from_bytes(hdr[18:20], "little")
             if e_type != 3 or e_mach != 224:
                 errors.append(f"{rel}: expected ET_DYN(3)/EM_AMDGPU(224), got {e_type}/{e_mach}")
-            meta = extract_hsaco_kernel_metadata(p, "kir_main")
+            meta = extract_hsaco_kernel_metadata(p, "kir_main", arch=arch)
             if meta is None:
-                errors.append(f"{rel}: missing AMDHSA V5 `kir_main` NT_AMDGPU_METADATA")
+                errors.append(f"{rel}: invalid {arch} wave64 AMDHSA V5 `kir_main` NT_AMDGPU_METADATA")
             else:
                 reqd = meta.get(".reqd_workgroup_size")
                 if reqd != [block_x, 1, 1]:
@@ -340,28 +347,30 @@ def verify_bundle(bundle_dir: Path) -> List[str]:
         nm_path = bundle_dir / nm_rel
         if nm_path.exists():
             nm_data = json.loads(nm_path.read_text(encoding="utf-8"))
+            if nm_data.get("target_id") != target_id(arch):
+                errors.append(f"{nm_rel}: native target mismatch for {arch}")
             if nm_data.get("block_x") != block_x:
                 errors.append(
                     f"{nm_rel}: block_x={nm_data.get('block_x')} != bundle_manifest block_x={block_x}"
                 )
             nm_by_kind = {k.get("kind"): k for k in nm_data.get("kernels", []) if isinstance(k, dict)}
             for kind in KERNEL_ORDER:
-                expected_fname = hsaco_filename(kind, block_x)
+                expected_fname = hsaco_filename(kind, block_x, arch)
                 entry = nm_by_kind.get(kind)
                 if not entry:
                     errors.append(f"{nm_rel}: missing kernel entry `{kind}`")
-                elif entry.get("file") != expected_fname or entry.get("block_x") != block_x:
+                elif entry.get("target_id") != target_id(arch) or entry.get("file") != expected_fname or entry.get("block_x") != block_x:
                     errors.append(
                         f"{nm_rel}: kernel `{kind}` metadata mismatch (file={entry.get('file')}, block_x={entry.get('block_x')})"
                     )
 
     for kind in KERNEL_ORDER:
-        expected_native = f"native/{hsaco_filename(kind, block_x)}"
+        expected_native = f"native/{hsaco_filename(kind, block_x, arch)}"
         if expected_native not in files_sha:
             errors.append(f"missing required native kernel: {expected_native}")
 
     for kind in manifest.get("controls_included", []):
-        expected_ctrl = f"controls/{hsaco_filename(kind, block_x)}"
+        expected_ctrl = f"controls/{hsaco_filename(kind, block_x, arch)}"
         if expected_ctrl not in files_sha:
             errors.append(f"missing declared Clang control kernel: {expected_ctrl}")
     return errors
@@ -440,7 +449,7 @@ def deploy_and_run_ssh(
         check=True,
     )
 
-    # 2. Unpack and run qualification on the MI300X host (capture exit status without losing results).
+    # 2. Unpack and run qualification on the MI300X/MI350X host (capture exit status without losing results).
     run_res = subprocess.run(["ssh", *ssh_opts, ssh_target, plan["exec_cmd"]])
 
     # 3. Always download results (including failure reproducers!) before returning.
@@ -457,9 +466,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_pkg = sub.add_parser("package", help="Build self-contained AMD08 MI300X bundle + tarball")
-    p_pkg.add_argument("--bundle-dir", type=Path, default=repo / "target" / "amd08-bundle")
-    p_pkg.add_argument("--tarball", type=Path, default=repo / "target" / "amd08-mi300x-bundle.tar.gz")
+    p_pkg = sub.add_parser("package", help="Build self-contained AMD08 MI300X/MI350X bundle + tarball")
+    p_pkg.add_argument("--bundle-dir", type=Path, default=None)
+    p_pkg.add_argument("--tarball", type=Path, default=None)
     p_pkg.add_argument("--block-x", type=int, default=128)
     p_pkg.add_argument("--no-clang-controls", action="store_true")
     p_pkg.add_argument("--clang", type=str, default=None)
@@ -467,27 +476,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_ver = sub.add_parser("verify-bundle", help="Verify SHA-256 manifest and HSACO headers")
     p_ver.add_argument("bundle_dir", type=Path)
 
-    p_run = sub.add_parser("run", help="Package, upload to MI300X host over SSH, qualify, and download results")
+    p_run = sub.add_parser("run", help="Package, upload to MI300X/MI350X host over SSH, qualify, and download results")
     p_run.add_argument("--ssh", required=True, help="SSH destination (e.g. root@<host>)")
     p_run.add_argument("--port", type=int, default=22, help="SSH port (RunPod pods use a custom TCP port)")
     p_run.add_argument("--identity", type=Path, default=None, help="Optional SSH private key path")
     p_run.add_argument("--remote-dir", type=str, default="/tmp/amd08-mi300x")
     p_run.add_argument("--run-id", type=str, default=None, help="Optional remote run suffix (default: UTC timestamp + random hex)")
-    p_run.add_argument("--out", type=Path, default=repo / "target" / "amd08-results")
+    p_run.add_argument("--out", type=Path, default=None)
     p_run.add_argument("--block-x", type=int, default=128)
     p_run.add_argument("--device", type=int, default=0)
     p_run.add_argument("--skip-timing", action="store_true")
     p_run.add_argument("--no-clang-controls", action="store_true")
     p_run.add_argument("--clang", type=str, default=None)
 
+    for subparser in (p_pkg, p_run):
+        subparser.add_argument("--target", choices=tuple(CDNA_MACH), default="gfx942")
     args = parser.parse_args(argv)
 
+    if args.cmd in ("package", "run"):
+        device = DEVICE_NAMES[args.target].lower()
+        prefix = "amd08" if args.target == "gfx942" else f"amd08-{device}"
     if args.cmd == "package":
+        args.bundle_dir = args.bundle_dir or repo / "target" / f"{prefix}-bundle"
+        args.tarball = args.tarball or repo / "target" / f"amd08-{device}-bundle.tar.gz"
         manifest = package_bundle(
             repo,
             args.bundle_dir,
             args.tarball,
             block_x=args.block_x,
+            arch=args.target,
             include_clang_controls=not args.no_clang_controls,
             clang_override=args.clang,
         )
@@ -511,13 +528,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "run":
+        args.out = args.out or repo / "target" / f"{prefix}-results"
         bundle_dir = args.out / "_bundle"
-        tarball = args.out / "amd08-mi300x-bundle.tar.gz"
+        tarball = args.out / f"amd08-{DEVICE_NAMES[args.target].lower()}-bundle.tar.gz"
         package_bundle(
             repo,
             bundle_dir,
             tarball,
             block_x=args.block_x,
+            arch=args.target,
             include_clang_controls=not args.no_clang_controls,
             clang_override=args.clang,
         )

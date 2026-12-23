@@ -19,6 +19,7 @@ live-iogpu-s2 = ["live-iogpu-s1"]
 live-iogpu-s2b = ["live-iogpu-s2"]
 live-iogpu-s3 = ["live-iogpu-s2b"]
 live-iogpu = ["live-iogpu-s3"]
+session-registry = ["live-iogpu-s3"]
 
 [lints]
 workspace = true

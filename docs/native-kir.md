@@ -2,6 +2,8 @@
 
 **Experimental.** Build, verify, compile and execute a kernel from Rust without PTX, textual KIR, JSON or the CLI. The core crates have no external Rust dependencies. The optional AMD and SPIR-V object emitters invoke Clang. The [KIR specification](kir-spec.md) and language bindings remain preliminary.
 
+The [architecture proposal](kir-architecture.md) explains how future structured operations would lower into verified Core KIR. The existing builder and examples below use the current API.
+
 ## Run SAXPY
 
 From the repository root, run the [complete Rust example](../crates/kir-runtime/examples/saxpy.rs).
@@ -76,6 +78,53 @@ enable `o3-cooperative` for the G13 CLI.
 | Compilation | [Runtime](../crates/kir-runtime/src/lib.rs) | `Backend` exposes capabilities and an associated artifact type. Each device caches up to 64 compiled programs by structural equality, entry, bindings and options. |
 | Execution | [Dispatch](../crates/kir-runtime/src/dispatch.rs) | Synchronous, device-scoped buffers. Validate arguments and compare results before committing writable output. |
 | G13 adapter | [Shared functions](../crates/kir-runtime/src/g13.rs) | The runtime reuses structural verification of immutable programs. Raw lowering verifies KIR before target checks. Both paths share uniform layout and Tier-1 simulation. The CLI handles argument parsing, file selection, gated submission and reporting. |
+
+### Check a target profile
+
+For a builder result or verified import, inspect one entry without generating
+code. Keep its requirements and reassess each proposed launch independently.
+
+```rust
+use kir_runtime::{FloatMode, VerifiedKernel, capability::TargetEnvironment, launch_1d};
+
+fn fits_profile(program: &VerifiedKernel) -> bool {
+    let req = program.requirements(FloatMode::G13);
+    let report = TargetEnvironment::g13().assess(&req, Some(launch_1d(2, 8)));
+    report.supported()
+}
+```
+
+`VerifiedKernel::requirements` reuses verification. For mutable IR,
+`Kernel::requirements(mode)` verifies the entry and returns a `Result`.
+Inspect `report.decisions` for operations and `report.issues` for launch
+and resource limits. A profile covers a [documented Core subset](kir-architecture.md#inspect-a-kernel).
+Device compilation and dispatch still enforce their own import, ABI, buffer
+and geometry checks. The wave64 model cannot emit an AMD object.
+
+Use `TargetEnvironment::wave64_simulator(mode)` to inspect the executable
+software profile. Call `kir_eval::evaluate_wave64(&module, Some("row_sum"), &case, mode, true)`
+to [compare three engines offline](kir-architecture.md#execute-on-wave64).
+The final argument adds strict O2 G13 simulation. A successful result contains
+the dynamic arena, physical wave counts and a `g13_checked` flag.
+
+### Select a subgroup width
+
+The experimental `SubgroupSum` operation broadcasts the wrapping `u32` sum
+of each complete subgroup to its members. Choose `Logical32` to retain two
+independent sums per wave64 or `Native` to use the target width.
+
+```rust
+use kir_runtime::{SubgroupSum, SubgroupWidth};
+
+let plan = SubgroupSum::plan(SubgroupWidth::Native, 64, 128)?;
+let reference = plan.expand()?;
+```
+
+The arguments are the policy, physical width and one-dimensional block size.
+Launch the expansion with that same block size and one input and output word
+per invocation. The planner rejects incomplete waves. The expanded program
+uses ordinary `kir 1` operations and is ineligible for pointwise fusion.
+See [W05–W08](../benchmarks/amd/README.md) for the corresponding AMD objects.
 
 ### Evaluation and search from Rust
 
@@ -170,6 +219,8 @@ KIR_CLANG="$(command -v clang)" cargo test -p kir-runtime cross_compile_pointwis
 ```
 
 Without `KIR_CLANG` the test checks generated source only. The optional compiler must support AMDGPU and SPIR-V for all six object checks.
+
+The [native AMD backend design](amd-backend.md) proposes a separate Rust path from verified KIR to loadable AMD code objects. It keeps this Clang adapter as a reference and uses HIP for optional hardware validation.
 
 ## C and Python
 

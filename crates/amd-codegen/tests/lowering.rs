@@ -114,7 +114,7 @@ fn admission_fails_closed_on_unsupported_kernels_and_targets() {
     let err = compile_verified_kernel(&fp_vk, target, 128).expect_err("fp must fail");
     assert_eq!(err.stage, "requirements");
 
-    // Non-copy u32 arithmetic kernel rejected in AMD06.
+    // A second relaxed load may read the original y element.
     let mut ab = KernelBuilder::new("u32_add");
     let x = ab.input::<u32>("x");
     let y = ab.inout::<u32>("y");
@@ -124,8 +124,8 @@ fn admission_fails_closed_on_unsupported_kernels_and_targets() {
     let s = ab.add(vx, vy);
     ab.store(y, i, s);
     let add_vk = ab.finish().expect("verify u32_add");
-    let err = compile_verified_kernel(&add_vk, target, 128).expect_err("u32_add must fail");
-    assert_eq!(err.stage, "lower");
+    let art = compile_verified_kernel(&add_vk, target, 128).expect("u32_add");
+    assert_eq!(art.report().schedule, "pointwise_u32");
 
     // Self-copy `y[i] = y[i]` must be rejected (must load from `x` @ offset 0, store to `y` @ 8).
     let mut sb = KernelBuilder::new("self_copy");
@@ -349,4 +349,194 @@ fn deleting_a_required_wait_is_rejected_by_hazard_verifier() {
             "v_cmp->v_mov(vcc_lo) nops={nops:?}: {res:?}"
         );
     }
+}
+
+#[test]
+fn pointwise_word_expressions_match_kir_and_host() {
+    use kir::interp::{FloatMode, Launch, run_with_float_mode};
+    let mut b = KernelBuilder::new("conditional_accumulate");
+    let x = b.input::<u32>("x");
+    let y = b.inout::<u32>("y");
+    let i = b.global_id_x_i32();
+    let a = b.load(x, i);
+    let z = b.load(y, i);
+    let one = b.constant(1u32);
+    let zero = b.constant(0u32);
+    let factor = b.constant(0x9e37_79b9u32);
+    let product = b.mul(a, factor);
+    let updated = b.add(product, z);
+    let parity = b.and_u32(a, one);
+    let bits = b.or_u32(a, one);
+    let odd = b.xor_u32(bits, z);
+    let v = b.select_eq_u32(parity, zero, updated, odd);
+    b.store(y, i, v);
+    let vk = b.finish().expect("verify");
+    let x: Vec<u32> = (0..384u32).map(|i| i.wrapping_mul(65537)).collect();
+    let y: Vec<u32> = (0..384u32).map(|i| !i).collect();
+    let reference: Vec<u32> = x
+        .iter()
+        .zip(&y)
+        .map(|(&a, &z)| {
+            if a & 1 == 0 {
+                a.wrapping_mul(0x9e37_79b9).wrapping_add(z)
+            } else {
+                (a | 1) ^ z
+            }
+        })
+        .collect();
+    let mut global: Vec<u8> = x.iter().chain(&y).flat_map(|w| w.to_le_bytes()).collect();
+    let params = [0u64.to_le_bytes(), 1536u64.to_le_bytes()].concat();
+    run_with_float_mode(
+        vk.kernel(),
+        Launch {
+            grid: [2, 1, 1],
+            block: [192, 1, 1],
+            dynamic_shared: 0,
+            step_limit: 1_000_000,
+        },
+        &params,
+        &mut global,
+        &[],
+        FloatMode::Ptx,
+    )
+    .expect("interpreter");
+    let got: Vec<_> = global[1536..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    assert_eq!(got, reference);
+    for target in [AmdTarget::mi300x(), AmdTarget::mi350x()] {
+        for kernel in [&vk, &vk.optimized(false).expect("optimize")] {
+            let art = compile_verified_kernel(kernel, target, 192).expect("lower");
+            let (out, _) =
+                amd_codegen::simulate_two_buffer_inout_u32(&art, 2, &x, &y).expect("simulate");
+            assert_eq!(out, reference);
+            let (wide, g) = amd_codegen::compile_for_u32_launch(kernel, target, 192, 1536, 16)
+                .expect("vectorized");
+            assert_eq!(g, 2);
+            let (out, _) =
+                amd_codegen::simulate_two_buffer_inout_u32(&wide, g, &x.repeat(4), &y.repeat(4))
+                    .expect("wide simulate");
+            assert_eq!(out, reference.repeat(4));
+        }
+    }
+}
+
+#[test]
+fn pointwise_rejects_excess_registers_and_multiple_stores() {
+    for overflow in [true, false] {
+        let mut b = KernelBuilder::new("unadmitted");
+        let x = b.input::<u32>("x");
+        let y = b.inout::<u32>("y");
+        let i = b.global_id_x_i32();
+        let mut a = b.load(x, i);
+        if overflow {
+            for _ in 0..60 {
+                a = b.add(a, a);
+            }
+        } else {
+            b.store(y, i, a);
+        }
+        b.store(y, i, a);
+        let kernel = b.finish().expect("verify");
+        assert!(amd_codegen::admit_verified_kernel(&kernel, AmdTarget::mi350x(), 128).is_err());
+        assert!(compile_verified_kernel(&kernel, AmdTarget::mi350x(), 128).is_err());
+    }
+}
+
+#[test]
+fn wide_launch_tracks_grid_tuple_hazards_and_last_word() {
+    let mut b = KernelBuilder::new("copy");
+    let x = b.input::<u32>("x");
+    let y = b.inout::<u32>("y");
+    let i = b.global_id_x_i32();
+    let a = b.load(x, i);
+    b.store(y, i, a);
+    let vk = b.finish().expect("copy");
+    for target in [AmdTarget::mi300x(), AmdTarget::mi350x()] {
+        let compile = |n, align| amd_codegen::compile_for_u32_launch(&vk, target, 128, n, align);
+        let (art, grid) = compile(1024, 16).expect("wide copy");
+        let c = art.contract();
+        assert_eq!(
+            (grid, c.elements_per_work_item, c.max_grid_x),
+            (2, 4, 1_048_575)
+        );
+        assert_eq!(art.report().vgpr_count, 8);
+        let input: Vec<_> = (0..1024).collect();
+        let (out, _) =
+            amd_codegen::simulate_two_buffer_u32(&art, grid, &input, 1024).expect("copy");
+        assert_eq!(out, input);
+        for (x, y) in [(1023, 1024), (1024, 1023)] {
+            assert!(matches!(
+                amd_codegen::simulate_two_buffer_u32(&art, grid, &input[..x], y),
+                Err(amd_codegen::SimError::OutOfBounds { .. })
+            ));
+        }
+        let info = art.hsaco_info();
+        let mut insts = decode_program(
+            target.arch(),
+            &art.hsaco_bytes()[info.code_file_offset..info.code_file_offset + info.code_bytes],
+        )
+        .expect("decode");
+        let store = insts
+            .iter()
+            .position(|i| matches!(i, AmdInst::GlobalStoreU32x4 { .. }))
+            .expect("store");
+        let mut mixed = insts.clone();
+        mixed[store] = AmdInst::GlobalStoreU32 {
+            vaddr: Vgpr(2),
+            data: Vgpr(4),
+            saddr: SgprPair(6),
+            offset: 0,
+        };
+        let mut bytes = art.hsaco_bytes().to_vec();
+        bytes[info.code_file_offset..info.code_file_offset + info.code_bytes]
+            .copy_from_slice(&amd_isa::encode_program(target.arch(), &mixed).expect("mixed width"));
+        assert!(amd_codegen::verify_hsaco_against_contract(&bytes, target, c).is_err());
+        // Even a read of only the final VGPR must wait for the full load.
+        insts[store - 1] = AmdInst::VMovB32 {
+            dst: Vgpr(12),
+            src: VecSrc::Vgpr(Vgpr(7)),
+        };
+        let err = verify_hazards(target, &c.abi, &insts).expect_err("missing wait");
+        assert!(err.message.contains("v7"), "{err}");
+        let mut bad = c.clone();
+        bad.elements_per_work_item = 1;
+        assert!(
+            amd_codegen::verify_hsaco_against_contract(art.hsaco_bytes(), target, &bad).is_err()
+        );
+        for (n, align) in [(640, 16), (512, 4), (1024, 8)] {
+            let (scalar, g) = compile(n, align).expect("scalar fallback");
+
+            assert_eq!(
+                scalar.hsaco_bytes(),
+                compile_copy_u32(target, 128).expect("copy").hsaco_bytes()
+            );
+            assert_eq!(g as usize, n / 128);
+            assert!(c.grid_for_u32(n, align).is_err());
+        }
+        for (n, align) in [(0, 16), (511, 16), (512, 2), (512, 24), (1 << 29, 16)] {
+            assert!(compile(n, align).is_err());
+        }
+    }
+}
+
+#[test]
+fn register_pressure_preserves_scalar_admission() {
+    let mut b = KernelBuilder::new("many_adds");
+    let x = b.input::<u32>("x");
+    let y = b.inout::<u32>("y");
+    let i = b.global_id_x_i32();
+    let a = b.load(x, i);
+    let mut sum = a;
+    for _ in 0..14 {
+        sum = b.add(a, sum);
+    }
+    b.store(y, i, sum);
+    let vk = b.finish().expect("builder");
+    let (a, g) = amd_codegen::compile_for_u32_launch(&vk, AmdTarget::mi350x(), 128, 512, 16)
+        .expect("fallback");
+    assert_eq!((a.contract().elements_per_work_item, g), (1, 4));
 }

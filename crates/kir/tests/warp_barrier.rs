@@ -86,27 +86,7 @@ fn shuffle_transports_undefined_padding_without_losing_its_bounds_predicate() {
 
 #[test]
 fn split_warp_barrier_orders_shared_memory() {
-    let ptx = r#"
-.entry pair() {
-    .reg .b32 %tid, %value;
-    .reg .pred %reader;
-    .shared .align 4 .b8 data[4];
-    mov.u32 %tid, %tid.x;
-    setp.eq.u32 %reader, %tid, 0;
-    @%reader bra READ;
-    add.u32 %value, %tid, 4;
-    mul.lo.u32 %value, %value, 3;
-    add.u32 %value, %value, 4;
-    st.shared.u32 [data], %value;
-    bar.warp.sync 3;
-    ret;
-READ:
-    bar.warp.sync 3;
-    ld.shared.u32 %value, [data];
-    st.global.u32 [0], %value;
-    ret;
-}
-"#;
+    let ptx = include_str!("../../../examples/ptx/split_warp_barrier.ptx");
     let mut memory = [0; 4];
     run_pair(ptx, &mut memory).expect("matching barriers release the reader and writer");
     assert_eq!(u32::from_le_bytes(memory), 19);

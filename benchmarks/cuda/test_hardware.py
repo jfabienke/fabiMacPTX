@@ -33,6 +33,21 @@ class HardwareTests(unittest.TestCase):
         self.pins = hardware.records(hardware.PINS)
         self.jobs = [(row, Mock()) for row in self.pins]
 
+    def test_preflight_serializes_enabled_paired_sum(self):
+        self.assertTrue(hardware.manifest_access(silicon.Access(paired_sum=True))["paired_sum"])
+
+    def test_offline_preflights_require_byte_identical_records(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(hardware, "preflight", return_value=self.jobs):
+            out = Path(tmp)
+            hardware.check_cohort(None, None, out, "h02")
+            self.assertEqual((out/hardware.PINS.name).read_bytes(), hardware.PINS.read_bytes())
+            self.jobs.pop()
+            with self.assertRaisesRegex(ValueError, "h02 preflight differs"):
+                hardware.check_cohort(None, None, out, "h02")
+            with self.assertRaisesRegex(ValueError, "separate diagnostics"):
+                hardware.check_cohort(None, None, hardware.PINS.parent, "h02")
+
     def test_straight_line_shader_can_read_register_zero(self):
         code = bytes.fromhex("72013000 4501000e00c01200 3800 8800")
         ops = silicon.decode(code, 2, 5)
@@ -615,6 +630,7 @@ class HardwareTests(unittest.TestCase):
                     self.assertEqual(pin["case_sha256"], hardware.digest(hardware.encode(case)))
                     self.assertEqual(pin["expected_sha256"], hardware.digest(silicon.dynamic_layout(case)[1]))
                     self.assertEqual(silicon.Access(**pin["access"]), access)
+                    self.assertEqual(hardware.manifest_access(access), pin["access"])
                 rows = hardware.records(hardware.RESULTS/f"{cohort}-live.jsonl")
                 summary = hardware.summarize(rows, cohort)
                 expected = json.loads((hardware.RESULTS/f"{cohort}-coverage.json").read_text())

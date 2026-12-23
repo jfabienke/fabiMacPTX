@@ -6,6 +6,10 @@
 
 **Compile NVIDIA PTX directly to native Apple Silicon (G13) machine code and execute it on macOS with zero `Metal.framework`.**
 
+> **Major milestone · 20 December 2026**
+>
+> [Native KIR reached rocBLAS parity on AMD MI350X](docs/roadmap.md#native-kir-matrix-multiplication-on-mi350x) for 2048² FP64 matrix multiplication, sustaining 58.5 TFLOP/s in two validation runs. KIR outperformed rocBLAS at 512² and 1024² in both runs. All 414 hardware trials passed.
+
 > **Major milestone · 13 December 2026**
 >
 > [All 634 entries in the pinned CUDA Samples corpus compile to G13](docs/roadmap.md#full-compiler-coverage-of-the-pinned-cuda-samples-corpus) and pass offline Direct IOGPU preflight. At this milestone, 204 entries had passed differential simulation and five had passed hardware tests.
@@ -13,6 +17,20 @@
 `fabiMacPTX` is a clean-room, zero-dependency Rust stack (`MIT OR Apache-2.0`) that lowers NVIDIA PTX and a [compute subset of Apple AIR](docs/air.md) into a typed SSA kernel IR (`kir`), optimizes and encodes native Apple G13 GPU machine code (`agx-codegen`) with Tier-1 hazard verification and offline differential simulation, checks resource ownership, descriptors, CDM stream structure, and shader termination before submission (`agx-iogpu`), and dispatches compute streams directly through macOS `IOKit` — without linking `Metal.framework` or invoking Apple's XPC shader compiler.
 
 ---
+
+## AMD compiler
+
+[Reusable AMD compilation](docs/amd-general-coverage.md) passes all **634 pinned
+CUDA Samples entries** and **744 launches per target** in offline differential
+simulation for MI300X (gfx942) and MI350X (gfx950). Of the 634 entries,
+534 use default KIR semantics and 100 opt into inactive shuffle-down zero-fill.
+The compiler fixes the logical block shape and takes the grid, scalar values
+and buffer addresses at dispatch. Hardware qualification is separate.
+The [original mixed-mode replay](docs/amd-cuda-coverage.md) remains available.
+
+```sh
+cargo run -p fabimacptx-cli -- amd compile examples/kir/saxpy.kir --target gfx950 --reusable --block-x 32
+```
 
 ## Architecture
 
@@ -44,9 +62,11 @@
 
 ## Apple AIR frontend
 
-[Import Metal compute kernels](docs/air.md) from textual AIR or binary `.air` objects. Text runs offline using Rust alone. Binary input uses `llvm-dis` from `PATH`.
+[Import Metal compute kernels](docs/air.md) from textual AIR or binary `.air` objects. Text runs offline using Rust alone. Binary input uses `llvm-dis` from `PATH`. The [PTX, AIR and Native KIR comparison](benchmarks/cuda/frontends.md) measures compilation, cache reuse and GPU execution on the same 23 workloads. See the [PTX optimization results](benchmarks/cuda/frontend-optimization.md) for updated build times and the opt-in `o3-canonical` pass.
 
 Objective-C clients can opt into the [KIR compute adapter](docs/metal-compute-adapter.md). It accepts textual AIR, Metal source and a compute-only subset of linked `.metallib` files. Run `bash benchmarks/metal/build_adapter.sh` on macOS for the offline smoke test. Apple's default device and other applications are unchanged.
+
+The [M1 Ultra mapped buffer study](benchmarks/metal/adapter-mapped.md) measured **1.28×** faster builds from textual AIR than Apple's linked Metal library and **1.001×** warm dispatch, effectively parity across 23 qualified launches. The [large-buffer follow-up](benchmarks/metal/adapter-large.md) measures the optional split output view and CPU cost of waiting for completion. [Resident buffers](docs/metal-compute-adapter.md#read-a-resident-buffer-in-place) let callers read verified results directly in GPU memory. The [two-queue pipeline](benchmarks/metal/adapter-pipeline.md) improved verified group throughput **1.844×** over serial KIR. The [native batch follow-up](benchmarks/metal/adapter-native.md) put eight independent repetitions in one KIR command. Verified throughput reached **2.74×** the two-queue KIR rate and **1.22×** shared-input Metal across 23 cases. KIR built **1.26×** faster. Verified throughput was effectively tied on the five large cases, where Metal still led on GPU time.
 
 ```sh
 cargo run --release -p fabimacptx-cli -- eval examples/air/pointwise.ll \
@@ -121,6 +141,15 @@ Measured back-to-back on an Apple M1 Pro (`AGXG13X`, 16 GiB) with bit-exact (`0 
 ---
 
 ## Evaluate and optimize from Rust
+
+Inspect [kernel requirements and target support](docs/kir-architecture.md#inspect-a-kernel) offline with `cargo run -p fabimacptx-cli -- requirements examples/kir/saxpy.kir --g13`. The report lists each typed operation, its KIR locations and any missing capability.
+
+Test two logical 32-lane warps on the [software wave64 simulator](docs/kir-architecture.md#execute-on-wave64). This command compares the entire buffer image against the KIR interpreter and the G13 simulator offline.
+
+```sh
+cargo run --offline --release -p fabimacptx-cli -- wave64 examples/kir/logical_warps.kir \
+  --case examples/kir/logical_warps.case.json --g13 --compare-g13
+```
 
 Choose a [G13 optimization tier](docs/optimization-tiers.md) with `--O1` for interactive builds, `--O2` for the default schedule or `--O3` to compare three schedules. Use `--O0` for diagnostics. See [measurements by implementation step](benchmarks/optimization/README.md) for compile times and offline validation.
 
@@ -234,7 +263,7 @@ Available probes include `s1` (read-only capabilities), `s2` (queue lifecycle), 
 
 Build, verify and run SAXPY directly in Rust with `cargo run -p kir-runtime --example saxpy`. The [Native KIR API guide](docs/native-kir.md) covers typed construction, reusable execution, C and Python bindings, and experimental AMD and SPIR-V object emission.
 
-See the [G13 execution plan](docs/execution-plan.md) for correctness, runtime compatibility and performance targets. The [project roadmap](docs/roadmap.md) covers Apple GPU milestones, planned AMD and SPIR-V backends, and the criteria for stabilizing KIR.
+The [KIR architecture proposal](docs/kir-architecture.md) separates portable kernel semantics from target-specific scheduling and includes an offline subgroup conformance test. See the [G13 execution plan](docs/execution-plan.md) for correctness, runtime compatibility and performance targets. The [project roadmap](docs/roadmap.md) covers Apple and AMD GPU milestones, planned SPIR-V support, and the criteria for stabilizing KIR.
 
 ---
 

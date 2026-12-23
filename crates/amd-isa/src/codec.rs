@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Table-driven encoder and strict bounded little-endian decoder for AMD CDNA3 and RDNA4.
+//! Table-driven encoder and strict bounded little-endian decoder for AMD CDNA3/4 and RDNA4.
 
 use crate::generated::FormSpec;
 use crate::{
-    AmdArch, AmdInst, Cdna3WaitCnt, IsaError, ScalarSrc, Sgpr, SgprPair, SgprQuad, VecSrc, Vgpr,
+    AmdArch, AmdInst, Cdna3WaitCnt, Fp64Op, IsaError, ScalarSrc, Sgpr, SgprPair, SgprQuad, VecSrc,
+    Vgpr,
 };
 
 const SRC_VCC_LO: u8 = 106;
@@ -279,7 +280,7 @@ enum ConstBusSource {
 
 /// Centralized VALU scalar constant-bus legality check shared by encoder and decoder.
 ///
-/// - CDNA3 (`gfx942`) allows at most **1** distinct constant-bus source across all explicit
+/// - CDNA3/4 (`gfx942` and `gfx950`) allows at most **1** distinct constant-bus source across all explicit
 ///   sources and implicit scalar reads (`VCC` on `V_CNDMASK_B32`). Two occurrences of the exact
 ///   same SGPR (e.g. `v_mul_lo_u32 v0, s0, s0`) share 1 constant-bus read; inline integer
 ///   constants and VGPRs consume 0 constant-bus reads; 32-bit literals and implicit `VCC` each
@@ -334,7 +335,7 @@ fn check_valu_constant_bus(
     }
 
     let limit = match arch {
-        AmdArch::Cdna3 => 1,
+        AmdArch::Cdna3 | AmdArch::Cdna4 => 1,
         AmdArch::Rdna4 => 2,
     };
     if distinct > limit {
@@ -402,7 +403,7 @@ fn encode_smem(
     let sbase = check_sgpr_pair(arch, base)? >> 1;
     let form = find_form(arch, mnemonic, "ENC_SMEM")?;
     match arch {
-        AmdArch::Cdna3 => {
+        AmdArch::Cdna3 | AmdArch::Cdna4 => {
             if !(0..=0x000f_ffff).contains(&offset) {
                 return Err(IsaError::OperandOutOfRange {
                     field: "smem_offset",
@@ -459,8 +460,113 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
             let form = find_form(arch, "S_NOP", "ENC_SOPP")?;
             push_u32(out, form.match_bits_w0 | u32::from(count));
         }
+        AmdInst::SetRound64(mode) => {
+            let f = find_form(arch, "S_SETREG_IMM32_B32", "SOPK_INST_LITERAL")?;
+            if mode > 2 {
+                return Err(IsaError::OperandOutOfRange {
+                    field: "round64",
+                    value: i64::from(mode),
+                    min: 0,
+                    max: 2,
+                });
+            }
+            push_u32(out, f.match_bits_w0 | 0x881);
+            push_u32(out, u32::from(mode));
+        }
+        AmdInst::SBarrier => push_u32(out, find_form(arch, "S_BARRIER", "ENC_SOPP")?.match_bits_w0),
+        AmdInst::DsAtomic {
+            dst, addr, data, ..
+        }
+        | AmdInst::DsAddReturn { dst, addr, data } => {
+            inst.check_cooperative(arch)?;
+            let f = find_form(
+                arch,
+                if let AmdInst::DsAtomic { op, .. } = inst {
+                    op.mnemonic()
+                } else {
+                    "DS_ADD_RTN_U32"
+                },
+                "ENC_DS",
+            )?;
+            push_u32(out, f.match_bits_w0);
+            push_u32(
+                out,
+                u32::from(addr.0) | (u32::from(data.0) << 8) | (u32::from(dst.0) << 24),
+            );
+        }
+        AmdInst::DsAdd { addr, data } => {
+            inst.check_cooperative(arch)?;
+            let f = find_form(arch, "DS_ADD_U32", "ENC_DS")?;
+            push_u32(out, f.match_bits_w0);
+            push_u32(out, u32::from(addr.0) | (u32::from(data.0) << 8));
+        }
+        AmdInst::DsReadTr16 { addr, dst, offset } => {
+            inst.check_cooperative(arch)?;
+            let form = find_form(arch, "DS_READ_B64_TR_B16", "ENC_DS")?;
+            push_u32(out, form.match_bits_w0 | u32::from(offset));
+            push_u32(out, u32::from(addr.0) | (u32::from(dst.0) << 24));
+        }
+        AmdInst::DsSingle {
+            write,
+            addr,
+            data,
+            offset,
+            ..
+        }
+        | AmdInst::Ds64 {
+            write,
+            addr,
+            data,
+            offset,
+        } => {
+            inst.check_cooperative(arch)?;
+            let f = find_form(
+                arch,
+                match (inst, write) {
+                    (AmdInst::DsSingle { bytes: 1, .. }, true) => "DS_WRITE_B8",
+                    (AmdInst::DsSingle { bytes: 1, .. }, false) => "DS_READ_U8",
+                    (AmdInst::DsSingle { bytes: 2, .. }, true) => "DS_WRITE_B16",
+                    (AmdInst::DsSingle { bytes: 2, .. }, false) => "DS_READ_U16",
+                    (AmdInst::DsSingle { .. }, true) => "DS_WRITE_B32",
+                    (AmdInst::DsSingle { .. }, false) => "DS_READ_B32",
+                    (_, true) => "DS_WRITE_B64",
+                    (_, false) => "DS_READ_B64",
+                },
+                "ENC_DS",
+            )?;
+            push_u32(out, f.match_bits_w0 | u32::from(offset));
+            push_u32(
+                out,
+                u32::from(addr.0) | (u32::from(data.0) << if write { 8 } else { 24 }),
+            );
+        }
+        AmdInst::Matrix { kind, acc, a, b } => {
+            inst.check_cooperative(arch)?;
+            let f = find_form(arch, kind.mnemonic(), "VOP3P_MFMA")?;
+            let src = |v: Vgpr| 256 + u32::from(v.0);
+            let fmt = kind.format_selector();
+            push_u32(out, f.match_bits_w0 | u32::from(acc.0) | fmt << 8);
+            push_u32(out, src(a) | (src(b) << 9) | (src(acc) << 18) | fmt << 29);
+        }
+        AmdInst::SBranchScc1(delta) => {
+            let form = find_form(arch, "S_CBRANCH_SCC1", "ENC_SOPP")?;
+            push_u32(out, form.match_bits_w0 | u32::from(delta as u16));
+        }
+        AmdInst::VF64 { op, dst, a, b } => {
+            inst.check_fp64(arch)?;
+            let form = find_form(arch, op.mnemonic(), "ENC_VOP3")?;
+            let src = |r: Vgpr| 256u32 + u32::from(r.0);
+            push_u32(out, form.match_bits_w0 | u32::from(dst.0));
+            push_u32(
+                out,
+                src(a) | (src(b) << 9) | (op.addend().map_or(0, src) << 18),
+            );
+        }
+        AmdInst::VLshrrevB32 { dst, shift, src } => {
+            encode_vop2(arch, "V_LSHRREV_B32", dst, shift, src, out)?
+        }
         AmdInst::SWaitCnt(wc) => {
-            if arch != AmdArch::Cdna3 {
+            if !arch.is_cdna() {
                 return Err(IsaError::UnsupportedForTarget {
                     arch,
                     instruction: "S_WAITCNT",
@@ -555,7 +661,7 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
         AmdInst::SLoad64 { dst, base, offset } => {
             let sdata = check_sgpr_pair(arch, dst)?;
             let mnem = match arch {
-                AmdArch::Cdna3 => "S_LOAD_DWORDX2",
+                AmdArch::Cdna3 | AmdArch::Cdna4 => "S_LOAD_DWORDX2",
                 AmdArch::Rdna4 => "S_LOAD_B64",
             };
             encode_smem(arch, mnem, sdata, base, offset, out)?;
@@ -563,10 +669,33 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
         AmdInst::SLoad128 { dst, base, offset } => {
             let sdata = check_sgpr_quad(arch, dst)?;
             let mnem = match arch {
-                AmdArch::Cdna3 => "S_LOAD_DWORDX4",
+                AmdArch::Cdna3 | AmdArch::Cdna4 => "S_LOAD_DWORDX4",
                 AmdArch::Rdna4 => "S_LOAD_B128",
             };
             encode_smem(arch, mnem, sdata, base, offset, out)?;
+        }
+        AmdInst::ExecMove { pair, restore } => {
+            let p = check_sgpr_pair(arch, pair)?;
+            let (dst, src) = if restore { (126, p) } else { (p, 126) };
+            let form = find_form(arch, "S_MOV_B64", "ENC_SOP1")?;
+            push_u32(
+                out,
+                form.match_bits_w0 | u32::from(src) | (u32::from(dst) << 16),
+            );
+        }
+        AmdInst::SetM0(reg) => {
+            inst.check_cooperative(arch)?;
+            let src = reg.map(ScalarSrc::Sgpr).unwrap_or(ScalarSrc::InlineInt(-1));
+            let (s0, _) = encode_scalar_src(arch, src)?;
+            let form = find_form(arch, "S_MOV_B32", "ENC_SOP1")?;
+            push_u32(out, form.match_bits_w0 | (124 << 16) | u32::from(s0));
+        }
+        AmdInst::GlobalLoadLdsX4 { vaddr, saddr } => {
+            inst.check_cooperative(arch)?;
+            let sa = check_sgpr_pair(arch, saddr)?;
+            let form = find_form(arch, "GLOBAL_LOAD_LDS_DWORDX4", "ENC_FLAT_GLBL")?;
+            push_u32(out, form.match_bits_w0);
+            push_u32(out, u32::from(vaddr.0) | (u32::from(sa) << 16));
         }
         AmdInst::SMovB32 { dst, src } => {
             let d = check_sgpr(arch, dst)?;
@@ -580,14 +709,14 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
         }
         AmdInst::SAddU32 { dst, lhs, rhs } => {
             let mnem = match arch {
-                AmdArch::Cdna3 => "S_ADD_U32",
+                AmdArch::Cdna3 | AmdArch::Cdna4 => "S_ADD_U32",
                 AmdArch::Rdna4 => "S_ADD_CO_U32",
             };
             encode_sop2(arch, mnem, dst, lhs, rhs, out)?;
         }
         AmdInst::SAddcU32 { dst, lhs, rhs } => {
             let mnem = match arch {
-                AmdArch::Cdna3 => "S_ADDC_U32",
+                AmdArch::Cdna3 | AmdArch::Cdna4 => "S_ADDC_U32",
                 AmdArch::Rdna4 => "S_ADD_CO_CI_U32",
             };
             encode_sop2(arch, mnem, dst, lhs, rhs, out)?;
@@ -607,6 +736,14 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
         AmdInst::SMulI32 { dst, lhs, rhs } => {
             encode_sop2(arch, "S_MUL_I32", dst, lhs, rhs, out)?;
         }
+        AmdInst::VUnary { op, dst, src } => {
+            op.check(arch, dst, src)?;
+            let form = find_form(arch, op.mnemonic(), "ENC_VOP1")?;
+            push_u32(
+                out,
+                form.match_bits_w0 | 256 | u32::from(src.0) | (u32::from(dst.0) << 17),
+            );
+        }
         AmdInst::VMovB32 { dst, src } => {
             let (s0, lit) = encode_vec_src(arch, src)?;
             let form = find_form(arch, "V_MOV_B32", "ENC_VOP1")?;
@@ -618,10 +755,59 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
         }
         AmdInst::VAddU32 { dst, lhs, rhs } => {
             let mnem = match arch {
-                AmdArch::Cdna3 => "V_ADD_U32",
+                AmdArch::Cdna3 | AmdArch::Cdna4 => "V_ADD_U32",
                 AmdArch::Rdna4 => "V_ADD_NC_U32",
             };
             encode_vop2(arch, mnem, dst, lhs, rhs, out)?;
+        }
+        AmdInst::VSubU32 { dst, lhs, rhs } => encode_vop2(arch, "V_SUB_U32", dst, lhs, rhs, out)?,
+        AmdInst::VMulF32 { dst, lhs, rhs } => encode_vop2(arch, "V_MUL_F32", dst, lhs, rhs, out)?,
+        AmdInst::PermlaneSwap {
+            dst,
+            src,
+            half_wave,
+        } => {
+            inst.check_cooperative(arch)?;
+            let name = if half_wave {
+                "V_PERMLANE32_SWAP_B32"
+            } else {
+                "V_PERMLANE16_SWAP_B32"
+            };
+            let f = find_form(arch, name, "ENC_VOP1")?;
+            push_u32(
+                out,
+                f.match_bits_w0 | (u32::from(dst.0) << 17) | 256 | u32::from(src.0),
+            );
+        }
+        AmdInst::DppAdd { reg, perm } => {
+            inst.check_cooperative(arch)?;
+            let f = find_form(arch, "V_ADD_U32", "VOP2_VOP_DPP")?;
+            let r = u32::from(reg.0);
+            push_u32(out, f.match_bits_w0 | (r << 17) | (r << 9));
+            push_u32(out, 0xff00_0000 | (perm.control() << 8) | r);
+        }
+        AmdInst::PackedF32 { op, dst, a, b } => {
+            inst.check_cooperative(arch)?;
+            let f = find_form(arch, op.mnemonic(), "ENC_VOP3P")?;
+            let src = |r: Vgpr| 256u32 + u32::from(r.0);
+            push_u32(out, f.match_bits_w0 | 0x4000 | u32::from(dst.0));
+            push_u32(
+                out,
+                0x1800_0000 | src(a) | (src(b) << 9) | (op.addend().map_or(0, src) << 18),
+            );
+        }
+        AmdInst::VDot4U8 { dst, a, b, c } => {
+            let f = find_form(arch, "V_DOT4_U32_U8", "ENC_VOP3P")?;
+            let src = |r: Vgpr| 256u32 + u32::from(r.0);
+            // OP_SEL_HI defaults to 111 on packed instructions.
+            push_u32(out, f.match_bits_w0 | 0x4000 | u32::from(dst.0));
+            push_u32(out, 0x1800_0000 | src(a) | (src(b) << 9) | (src(c) << 18));
+        }
+        AmdInst::VFmaF32 { dst, a, b, c } => {
+            let f = find_form(arch, "V_FMA_F32", "ENC_VOP3")?;
+            let src = |r: Vgpr| 256u32 + u32::from(r.0);
+            push_u32(out, f.match_bits_w0 | u32::from(dst.0));
+            push_u32(out, src(a) | (src(b) << 9) | (src(c) << 18));
         }
         AmdInst::VAddF32 { dst, lhs, rhs } => {
             encode_vop2(arch, "V_ADD_F32", dst, lhs, rhs, out)?;
@@ -637,6 +823,20 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
         }
         AmdInst::VXorB32 { dst, lhs, rhs } => {
             encode_vop2(arch, "V_XOR_B32", dst, lhs, rhs, out)?;
+        }
+        AmdInst::VCmpLt {
+            lhs,
+            rhs,
+            signed,
+            mask,
+        } => {
+            let m = match (signed, mask) {
+                (true, true) => "V_CMPX_LT_I32",
+                (false, true) => "V_CMPX_LT_U32",
+                (true, false) => "V_CMP_LT_I32",
+                (false, false) => "V_CMP_LT_U32",
+            };
+            encode_vopc(arch, m, lhs, rhs, out)?;
         }
         AmdInst::VCmpEqU32 { lhs, rhs } => {
             encode_vopc(arch, "V_CMP_EQ_U32", lhs, rhs, out)?;
@@ -657,6 +857,24 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
             )?;
             encode_vop2(arch, "V_CNDMASK_B32", dst, false_src, true_src, out)?;
         }
+        AmdInst::VTernary { op, dst, src } => {
+            let name = op.mnemonic();
+            let form = find_form(arch, name, "ENC_VOP3")?;
+            check_valu_constant_bus(arch, name, &src, false)?;
+            let mut word = 0;
+            for (i, operand) in src.into_iter().enumerate() {
+                let (bits, literal) = encode_vec_src(arch, operand)?;
+                if literal.is_some() {
+                    return Err(IsaError::LiteralNotAllowed {
+                        instruction: name,
+                        operand: ["src0", "src1", "src2"][i],
+                    });
+                }
+                word |= u32::from(bits) << (9 * i);
+            }
+            push_u32(out, form.match_bits_w0 | u32::from(dst.0));
+            push_u32(out, word);
+        }
         AmdInst::VMulLoU32 { dst, lhs, rhs } => {
             if lhs.literal_value().is_some() {
                 return Err(IsaError::LiteralNotAllowed {
@@ -674,7 +892,7 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
             let (s0, _) = encode_vec_src(arch, lhs)?;
             let (s1, _) = encode_vec_src(arch, rhs)?;
             let src2 = match arch {
-                AmdArch::Cdna3 => 0u32,
+                AmdArch::Cdna3 | AmdArch::Cdna4 => 0u32,
                 AmdArch::Rdna4 => u32::from(SRC_INLINE_ZERO),
             };
             let form = find_form(arch, "V_MUL_LO_U32", "ENC_VOP3")?;
@@ -694,7 +912,7 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
             let (s1, _) = encode_scalar_src(arch, lane)?;
             let s0 = 256u32 + u32::from(src.0);
             let src2 = match arch {
-                AmdArch::Cdna3 => 0u32,
+                AmdArch::Cdna3 | AmdArch::Cdna4 => 0u32,
                 AmdArch::Rdna4 => u32::from(SRC_INLINE_ZERO),
             };
             let form = find_form(arch, "V_READLANE_B32", "ENC_VOP3")?;
@@ -710,7 +928,7 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
             offset,
         } => {
             let enc = match arch {
-                AmdArch::Cdna3 => "ENC_DS",
+                AmdArch::Cdna3 | AmdArch::Cdna4 => "ENC_DS",
                 AmdArch::Rdna4 => "ENC_VDS",
             };
             let form = find_form(arch, "DS_BPERMUTE_B32", enc)?;
@@ -719,15 +937,57 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
             push_u32(out, w0);
             push_u32(out, w1);
         }
-        AmdInst::GlobalLoadU32 {
+        AmdInst::GlobalAtomic {
+            op,
+            dst,
+            vaddr,
+            data,
+            saddr,
+        } => {
+            let form = find_form(arch, op.mnemonic(), "ENC_FLAT_GLBL")?;
+            let sa = check_sgpr_pair(arch, saddr)?;
+            op.check_data(data)?;
+            if op.wide() {
+                op.check_data(dst)?;
+            }
+            push_u32(out, form.match_bits_w0 | (1 << 16));
+            push_u32(out, u32::from_le_bytes([vaddr.0, data.0, sa, dst.0]));
+        }
+        AmdInst::GlobalLoadU32x2 {
+            dst,
+            vaddr,
+            saddr,
+            offset,
+        }
+        | AmdInst::GlobalLoadU32x4 {
+            dst,
+            vaddr,
+            saddr,
+            offset,
+        }
+        | AmdInst::GlobalLoadU8 {
+            dst,
+            vaddr,
+            saddr,
+            offset,
+        }
+        | AmdInst::GlobalLoadU16 {
+            dst,
+            vaddr,
+            saddr,
+            offset,
+        }
+        | AmdInst::GlobalLoadU32 {
             dst,
             vaddr,
             saddr,
             offset,
         } => {
+            inst.check_global_tuple(arch)?;
             let sa = check_sgpr_pair(arch, saddr)?;
+            let width = inst.global_dwords();
             match arch {
-                AmdArch::Cdna3 => {
+                AmdArch::Cdna3 | AmdArch::Cdna4 => {
                     if !(-4096..=4095).contains(&offset) {
                         return Err(IsaError::OperandOutOfRange {
                             field: "global_offset",
@@ -736,7 +996,21 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
                             max: 4095,
                         });
                     }
-                    let form = find_form(arch, "GLOBAL_LOAD_DWORD", "ENC_FLAT_GLBL")?;
+                    let form = find_form(
+                        arch,
+                        if matches!(inst, AmdInst::GlobalLoadU8 { .. }) {
+                            "GLOBAL_LOAD_UBYTE"
+                        } else if matches!(inst, AmdInst::GlobalLoadU16 { .. }) {
+                            "GLOBAL_LOAD_USHORT"
+                        } else if width == 2 {
+                            "GLOBAL_LOAD_DWORDX2"
+                        } else if width == 4 {
+                            "GLOBAL_LOAD_DWORDX4"
+                        } else {
+                            "GLOBAL_LOAD_DWORD"
+                        },
+                        "ENC_FLAT_GLBL",
+                    )?;
                     let w0 = form.match_bits_w0 | ((offset as u32) & 0x1fff);
                     let w1 = u32::from(vaddr.0) | (u32::from(sa) << 16) | (u32::from(dst.0) << 24);
                     push_u32(out, w0);
@@ -761,15 +1035,41 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
                 }
             }
         }
-        AmdInst::GlobalStoreU32 {
+        AmdInst::GlobalStoreU32x2 {
+            data,
+            vaddr,
+            saddr,
+            offset,
+        }
+        | AmdInst::GlobalStoreU32x4 {
+            data,
+            vaddr,
+            saddr,
+            offset,
+        }
+        | AmdInst::GlobalStoreU8 {
+            vaddr,
+            data,
+            saddr,
+            offset,
+        }
+        | AmdInst::GlobalStoreU16 {
+            vaddr,
+            data,
+            saddr,
+            offset,
+        }
+        | AmdInst::GlobalStoreU32 {
             vaddr,
             data,
             saddr,
             offset,
         } => {
+            inst.check_global_tuple(arch)?;
+            let width = inst.global_dwords();
             let sa = check_sgpr_pair(arch, saddr)?;
             match arch {
-                AmdArch::Cdna3 => {
+                AmdArch::Cdna3 | AmdArch::Cdna4 => {
                     if !(-4096..=4095).contains(&offset) {
                         return Err(IsaError::OperandOutOfRange {
                             field: "global_offset",
@@ -778,7 +1078,21 @@ pub fn encode_inst(arch: AmdArch, inst: AmdInst, out: &mut Vec<u8>) -> Result<()
                             max: 4095,
                         });
                     }
-                    let form = find_form(arch, "GLOBAL_STORE_DWORD", "ENC_FLAT_GLBL")?;
+                    let form = find_form(
+                        arch,
+                        if matches!(inst, AmdInst::GlobalStoreU8 { .. }) {
+                            "GLOBAL_STORE_BYTE"
+                        } else if matches!(inst, AmdInst::GlobalStoreU16 { .. }) {
+                            "GLOBAL_STORE_SHORT"
+                        } else if width == 2 {
+                            "GLOBAL_STORE_DWORDX2"
+                        } else if width == 4 {
+                            "GLOBAL_STORE_DWORDX4"
+                        } else {
+                            "GLOBAL_STORE_DWORD"
+                        },
+                        "ENC_FLAT_GLBL",
+                    )?;
                     let w0 = form.match_bits_w0 | ((offset as u32) & 0x1fff);
                     let w1 = u32::from(vaddr.0) | (u32::from(data.0) << 8) | (u32::from(sa) << 16);
                     push_u32(out, w0);
@@ -840,7 +1154,7 @@ pub fn decode_inst(
     // Match against all non-literal admitted FormSpecs (most-specific mask first for determinism).
     let mut matched: Option<&'static FormSpec> = None;
     for form in arch.admitted_forms() {
-        if form.has_literal {
+        if form.has_literal && form.encoding != "SOPK_INST_LITERAL" {
             continue;
         }
         if (w0 & form.match_mask_w0) == form.match_bits_w0 {
@@ -863,6 +1177,89 @@ pub fn decode_inst(
     };
 
     match form.encoding {
+        "SOPK_INST_LITERAL" => {
+            let mode = read_u32(arch, bytes, offset, 1)?;
+            if w0 != (form.match_bits_w0 | 0x881) || mode > 2 {
+                return Err(IsaError::ReservedBitsSet {
+                    arch,
+                    offset,
+                    encoding: "S_SETREG_IMM32_B32",
+                });
+            }
+            Ok((AmdInst::SetRound64(mode as u8), 8))
+        }
+        "ENC_VOP3P" => {
+            let w1 = read_u32(arch, bytes, offset, 1)?;
+            if (w0 & 0xff00) != 0x4000 || w1 & 0xf800_0000 != 0x1800_0000 {
+                return Err(IsaError::ReservedBitsSet {
+                    arch,
+                    offset,
+                    encoding: "ENC_VOP3P",
+                });
+            }
+            let reg = |shift: u32| {
+                let raw = ((w1 >> shift) & 0x1ff) as u16;
+                if raw < 256 {
+                    return Err(IsaError::InvalidOperandEncoding {
+                        arch,
+                        offset,
+                        field: "VOP3P VGPR",
+                        raw,
+                    });
+                }
+                Ok(Vgpr(raw as u8))
+            };
+            let (dst, a, b) = (Vgpr(w0 as u8), reg(0)?, reg(9)?);
+            if form.mnemonic == "V_DOT4_U32_U8" {
+                return Ok((
+                    AmdInst::VDot4U8 {
+                        dst,
+                        a,
+                        b,
+                        c: reg(18)?,
+                    },
+                    8,
+                ));
+            }
+            let op = match form.mnemonic {
+                "V_PK_FMA_F32" => crate::PackedF32Op::Fma(reg(18)?),
+                "V_PK_ADD_F32" if (w1 >> 18) & 511 == 0 => crate::PackedF32Op::Add,
+                "V_PK_MUL_F32" if (w1 >> 18) & 511 == 0 => crate::PackedF32Op::Mul,
+                _ => {
+                    return Err(IsaError::ReservedBitsSet {
+                        arch,
+                        offset,
+                        encoding: "ENC_VOP3P",
+                    });
+                }
+            };
+            let inst = AmdInst::PackedF32 { op, dst, a, b };
+            inst.check_cooperative(arch)?;
+            Ok((inst, 8))
+        }
+        "VOP3P_MFMA" => {
+            let w1 = read_u32(arch, bytes, offset, 1)?;
+            let bad = || IsaError::ReservedBitsSet {
+                arch,
+                offset,
+                encoding: form.encoding,
+            };
+            let kind = crate::Mfma::ALL
+                .into_iter()
+                .find(|k| k.mnemonic() == form.mnemonic && k.format_selector() == (w0 >> 8) & 7)
+                .ok_or_else(bad)?;
+            let inst = AmdInst::Matrix {
+                kind,
+                acc: Vgpr(w0 as u8),
+                a: Vgpr(w1 as u8),
+                b: Vgpr((w1 >> 9) as u8),
+            };
+            // Reject AGPRs, alternate C, broadcast and lane-group modifiers.
+            if encode_program(arch, &[inst])? != bytes[..8] {
+                return Err(bad());
+            }
+            Ok((inst, 8))
+        }
         "ENC_SOPP" => {
             let simm16 = (w0 & 0xffff) as u16;
             let inst = match form.mnemonic {
@@ -876,6 +1273,8 @@ pub fn decode_inst(
                     }
                     AmdInst::SEndpgm
                 }
+                "S_BARRIER" if simm16 == 0 => AmdInst::SBarrier,
+                "S_CBRANCH_SCC1" => AmdInst::SBranchScc1(simm16 as i16),
                 "S_NOP" => {
                     if simm16 > 15 {
                         return Err(IsaError::ReservedBitsSet {
@@ -888,7 +1287,9 @@ pub fn decode_inst(
                         count: simm16 as u8,
                     }
                 }
-                "S_WAITCNT" => AmdInst::SWaitCnt(Cdna3WaitCnt::decode_simm16(simm16, offset)?),
+                "S_WAITCNT" => {
+                    AmdInst::SWaitCnt(Cdna3WaitCnt::decode_for_arch(arch, simm16, offset)?)
+                }
                 "S_WAIT_LOADCNT" => {
                     if simm16 > 63 {
                         return Err(IsaError::ReservedBitsSet {
@@ -943,6 +1344,30 @@ pub fn decode_inst(
         "ENC_SOP1" => {
             let s0_raw = (w0 & 0xff) as u8;
             let dst_raw = ((w0 >> 16) & 0x7f) as u8;
+            if form.mnemonic == "S_MOV_B64" {
+                let (reg, restore) = match (dst_raw, s0_raw) {
+                    (126, r) => (r, true),
+                    (r, 126) => (r, false),
+                    _ => {
+                        return Err(IsaError::InvalidOperandEncoding {
+                            arch,
+                            offset,
+                            field: "EXEC pair",
+                            raw: u16::from(dst_raw),
+                        });
+                    }
+                };
+                let pair = SgprPair(check_sgpr_pair(arch, SgprPair(reg))?);
+                return Ok((AmdInst::ExecMove { pair, restore }, 4));
+            }
+            if arch == AmdArch::Cdna4 && dst_raw == 124 && form.mnemonic == "S_MOV_B32" {
+                let reg = if s0_raw == 193 {
+                    None
+                } else {
+                    Some(Sgpr(check_sgpr(arch, Sgpr(s0_raw))?))
+                };
+                return Ok((AmdInst::SetM0(reg), 4));
+            }
             let dst = Sgpr(check_sgpr(arch, Sgpr(dst_raw))?);
             let (lit, len) = if s0_raw == SRC_LITERAL {
                 if !has_literal_form(arch, form.mnemonic, "SOP1_INST_LITERAL") {
@@ -1015,14 +1440,14 @@ pub fn decode_inst(
             let sdata_raw = ((w0 >> 6) & 0x7f) as u8;
             let base = SgprPair(check_sgpr_pair(arch, SgprPair(sbase_raw))?);
             let off_val = match arch {
-                AmdArch::Cdna3 => {
+                AmdArch::Cdna3 | AmdArch::Cdna4 => {
                     // Require IMM=1 (bit 17), SOFFSET_EN=0 (bit 14), NV=0 (bit 15), GLC=0 (bit 16), bit 13=0
                     let ctrl = (w0 >> 13) & 0x1f;
                     if ctrl != 0x10 {
                         return Err(IsaError::ReservedBitsSet {
                             arch,
                             offset,
-                            encoding: "ENC_SMEM(CDNA3)",
+                            encoding: "ENC_SMEM(CDNA)",
                         });
                     }
                     // High bits [31:20] of w1 (including SOFFSET) must be 0 in immediate mode.
@@ -1030,7 +1455,7 @@ pub fn decode_inst(
                         return Err(IsaError::ReservedBitsSet {
                             arch,
                             offset,
-                            encoding: "ENC_SMEM(CDNA3/w1)",
+                            encoding: "ENC_SMEM(CDNA/w1)",
                         });
                     }
                     (w1 & 0x000f_ffff) as i32
@@ -1102,12 +1527,61 @@ pub fn decode_inst(
             let src = decode_vec_src(arch, offset, "SRC0", s0_raw, lit)?;
             match form.mnemonic {
                 "V_MOV_B32" => Ok((AmdInst::VMovB32 { dst, src }, len)),
-                _ => Err(IsaError::UnknownOpcode {
-                    arch,
-                    offset,
-                    word0: w0,
-                }),
+                "V_PERMLANE16_SWAP_B32" | "V_PERMLANE32_SWAP_B32" => {
+                    let VecSrc::Vgpr(src) = src else {
+                        return Err(IsaError::InvalidOperandEncoding {
+                            arch,
+                            offset,
+                            field: "SRC0",
+                            raw: s0_raw,
+                        });
+                    };
+                    let inst = AmdInst::PermlaneSwap {
+                        dst,
+                        src,
+                        half_wave: form.mnemonic == "V_PERMLANE32_SWAP_B32",
+                    };
+                    inst.check_cooperative(arch)?;
+                    Ok((inst, len))
+                }
+                name => {
+                    let op = crate::UnaryOp::ALL
+                        .into_iter()
+                        .find(|x| x.mnemonic() == name)
+                        .ok_or(IsaError::UnknownOpcode {
+                            arch,
+                            offset,
+                            word0: w0,
+                        })?;
+                    let VecSrc::Vgpr(src) = src else {
+                        return Err(IsaError::InvalidOperandEncoding {
+                            arch,
+                            offset,
+                            field: "SRC0",
+                            raw: s0_raw,
+                        });
+                    };
+                    op.check(arch, dst, src)?;
+                    Ok((AmdInst::VUnary { op, dst, src }, len))
+                }
             }
+        }
+        "VOP2_VOP_DPP" => {
+            let w1 = read_u32(arch, bytes, offset, 1)?;
+            let reg = Vgpr((w0 >> 17) as u8);
+            let bad = || IsaError::ReservedBitsSet {
+                arch,
+                offset,
+                encoding: "VOP2_VOP_DPP",
+            };
+            if (w0 >> 9) as u8 != reg.0 || w1 as u8 != reg.0 || w1 >> 24 != 0xff {
+                return Err(bad());
+            }
+            let perm = crate::DppSum::ALL
+                .into_iter()
+                .find(|p| p.control() == (w1 >> 8) & 0xffff)
+                .ok_or_else(bad)?;
+            Ok((AmdInst::DppAdd { reg, perm }, 8))
         }
         "ENC_VOP2" => {
             let s0_raw = (w0 & 0x1ff) as u16;
@@ -1133,10 +1607,25 @@ pub fn decode_inst(
                     lhs,
                     rhs: vsrc1,
                 },
+                "V_MUL_F32" => AmdInst::VMulF32 {
+                    dst,
+                    lhs,
+                    rhs: vsrc1,
+                },
+                "V_SUB_U32" => AmdInst::VSubU32 {
+                    dst,
+                    lhs,
+                    rhs: vsrc1,
+                },
                 "V_ADD_F32" => AmdInst::VAddF32 {
                     dst,
                     lhs,
                     rhs: vsrc1,
+                },
+                "V_LSHRREV_B32" => AmdInst::VLshrrevB32 {
+                    dst,
+                    shift: lhs,
+                    src: vsrc1,
                 },
                 "V_LSHLREV_B32" => AmdInst::VLshlrevB32 {
                     dst,
@@ -1199,6 +1688,14 @@ pub fn decode_inst(
             };
             let lhs = decode_vec_src(arch, offset, "SRC0", s0_raw, lit)?;
             let inst = match form.mnemonic {
+                m @ ("V_CMPX_LT_I32" | "V_CMPX_LT_U32" | "V_CMP_LT_I32" | "V_CMP_LT_U32") => {
+                    AmdInst::VCmpLt {
+                        lhs,
+                        rhs: vsrc1,
+                        signed: m.ends_with("I32"),
+                        mask: m.starts_with("V_CMPX"),
+                    }
+                }
                 "V_CMP_EQ_U32" => AmdInst::VCmpEqU32 { lhs, rhs: vsrc1 },
                 "V_CMP_NE_U32" => AmdInst::VCmpNeU32 { lhs, rhs: vsrc1 },
                 _ => {
@@ -1225,10 +1722,29 @@ pub fn decode_inst(
             let s1_raw = ((w1 >> 9) & 0x1ff) as u16;
             let s2_raw = ((w1 >> 18) & 0x1ff) as u16;
             let expected_s2 = match arch {
-                AmdArch::Cdna3 => 0u16,
+                AmdArch::Cdna3 | AmdArch::Cdna4 => 0u16,
                 AmdArch::Rdna4 => SRC_INLINE_ZERO,
             };
-            if s2_raw != expected_s2 {
+            if let Some(op) = crate::TernaryOp::ALL
+                .into_iter()
+                .find(|op| op.mnemonic() == form.mnemonic)
+            {
+                let src = [
+                    decode_vec_src(arch, offset, "SRC0", s0_raw, None)?,
+                    decode_vec_src(arch, offset, "SRC1", s1_raw, None)?,
+                    decode_vec_src(arch, offset, "SRC2", s2_raw, None)?,
+                ];
+                check_valu_constant_bus(arch, op.mnemonic(), &src, false)?;
+                return Ok((
+                    AmdInst::VTernary {
+                        op,
+                        dst: Vgpr(w0 as u8),
+                        src,
+                    },
+                    8,
+                ));
+            }
+            if !matches!(form.mnemonic, "V_FMA_F64" | "V_FMA_F32") && s2_raw != expected_s2 {
                 return Err(IsaError::ReservedBitsSet {
                     arch,
                     offset,
@@ -1237,6 +1753,53 @@ pub fn decode_inst(
             }
             let vdst_raw = (w0 & 0xff) as u8;
             let inst = match form.mnemonic {
+                "V_FMA_F32" => {
+                    let vr = |raw: u16| {
+                        if raw >= 256 {
+                            Ok(Vgpr(raw as u8))
+                        } else {
+                            Err(IsaError::InvalidOperandEncoding {
+                                arch,
+                                offset,
+                                field: "FP32 VGPR",
+                                raw,
+                            })
+                        }
+                    };
+                    AmdInst::VFmaF32 {
+                        dst: Vgpr(vdst_raw),
+                        a: vr(s0_raw)?,
+                        b: vr(s1_raw)?,
+                        c: vr(s2_raw)?,
+                    }
+                }
+                "V_ADD_F64" | "V_MUL_F64" | "V_FMA_F64" => {
+                    let vr = |raw: u16| {
+                        if raw >= 256 {
+                            Ok(Vgpr(raw as u8))
+                        } else {
+                            Err(IsaError::InvalidOperandEncoding {
+                                arch,
+                                offset,
+                                field: "FP64 pair",
+                                raw,
+                            })
+                        }
+                    };
+                    let op = match form.mnemonic {
+                        "V_ADD_F64" => Fp64Op::Add,
+                        "V_MUL_F64" => Fp64Op::Mul,
+                        _ => Fp64Op::Fma(vr(s2_raw)?),
+                    };
+                    let f = AmdInst::VF64 {
+                        op,
+                        dst: Vgpr(vdst_raw),
+                        a: vr(s0_raw)?,
+                        b: vr(s1_raw)?,
+                    };
+                    f.check_fp64(arch)?;
+                    f
+                }
                 "V_MUL_LO_U32" => {
                     let lhs = decode_vec_src(arch, offset, "SRC0", s0_raw, None)?;
                     let rhs = decode_vec_src(arch, offset, "SRC1", s1_raw, None)?;
@@ -1286,8 +1849,8 @@ pub fn decode_inst(
             let w1 = read_u32(arch, bytes, offset, 1)?;
             // Check GDS/ACC bits in w0 and unused DATA1 in w1[23:16].
             let reserved_w0 = match arch {
-                AmdArch::Cdna3 => 0x0201_0000, // ACC (25) | GDS (16)
-                AmdArch::Rdna4 => 0x0003_0000, // bits [17:16]
+                AmdArch::Cdna3 | AmdArch::Cdna4 => 0x0201_0000, // ACC (25) | GDS (16)
+                AmdArch::Rdna4 => 0x0003_0000,                  // bits [17:16]
             };
             if (w0 & reserved_w0) != 0 || (w1 & 0x00ff_0000) != 0 {
                 return Err(IsaError::ReservedBitsSet {
@@ -1301,6 +1864,74 @@ pub fn decode_inst(
             let data = Vgpr(((w1 >> 8) & 0xff) as u8);
             let dst = Vgpr(((w1 >> 24) & 0xff) as u8);
             match form.mnemonic {
+                "DS_ADD_U32" | "DS_ADD_RTN_U32" | "DS_WRXCHG_RTN_B32" | "DS_INC_RTN_U32"
+                | "DS_OR_RTN_B32" => {
+                    let returning = form.mnemonic != "DS_ADD_U32";
+                    if (!returning && dst.0 != 0) || ds_off != 0 {
+                        return Err(IsaError::ReservedBitsSet {
+                            arch,
+                            offset,
+                            encoding: form.encoding,
+                        });
+                    }
+                    use crate::LdsAtomic as Op;
+                    let inst = if let Some(op) = [Op::Increment, Op::Exchange, Op::Or]
+                        .into_iter()
+                        .find(|op| op.mnemonic() == form.mnemonic)
+                    {
+                        AmdInst::DsAtomic {
+                            op,
+                            dst,
+                            addr,
+                            data,
+                        }
+                    } else if returning {
+                        AmdInst::DsAddReturn { dst, addr, data }
+                    } else {
+                        AmdInst::DsAdd { addr, data }
+                    };
+                    inst.check_cooperative(arch)?;
+                    Ok((inst, 8))
+                }
+                "DS_READ_U8" | "DS_READ_U16" | "DS_WRITE_B8" | "DS_WRITE_B16" | "DS_READ_B32"
+                | "DS_WRITE_B32" | "DS_READ_B64" | "DS_WRITE_B64" | "DS_READ_B64_TR_B16" => {
+                    let write = form.mnemonic.starts_with("DS_WRITE_");
+                    if (if write { dst } else { data }).0 != 0 {
+                        return Err(IsaError::ReservedBitsSet {
+                            arch,
+                            offset,
+                            encoding: form.encoding,
+                        });
+                    }
+                    let inst = if form.mnemonic == "DS_READ_B64_TR_B16" {
+                        AmdInst::DsReadTr16 {
+                            addr,
+                            dst,
+                            offset: ds_off,
+                        }
+                    } else if !form.mnemonic.ends_with("B64") {
+                        AmdInst::DsSingle {
+                            bytes: match form.mnemonic {
+                                "DS_READ_U8" | "DS_WRITE_B8" => 1,
+                                "DS_READ_U16" | "DS_WRITE_B16" => 2,
+                                _ => 4,
+                            },
+                            write,
+                            addr,
+                            data: if write { data } else { dst },
+                            offset: ds_off,
+                        }
+                    } else {
+                        AmdInst::Ds64 {
+                            write,
+                            addr,
+                            data: if write { data } else { dst },
+                            offset: ds_off,
+                        }
+                    };
+                    inst.check_cooperative(arch)?;
+                    Ok((inst, 8))
+                }
                 "DS_BPERMUTE_B32" => Ok((
                     AmdInst::DsBpermuteB32 {
                         dst,
@@ -1319,8 +1950,14 @@ pub fn decode_inst(
         }
         "ENC_FLAT_GLBL" => {
             let w1 = read_u32(arch, bytes, offset, 1)?;
-            // Check SVE=0 (13), SC0=0 (16), NT=0 (17), SC1=0 (25), ACC=0 (w1 bit 23), high saddr bit=0
-            if (w0 & 0x0203_2000) != 0 || (w1 & 0x0080_0000) != 0 {
+            // Check SVE=0 (13), SC0=1 for returning atomics only (16), NT=0 (17), SC1=0 (25), ACC=0 (w1 bit 23), high saddr bit=0
+            let atomic = crate::GlobalAtomicOp::ALL
+                .into_iter()
+                .find(|op| op.mnemonic() == form.mnemonic);
+            if (w0 & 0x0203_2000) != (u32::from(atomic.is_some()) << 16)
+                || (atomic.is_some() && w0 & 0x1fff != 0)
+                || (w1 & 0x0080_0000) != 0
+            {
                 return Err(IsaError::ReservedBitsSet {
                     arch,
                     offset,
@@ -1334,7 +1971,34 @@ pub fn decode_inst(
             let vdst_raw = ((w1 >> 24) & 0xff) as u8;
             let saddr = SgprPair(check_sgpr_pair(arch, SgprPair(saddr_raw))?);
             let inst = match form.mnemonic {
-                "GLOBAL_LOAD_DWORD" => {
+                _ if let Some(op) = atomic => {
+                    op.check_data(Vgpr(data_raw))?;
+                    if op.wide() {
+                        op.check_data(Vgpr(vdst_raw))?;
+                    }
+                    AmdInst::GlobalAtomic {
+                        op,
+                        dst: Vgpr(vdst_raw),
+                        vaddr,
+                        data: Vgpr(data_raw),
+                        saddr,
+                    }
+                }
+                "GLOBAL_LOAD_LDS_DWORDX4" => {
+                    if off_val != 0 || data_raw != 0 || vdst_raw != 0 {
+                        return Err(IsaError::ReservedBitsSet {
+                            arch,
+                            offset,
+                            encoding: "GLOBAL_LOAD_LDS_DWORDX4",
+                        });
+                    }
+                    AmdInst::GlobalLoadLdsX4 { vaddr, saddr }
+                }
+                "GLOBAL_LOAD_UBYTE"
+                | "GLOBAL_LOAD_USHORT"
+                | "GLOBAL_LOAD_DWORD"
+                | "GLOBAL_LOAD_DWORDX2"
+                | "GLOBAL_LOAD_DWORDX4" => {
                     if data_raw != 0 {
                         return Err(IsaError::ReservedBitsSet {
                             arch,
@@ -1342,14 +2006,48 @@ pub fn decode_inst(
                             encoding: "ENC_FLAT_GLBL(LOAD/DATA)",
                         });
                     }
-                    AmdInst::GlobalLoadU32 {
-                        dst: Vgpr(vdst_raw),
-                        vaddr,
-                        saddr,
-                        offset: off_val,
+                    if form.mnemonic == "GLOBAL_LOAD_UBYTE" {
+                        AmdInst::GlobalLoadU8 {
+                            dst: Vgpr(vdst_raw),
+                            vaddr,
+                            saddr,
+                            offset: off_val,
+                        }
+                    } else if form.mnemonic == "GLOBAL_LOAD_USHORT" {
+                        AmdInst::GlobalLoadU16 {
+                            dst: Vgpr(vdst_raw),
+                            vaddr,
+                            saddr,
+                            offset: off_val,
+                        }
+                    } else if form.mnemonic == "GLOBAL_LOAD_DWORDX2" {
+                        AmdInst::GlobalLoadU32x2 {
+                            dst: Vgpr(vdst_raw),
+                            vaddr,
+                            saddr,
+                            offset: off_val,
+                        }
+                    } else if form.mnemonic == "GLOBAL_LOAD_DWORDX4" {
+                        AmdInst::GlobalLoadU32x4 {
+                            dst: Vgpr(vdst_raw),
+                            vaddr,
+                            saddr,
+                            offset: off_val,
+                        }
+                    } else {
+                        AmdInst::GlobalLoadU32 {
+                            dst: Vgpr(vdst_raw),
+                            vaddr,
+                            saddr,
+                            offset: off_val,
+                        }
                     }
                 }
-                "GLOBAL_STORE_DWORD" => {
+                "GLOBAL_STORE_BYTE"
+                | "GLOBAL_STORE_SHORT"
+                | "GLOBAL_STORE_DWORD"
+                | "GLOBAL_STORE_DWORDX2"
+                | "GLOBAL_STORE_DWORDX4" => {
                     if vdst_raw != 0 {
                         return Err(IsaError::ReservedBitsSet {
                             arch,
@@ -1357,11 +2055,41 @@ pub fn decode_inst(
                             encoding: "ENC_FLAT_GLBL(STORE/VDST)",
                         });
                     }
-                    AmdInst::GlobalStoreU32 {
-                        vaddr,
-                        data: Vgpr(data_raw),
-                        saddr,
-                        offset: off_val,
+                    if form.mnemonic == "GLOBAL_STORE_BYTE" {
+                        AmdInst::GlobalStoreU8 {
+                            data: Vgpr(data_raw),
+                            vaddr,
+                            saddr,
+                            offset: off_val,
+                        }
+                    } else if form.mnemonic == "GLOBAL_STORE_SHORT" {
+                        AmdInst::GlobalStoreU16 {
+                            data: Vgpr(data_raw),
+                            vaddr,
+                            saddr,
+                            offset: off_val,
+                        }
+                    } else if form.mnemonic == "GLOBAL_STORE_DWORDX2" {
+                        AmdInst::GlobalStoreU32x2 {
+                            data: Vgpr(data_raw),
+                            vaddr,
+                            saddr,
+                            offset: off_val,
+                        }
+                    } else if form.mnemonic == "GLOBAL_STORE_DWORDX4" {
+                        AmdInst::GlobalStoreU32x4 {
+                            vaddr,
+                            data: Vgpr(data_raw),
+                            saddr,
+                            offset: off_val,
+                        }
+                    } else {
+                        AmdInst::GlobalStoreU32 {
+                            vaddr,
+                            data: Vgpr(data_raw),
+                            saddr,
+                            offset: off_val,
+                        }
                     }
                 }
                 _ => {
@@ -1372,6 +2100,7 @@ pub fn decode_inst(
                     });
                 }
             };
+            inst.check_global_tuple(arch)?;
             Ok((inst, 8))
         }
         "ENC_VGLOBAL" => {

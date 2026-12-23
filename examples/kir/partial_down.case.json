@@ -1,0 +1,7 @@
+{
+  "block": [4, 1, 1],
+  "inactive_shuffle_down": "zero",
+  "bufs": {"x": {"u32": [10, 11, 12, 13]}, "y": {"zeros": 16}},
+  "params": [{"buf": "x"}, {"buf": "y"}],
+  "check": {"buf": "y", "u32": [11, 12, 13, 0], "max_ulp": 0}
+}

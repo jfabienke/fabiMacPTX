@@ -55,22 +55,7 @@ impl Facts {
             Op::Cmp { kind, signed, .. } => {
                 // Both operands must be known i32s. A 64-bit constant can
                 // only enter the proof as a parameter address.
-                let a = self.bits(i.args[0])?;
-                let b = self.bits(i.args[1])?;
-                let order = if signed {
-                    (a as i32).cmp(&(b as i32))
-                } else {
-                    a.cmp(&b)
-                };
-                u64::from(match kind {
-                    Cmp::Eq => order.is_eq(),
-                    Cmp::Ne => order.is_ne(),
-                    Cmp::Lt => order.is_lt(),
-                    Cmp::Ge => order.is_ge(),
-                    Cmp::Gt => order.is_gt(),
-                    Cmp::Le => order.is_le(),
-                    _ => return None,
-                })
+                u64::from(kind.eval_i32(signed, word(0)?, word(1)?)?)
             }
             _ => return None,
         };
@@ -499,4 +484,31 @@ pub(super) fn structured(k: &Kernel) -> Option<Kernel> {
     }
     out.verify().ok()?;
     Some(out)
+}
+
+#[test]
+fn known_cmp_requires_two_word_facts() {
+    let a = ValueId(0);
+    let b = ValueId(1);
+    let mut facts = Facts::default();
+    facts.0.insert(a, Known::Bits(0x8000_0000));
+    let dst = Def::new(2, Type::PRED);
+    for signed in [true, false] {
+        let cmp = Inst {
+            op: Op::Cmp {
+                kind: Cmp::Lt,
+                signed,
+                ftz: false,
+            },
+            args: vec![a, b],
+            results: vec![dst],
+        };
+        for unknown in [Known::Wide(1), Known::Param(1)] {
+            facts.0.insert(b, unknown);
+            assert!(facts.eval(&cmp, dst, &BTreeMap::new(), None).is_none());
+        }
+        facts.0.insert(b, Known::Bits(1));
+        facts.observe(&cmp, &BTreeMap::new(), None);
+        assert_eq!(facts.bits(dst.id), Some(u64::from(signed)));
+    }
 }

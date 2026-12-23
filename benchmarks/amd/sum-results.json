@@ -1,0 +1,81 @@
+{
+  "clang": "Homebrew clang version 23.1.5",
+  "block_x": 128,
+  "groups": 2,
+  "reference_plans": 3,
+  "hardware_target": null,
+  "objects": [
+    {
+      "target": "gfx1100",
+      "physical": 32,
+      "logical": 32,
+      "strategy": "readlane",
+      "kernel_bytes": 488,
+      "sgprs": 18,
+      "vgprs": 4,
+      "spills": 0,
+      "permutations": 0,
+      "lane_reads": 32
+    },
+    {
+      "target": "gfx1100",
+      "physical": 32,
+      "logical": 32,
+      "strategy": "butterfly",
+      "kernel_bytes": 216,
+      "sgprs": 18,
+      "vgprs": 6,
+      "spills": 0,
+      "permutations": 5,
+      "lane_reads": 0
+    },
+    {
+      "target": "gfx90a",
+      "physical": 64,
+      "logical": 32,
+      "strategy": "readlane",
+      "kernel_bytes": 860,
+      "sgprs": 62,
+      "vgprs": 6,
+      "spills": 0,
+      "permutations": 0,
+      "lane_reads": 64
+    },
+    {
+      "target": "gfx90a",
+      "physical": 64,
+      "logical": 32,
+      "strategy": "butterfly",
+      "kernel_bytes": 192,
+      "sgprs": 11,
+      "vgprs": 6,
+      "spills": 0,
+      "permutations": 5,
+      "lane_reads": 0
+    },
+    {
+      "target": "gfx90a",
+      "physical": 64,
+      "logical": 64,
+      "strategy": "readlane",
+      "kernel_bytes": 848,
+      "sgprs": 70,
+      "vgprs": 4,
+      "spills": 0,
+      "permutations": 0,
+      "lane_reads": 64
+    },
+    {
+      "target": "gfx90a",
+      "physical": 64,
+      "logical": 64,
+      "strategy": "butterfly",
+      "kernel_bytes": 216,
+      "sgprs": 11,
+      "vgprs": 6,
+      "spills": 0,
+      "permutations": 5,
+      "lane_reads": 2
+    }
+  ]
+}

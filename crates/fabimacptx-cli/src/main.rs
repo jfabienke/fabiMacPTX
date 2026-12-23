@@ -2,10 +2,13 @@
 //! `fabimacptx` — machine-ergonomic, token-frugal JSON CLI for LLM-assisted KIR/PTX/AIR kernel
 //! experimentation, verification, Apple G13 compilation, and gated silicon benchmarking.
 
+mod amd;
 mod archive;
 mod batch;
 mod evolve;
+mod requirements;
 mod source;
+mod wave64;
 
 use source::read_program;
 
@@ -1099,15 +1102,18 @@ fn main() -> ExitCode {
             "{}",
             err_json(
                 "args",
-                "subcommands: lower | check | eval | diff | batch | evolve | archive | live-bench"
+                "subcommands: amd | lower | check | requirements | wave64 | eval | diff | batch | evolve | archive | live-bench"
             )
         );
         return ExitCode::FAILURE;
     };
     let rest = &args[2..];
     match cmd {
+        "amd" => amd::run(rest),
         "lower" => cmd_lower(rest),
         "check" => cmd_check(rest),
+        "requirements" => requirements::run(rest),
+        "wave64" => wave64::run(rest),
         "eval" => cmd_eval(rest),
         "diff" => cmd_diff(rest),
         "batch" => batch::cmd_batch(rest),

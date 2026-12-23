@@ -1,8 +1,17 @@
 # fabiMacPTX roadmap
 
-The goal is to compile the same verified KIR kernel for GPUs from different vendors. The [KIR v1 specification](kir-spec.md) remains preliminary until at least one backend beyond Apple G13 has tested its assumptions. Experience with both planned backends may be needed before freezing the format.
+The goal is to compile the same verified KIR kernel for GPUs from different vendors. The [KIR v1 specification](kir-spec.md) remains preliminary. Apple G13 and AMD MI350X now provide hardware evidence for different subsets of KIR. Shared conformance tests and experience with additional backends will guide stabilization.
 
 See the [open issues and closure tests](open-issues.md) for current release risks, offline reproductions and validation criteria.
+
+## KIR architecture and portability
+
+The [architecture proposal](kir-architecture.md) starts with two experiments while `kir 1` remains preliminary.
+
+1. [Per-entry requirements](kir-architecture.md#inspect-a-kernel) and [wave64 execution](kir-architecture.md#execute-on-wave64) are available offline in Rust and the CLI. The [W01–W04 and W09–W11 corpus results](../benchmarks/cuda/README.md#offline-wave64-comparison) and [W05–W08 AMD sum experiment](../benchmarks/amd/README.md) establish software results and linked objects. Run W07 on matching AMD devices before evaluating W08 timing. Follow with the two-warp fixture, partial waves, divergent synchronization and row reductions.
+2. Prototype an ordered reduction in memory with a verified Core expansion. Compare it with the existing [PTX, AIR and Native KIR row plans](../benchmarks/cuda/row-plan.md). Measure compilation and execution separately before adding serialized syntax.
+
+Use the [adoption criteria](kir-architecture.md#compatibility-and-adoption) to review each step alongside the backend milestones below.
 
 ## Native KIR API
 
@@ -13,6 +22,13 @@ The [experimental Native KIR API](native-kir.md) supports typed pointwise Rust k
 3. Exercise the same binding and capability model on additional devices. Extend language bindings beyond float maps and integrate portable transformations into kernel search before considering API stability.
 
 ## Compiler optimization
+
+Follow the [independent backend optimization plan](kir-optimizer.md#delivery-order).
+Use the [shared benchmarks and conformance suite](../benchmarks/shared/README.md)
+and [optimization catalogue](../benchmarks/shared/catalogue.md) to compare
+G13 and CDNA changes. Keep pass selection and rollback local. NVIDIA bring-up
+can proceed without a shared optimizer. Revisit `kir-opt` only after
+multiple consumers demonstrate a benefit.
 
 The [three G13 optimization tiers](optimization-tiers.md) are available through Rust and the CLI. [Offline benchmarks](../benchmarks/optimization/README.md) compare O1, O2 and the first O3 implementation. Measure compilation latency and GPU execution independently. Keep empirical autotuning in `kir-search`.
 
@@ -49,13 +65,44 @@ Follow the [G13 execution plan](execution-plan.md) for the M23–M26 correctness
 - **Instruction verification.** Independently verify the final silicon instruction stream. Keep this check separate from Tier-1 simulation and submission checks for resources, descriptors, command streams, and shader termination.
 - **Hardware coverage.** Add G14, G15, and G16 targets and additional macOS build profiles. Record results separately for each tested configuration.
 
+## AMD GPU milestones
+
+### Automatic optimization composition
+
+[C0–C5](amd-auto-composition.md) are implemented offline. On gfx950,
+46 of 653 profiles yielded alternatives and all 66 additional decoded
+comparisons passed. The [qualification bundle](../benchmarks/amd/mi300x/results/gfx950-composition-2026-12-21/README.md)
+covers vector addition and SAXPY. Confirm performance on MI350X before
+promoting schedules. Qualify structured graph, reduction and matrix
+profiles separately.
+
+### Native KIR matrix multiplication on MI350X
+
+**Major milestone achieved 20 December 2026.** The Rust backend compiled [structured KIR matrix plans](amd-backend.md#cooperative-matrix-api) directly to native CDNA4 instructions without LLVM code generation. HIP launched the resulting code objects on MI350X (`gfx950`). All **414 hardware trials** passed across four runs covering FP64, FP32, FP16 and BF16.
+
+P3 added shared-memory tiles, workgroup barriers, matrix fused multiply-add (MFMA) instructions, software pipelining and automatic schedule selection. The selector exceeded the 90% rocBLAS throughput target at all three FP64 sizes in both validation runs.
+
+| Square DGEMM | P3 TFLOP/s | Speedup over P2 | P3 / rocBLAS | Repeat P3 / rocBLAS |
+|---|---:|---:|---:|---:|
+| 512² | 14.34 | 3.80× | 1.282× | 1.149× |
+| 1024² | 37.53 | 5.72× | 1.271× | 1.267× |
+| 2048² | 58.55 | 2.96× | 1.012× | 0.995× |
+
+The [validation run](../benchmarks/amd/mi300x/results/mi350x-p3-2026-12-20/holdout.json) and [repeat](../benchmarks/amd/mi300x/results/mi350x-p3-2026-12-20/panels.json) put 2048² at parity. Ratios compare resident kernels within each run. Packing, transfers and compilation are excluded. The [benchmark report](../benchmarks/amd/mi300x/results/mi350x-p3-2026-12-20/README.md) records each optimization and reproduction steps.
+
+The tests used packed square matrices with exactly representable sums. General rectangular GEMM, floating-point conformance and lower-precision rocBLAS comparisons remain open.
+
+### CUDA Tensor Core lowering
+
+[Cooperative KIR](amd-backend.md#cuda-tensor-core-tiles) now maps one warp of FP16 or BF16 PTX `mma` or `wmma` to a native AMD MFMA with FP32 accumulation. All 24 single-tile cases passed decoded simulation on the two CDNA targets combined. Next, qualify these tiles on MI350X, then extend admission to shared-memory panels and multi-warp CUDA GEMMs.
+
 ## Planned KIR backends
 
 Prioritize **AMD for architectural diversity, NVIDIA PTX for differential testing, and Vulkan SPIR-V for reach**. Priority describes strategic value. Implementation order also accounts for the experimental Clang adapter, which already emits AMD relocatable objects and OpenCL SPIR-V for pointwise builder kernels.
 
 | Rank | Target | Priority | First useful result |
 |---|---|---|---|
-| 1 | AMD RDNA and CDNA | P0 | Link and run vector add and SAXPY on `gfx1100`, then test masked collectives on `gfx90a`. Compare wave32 and wave64 against KIR's logical 32-lane warps. |
+| 1 | AMD RDNA and CDNA | P0 | Follow the [native AMD backend design](amd-backend.md). Verify logical 32-lane and native 64-lane sums on `gfx942`, then qualify both physical widths on `gfx1201`. |
 | 2 | NVIDIA PTX output | P0 | Run original PTX and regenerated PTX on the same NVIDIA device and compare both with KIR reference results. Track frontend and emitter failures separately. |
 | 3 | Vulkan SPIR-V | P0 | Lower structured control flow, explicit resource bindings and memory scopes for Vulkan compute. Validate modules against the selected environment. |
 | 4 | Native CPU SIMD | P1 | Start with ARM64 NEON for offline search and fallback. Keep the interpreter independent as the numerical reference. Evaluate SVE and x86 SIMD later. |
@@ -68,10 +115,9 @@ Prioritize **AMD for architectural diversity, NVIDIA PTX for differential testin
 
 ### Implementation sequence
 
-1. Complete OpenCL SPIR-V validation and execution. Bring up RDNA through LLVM and ROCm/HSA.
-2. Add PTX emission and CUDA driver execution, then run CDNA wave64 conformance tests.
+1. Extend [native AMD hardware qualification](amd-backend.md) from MI350X to MI300X, then qualify both wave sizes on RX 9070 XT. Keep Clang and LLVM as independent controls.
+2. Complete OpenCL SPIR-V validation and execution. Add PTX emission and CUDA driver execution.
 3. Implement a distinct Vulkan compute mapping, followed by ARM64 NEON and optional MSL emission.
-4. Evaluate a direct AMD encoder against LLVM once the runtime and correctness baseline are established. Measure code quality, compilation time and maintenance cost.
 
 For each operation, report native support, emulation or rejection. Describe execution width, numeric formats and rounding, memory spaces, synchronization, collectives, matrix operations and resource limits. Keep object emission, successful loading and verified execution as separate milestones.
 
@@ -89,7 +135,7 @@ The [Apple AIR importer](air.md) lowers six Metal scaling kernels through verifi
 
 The [Metal driver discovery study](metal-driver-discovery.md) found no supported system-wide publication path for a third-party Metal accelerator. Keep AIR integration explicit. The [compute client inventory](metal-driver-discovery.md#how-much-metal-do-our-clients-use) identifies 25 protocol calls across the two benchmark clients.
 
-The [Objective-C adapter](metal-compute-adapter.md) runs both clients offline. On Mac13,2, all 23 reviewed scaling cases passed Direct IOGPU through source, linked libraries and textual AIR. Next, measure cold import, first dispatch and steady-state latency separately. Expand independent buffer bindings and persistent command submission under differential tests before widening hardware eligibility.
+The [Objective-C adapter](metal-compute-adapter.md) runs both clients offline. On Mac13,2, all 23 reviewed scaling cases passed Direct IOGPU through source, linked libraries and textual AIR. [Mapped buffers and grouped dispatch](../benchmarks/metal/adapter-mapped.md) support scoped reads, in-place restoration of repeated input words and one worker request for up to 128 individually verified launches. [Separate output storage](../benchmarks/metal/adapter-large.md) now supports compiler-checked X/Y reads and Z writes on these exact launches. [Two-queue replay](../benchmarks/metal/adapter-pipeline.md) overlaps restoration, submission and verification. It batches requests to each worker. [Native batches](../benchmarks/metal/adapter-native.md) now execute 2–8 repetitions of a pinned split launch with one submission, separately guarded outputs and full verification. Next, profile the remaining large FMA and reduction gaps against the shared-input Metal control. Preserve the existing gates and measure cold setup, warm throughput and GPU intervals separately.
 
 1. Expand the corpus across compiler versions. Track rejected operations, argument layouts and floating-point edge cases by entry.
 2. Add function constants, vector types and richer resource bindings with explicit validation of each ABI.

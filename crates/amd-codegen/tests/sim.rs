@@ -8,7 +8,7 @@ use amd_codegen::{
     simulate_two_buffer_u32,
 };
 use amd_isa::{
-    AmdArch, AmdInst, AmdTarget, Cdna3WaitCnt, ScalarSrc, Sgpr, SgprPair, SgprQuad, VecSrc, Vgpr,
+    AmdInst, AmdTarget, Cdna3WaitCnt, ScalarSrc, Sgpr, SgprPair, SgprQuad, VecSrc, Vgpr,
     decode_program,
 };
 use kir::builder::{SubgroupSum, SubgroupWidth};
@@ -63,7 +63,11 @@ fn splitmix64(state: &mut u64) -> u32 {
 
 #[test]
 fn decoded_sum_execution_agrees_with_host_and_kir_across_all_patterns() {
-    let target = AmdTarget::mi300x();
+    check_decoded_sum_execution_agrees_with_host_and_kir_across_all_patterns(AmdTarget::mi300x());
+    check_decoded_sum_execution_agrees_with_host_and_kir_across_all_patterns(AmdTarget::mi350x());
+}
+
+fn check_decoded_sum_execution_agrees_with_host_and_kir_across_all_patterns(target: AmdTarget) {
     let plan32 = SubgroupSum::plan(SubgroupWidth::Logical32, 64, 128).expect("plan32");
     let plan64 = SubgroupSum::plan(SubgroupWidth::Native, 64, 128).expect("plan64");
 
@@ -153,8 +157,11 @@ fn decoded_sum_execution_agrees_with_host_and_kir_across_all_patterns() {
 
 #[test]
 fn decoded_minimal_exit_copy_and_non_pow2_block_work_offline() {
-    let target = AmdTarget::mi300x();
+    check_decoded_minimal_exit_copy_and_non_pow2_block_work_offline(AmdTarget::mi300x());
+    check_decoded_minimal_exit_copy_and_non_pow2_block_work_offline(AmdTarget::mi350x());
+}
 
+fn check_decoded_minimal_exit_copy_and_non_pow2_block_work_offline(target: AmdTarget) {
     // Minimal exit.
     let exit_art = compile_minimal_exit(target, 128).expect("exit");
     let rep = simulate_minimal_exit(&exit_art, 2).expect("sim exit");
@@ -180,11 +187,21 @@ fn decoded_minimal_exit_copy_and_non_pow2_block_work_offline() {
 
 #[test]
 fn simulator_catches_missing_waits_and_invalid_memory_addresses() {
-    let target = AmdTarget::mi300x();
+    check_simulator_catches_missing_waits_and_invalid_memory_addresses(AmdTarget::mi300x());
+    check_simulator_catches_missing_waits_and_invalid_memory_addresses(AmdTarget::mi350x());
+}
+
+fn check_simulator_catches_missing_waits_and_invalid_memory_addresses(target: AmdTarget) {
     let copy_art = compile_copy_u32(target, 128).expect("copy");
 
     // 1. Out-of-bounds output buffer (too short for 128 threads -> caught on store!).
     let input = vec![7u32; 128];
+    for grid in [0, 1] {
+        assert!(matches!(
+            simulate_two_buffer_u32(&copy_art, grid, &input, usize::MAX),
+            Err(SimError::InvalidLaunch(_))
+        ));
+    }
     let err = simulate_two_buffer_u32(&copy_art, 1, &input, 64).expect_err("short y must fail");
     assert!(matches!(err, SimError::OutOfBounds { .. }), "{err}");
 
@@ -196,7 +213,7 @@ fn simulator_catches_missing_waits_and_invalid_memory_addresses() {
     // 3. Deliberately deleted waits fail offline simulation with UnwaitedHazard.
     let info = copy_art.hsaco_info();
     let decoded = decode_program(
-        AmdArch::Cdna3,
+        target.arch(),
         &copy_art.hsaco_bytes()[info.code_file_offset..info.code_file_offset + info.code_bytes],
     )
     .expect("decode");
@@ -256,7 +273,7 @@ fn simulator_catches_missing_waits_and_invalid_memory_addresses() {
     let bfly_art = compile_sum(plan32, SumSchedule::Butterfly, target).expect("bfly");
     let bfly_info = bfly_art.hsaco_info();
     let mut bfly_decoded = decode_program(
-        AmdArch::Cdna3,
+        target.arch(),
         &bfly_art.hsaco_bytes()
             [bfly_info.code_file_offset..bfly_info.code_file_offset + bfly_info.code_bytes],
     )
@@ -278,7 +295,7 @@ fn simulator_catches_missing_waits_and_invalid_memory_addresses() {
     let n64_art = compile_sum(plan64, SumSchedule::Butterfly, target).expect("n64 bfly");
     let n64_info = n64_art.hsaco_info();
     let mut n64_decoded = decode_program(
-        AmdArch::Cdna3,
+        target.arch(),
         &n64_art.hsaco_bytes()
             [n64_info.code_file_offset..n64_info.code_file_offset + n64_info.code_bytes],
     )
@@ -404,4 +421,42 @@ fn simulator_catches_missing_waits_and_invalid_memory_addresses() {
         run_mutated(&bad_write),
         Err(SimError::WriteToReadOnly { .. })
     ));
+}
+
+#[test]
+fn gfx950_register_exchanges_preserve_subgroups_and_reject_short_waits() {
+    let target = AmdTarget::mi350x();
+    for width in [SubgroupWidth::Logical32, SubgroupWidth::Native] {
+        let plan = SubgroupSum::plan(width, 64, 192).expect("plan");
+        for schedule in [SumSchedule::Dpp, SumSchedule::Register] {
+            assert!(compile_sum(plan, schedule, AmdTarget::mi300x()).is_err());
+            let art = compile_sum(plan, schedule, target).expect("sum");
+            let mut rng = 7;
+            let data = (0..384).map(|_| splitmix64(&mut rng)).collect::<Vec<_>>();
+            let (got, _) = simulate_two_buffer_u32(&art, 2, &data, data.len()).expect("simulate");
+            assert_eq!(got, host_subgroup_sum(&data, plan.width() as usize));
+            assert_eq!(got, kir_expand_reference(plan, 2, &data));
+            for lane in [0, 15, 16, 31, 32, 47, 48, 63] {
+                let mut x = vec![0; 192];
+                x[lane] = u32::MAX;
+                let (got, _) = simulate_two_buffer_u32(&art, 1, &x, 192).expect("impulse");
+                assert_eq!(got, host_subgroup_sum(&x, plan.width() as usize));
+            }
+            let info = art.hsaco_info();
+            let code = decode_program(
+                target.arch(),
+                &art.hsaco_bytes()[info.code_file_offset..info.code_file_offset + info.code_bytes],
+            )
+            .expect("decode");
+            for (ip, inst) in code.iter().enumerate() {
+                if matches!(inst, AmdInst::DppAdd { .. } | AmdInst::PermlaneSwap { .. }) {
+                    let mut bad = code.clone();
+                    bad[ip - 1] = AmdInst::SNop { count: 0 };
+                    assert!(
+                        amd_codegen::verify_hazards(target, &art.contract().abi, &bad).is_err()
+                    );
+                }
+            }
+        }
+    }
 }

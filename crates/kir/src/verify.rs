@@ -20,12 +20,21 @@ impl Module {
     ///
     /// Returns an error for duplicate names or an invalid kernel.
     pub fn verify(&self) -> Result<(), Error> {
-        let mut names = HashSet::new();
+        self.verify_with(Kernel::verify)
+    }
+
+    /// Check cross-entry invariants after each kernel passed verification individually.
+    pub(crate) fn verify_links(&self) -> Result<(), Error> {
+        self.verify_with(|_| Ok(()))
+    }
+
+    fn verify_with(&self, check: impl Fn(&Kernel) -> Result<(), Error>) -> Result<(), Error> {
+        let mut names = HashSet::with_capacity(self.kernels.len());
         for kernel in &self.kernels {
             if !names.insert(&kernel.name) {
                 return Err(error(format!("duplicate kernel {}", kernel.name)));
             }
-            kernel.verify()?;
+            check(kernel)?;
         }
         verify_static(self.kernels.iter().flat_map(|kernel| &kernel.data))
     }
@@ -122,7 +131,17 @@ fn verify_kernel(kernel: &Kernel) -> Result<(), Error> {
         return Err(error("expected an entry block with no block arguments"));
     }
 
-    let mut defs = HashMap::new();
+    // Most frontends number values consecutively. Bound the direct index by
+    // input size, never by a user-supplied ID (text KIR permits sparse IDs).
+    let slots = kernel
+        .blocks
+        .iter()
+        .map(|b| b.args.len() + b.insts.len())
+        .sum();
+    let mut defs = Definitions {
+        dense: vec![None; slots],
+        sparse: HashMap::new(),
+    };
     let mut preds = vec![Vec::new(); kernel.blocks.len()];
     for (block, data) in kernel.blocks.iter().enumerate() {
         for def in &data.args {
@@ -149,6 +168,7 @@ fn verify_kernel(kernel: &Kernel) -> Result<(), Error> {
         return Err(error("unreachable block"));
     }
     let dominators = immediate_dominators(&rpo, &preds);
+    let mut args = Vec::new();
     for (block, data) in kernel.blocks.iter().enumerate() {
         let use_type = |id: &ValueId, index| {
             let def = defs
@@ -172,11 +192,10 @@ fn verify_kernel(kernel: &Kernel) -> Result<(), Error> {
             Ok(def.ty)
         };
         for (index, inst) in data.insts.iter().enumerate() {
-            let args = inst
-                .args
-                .iter()
-                .map(|id| use_type(id, index))
-                .collect::<Result<Vec<_>, _>>()?;
+            args.clear();
+            for id in &inst.args {
+                args.push(use_type(id, index)?);
+            }
             if !signature(inst, &args) {
                 return Err(error(format!(
                     "invalid signature in ^{block} at {index}: {:?}",
@@ -211,8 +230,29 @@ fn verify_kernel(kernel: &Kernel) -> Result<(), Error> {
     Ok(())
 }
 
+struct Definitions {
+    dense: Vec<Option<Location>>,
+    sparse: HashMap<ValueId, Location>,
+}
+
+impl Definitions {
+    fn get(&self, id: &ValueId) -> Option<&Location> {
+        match self.dense.get(id.0 as usize) {
+            Some(slot) => slot.as_ref(),
+            None => self.sparse.get(id),
+        }
+    }
+
+    fn insert(&mut self, id: ValueId, loc: Location) -> Option<Location> {
+        match self.dense.get_mut(id.0 as usize) {
+            Some(slot) => slot.replace(loc),
+            None => self.sparse.insert(id, loc),
+        }
+    }
+}
+
 fn define(
-    defs: &mut HashMap<ValueId, Location>,
+    defs: &mut Definitions,
     def: Def,
     block: usize,
     index: Option<usize>,
@@ -307,8 +347,15 @@ fn immediate_dominators(rpo: &[usize], preds: &[Vec<usize>]) -> Vec<usize> {
 }
 
 pub(crate) fn signature(inst: &Inst, args: &[Type]) -> bool {
-    let result_types: Vec<_> = inst.results.iter().map(|def| def.ty).collect();
-    let results = result_types.as_slice();
+    let multiple: Vec<_>;
+    let results = match inst.results.as_slice() {
+        [] => &[][..],
+        [one] => std::slice::from_ref(&one.ty),
+        many => {
+            multiple = many.iter().map(|def| def.ty).collect();
+            multiple.as_slice()
+        }
+    };
     let int = |ty: Type| ty.scalar().is_some_and(Scalar::is_int);
     let aggregate = |ty| matches!(ty, Type::Fragment(..) | Type::Vector(..));
     let ptr = |ty| matches!(ty, Type::Ptr(_));
@@ -461,6 +508,18 @@ pub(crate) fn signature(inst: &Inst, args: &[Type]) -> bool {
                 Some(Type::Ptr(Space::Global | Space::Shared | Space::Generic))
             );
             match op {
+                MatrixOp::Mma16816 => {
+                    use crate::ir::{Matrix, Scalar};
+                    let acc = Type::Fragment(4, Scalar::F32);
+                    matches!(m, Matrix::F16 | Matrix::Bf16)
+                        && inputs
+                            == [
+                                Type::Fragment(4, Scalar::I32),
+                                Type::Fragment(2, Scalar::I32),
+                                acc,
+                            ]
+                        && outputs == [acc]
+                }
                 MatrixOp::Mma => {
                     inputs == [m.input(), m.input(), m.output()] && outputs == [m.output()]
                 }

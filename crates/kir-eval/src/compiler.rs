@@ -92,6 +92,8 @@ struct CodeKey {
 enum StoredKernel {
     Parsed(Arc<Module>, usize),
     Bound(Kernel),
+    #[cfg(feature = "o3-canonical")]
+    Builtin(&'static Kernel),
 }
 
 impl StoredKernel {
@@ -99,6 +101,8 @@ impl StoredKernel {
         let stored = match self {
             Self::Parsed(module, index) => &module.kernels[*index],
             Self::Bound(k) => k,
+            #[cfg(feature = "o3-canonical")]
+            Self::Builtin(k) => *k,
         };
         // The Arc keeps this address live and immutable, even after source eviction.
         std::ptr::eq(stored, kernel) || stored == kernel
@@ -128,6 +132,8 @@ pub struct Compiler {
     capacity: usize,
     modules: Mutex<Lru<String, Module>>,
     code: Mutex<Lru<CodeKey, CompileMetrics>>,
+    #[cfg(feature = "o3-canonical")]
+    row_patterns: Mutex<Lru<StoredKernel, bool>>,
 }
 
 impl Default for Compiler {
@@ -143,6 +149,8 @@ impl Compiler {
             capacity,
             modules: Mutex::new(Lru::new()),
             code: Mutex::new(Lru::new()),
+            #[cfg(feature = "o3-canonical")]
+            row_patterns: Mutex::new(Lru::new()),
         }
     }
 
@@ -202,6 +210,12 @@ impl Compiler {
     }
 
     fn retain_kernel(&self, module: &Module, kernel: &Kernel) -> StoredKernel {
+        // A compiler-owned kernel already has process lifetime. Avoid a deep
+        // clone on insertion and structural comparisons on subsequent hits.
+        #[cfg(feature = "o3-canonical")]
+        if let Some(builtin) = super::canonical::rows::retained(kernel) {
+            return StoredKernel::Builtin(builtin);
+        }
         // Search mutations and case-dependent rewrites can own different IR.
         // Share only the actual immutable module returned by this session.
         if let Some(index) = module.kernels.iter().position(|k| std::ptr::eq(k, kernel)) {
@@ -246,6 +260,74 @@ impl Compiler {
         Ok(Compilation { metrics, cache_hit })
     }
 
+    /// Build a flat launch without executing it. Callers must independently
+    /// validate the executable, bindings, input and any hardware readback.
+    pub fn compile_arena(
+        &self,
+        module: &Module,
+        entry: &str,
+        launch: super::Launch,
+        length: usize,
+        args: &[super::ArenaArg],
+        opt: OptLevel,
+    ) -> Result<(CompileMetrics, super::LaunchBindings), EvalError> {
+        let binding_error = |e| EvalError::new("bindings", e);
+        let case = CaseSpec::arena_layout(launch, length, args).map_err(binding_error)?;
+        let kernel = select_kernel(module, Some(entry)).map_err(|e| EvalError::new("kernel", e))?;
+        let bound = case.bind_kernel(module, kernel).map_err(binding_error)?;
+        let metrics = self
+            .compile_bound(module, &bound, opt, Some(&case))?
+            .into_metrics();
+        let (template, offsets) = super::pack_uniform_template(
+            &bound,
+            metrics.uniform_regs,
+            metrics.ntid_uniform_base,
+            &case,
+        )
+        .map_err(binding_error)?;
+        Ok((metrics, super::LaunchBindings(template, offsets, None)))
+    }
+
+    /// Plan a flat arena, allowing the compiler to regroup independent work.
+    /// Always dispatch the returned physical launch with these exact bindings.
+    /// Keep using compile_arena when the caller must preserve the logical grid.
+    #[cfg(feature = "o3-canonical")]
+    pub fn plan_arena(
+        &self,
+        module: &Module,
+        entry: &str,
+        launch: super::Launch,
+        length: usize,
+        args: &[super::ArenaArg],
+        opt: OptLevel,
+    ) -> Result<super::ArenaPlan, EvalError> {
+        use super::canonical::rows;
+
+        let mut selected = (module, entry, launch);
+        if let Some(physical) = rows::physical(launch, length, args, opt)
+            && let Some(kernel) = module.kernel(entry)
+            && kernel.layout.shared == 32
+            && *get(
+                &self.row_patterns,
+                self.capacity,
+                |key| key.matches(kernel),
+                || self.retain_kernel(module, kernel),
+                || Ok(rows::matches(kernel)),
+            )?
+            .0
+            && let Some(warp) = rows::implementation()
+        {
+            selected = (warp, "warp_rows", physical);
+        }
+        let (program, name, launch) = selected;
+        let (metrics, bindings) = self.compile_arena(program, name, launch, length, args, opt)?;
+        Ok(super::ArenaPlan {
+            launch,
+            metrics,
+            bindings,
+        })
+    }
+
     /// Interpret and simulate the same bytes, including aliased views and padding.
     /// Only the module and compiled code are cached, never caller data.
     pub fn evaluate_arena(
@@ -273,10 +355,10 @@ impl Compiler {
         baseline: Option<&[u8]>,
     ) -> Result<Evaluation, EvalError> {
         let kernel = select_kernel(module, entry).map_err(|e| EvalError::new("kernel", e))?;
-        let (cpu, bound) = interpret(module, kernel, case, mode, baseline)?;
+        let (cpu, bound) = interpret(module, kernel, case, mode, baseline, |_| {})?;
         let metrics = self
             .compile_bound(module, &bound, opt, Some(case))?
             .into_metrics();
-        finish_evaluation(module, &bound, case, cpu, metrics, |_| {})
+        finish_evaluation(module, &bound, case, cpu, metrics, |_, _| {})
     }
 }

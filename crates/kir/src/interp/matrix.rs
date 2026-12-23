@@ -15,8 +15,8 @@ impl Cta<'_> {
         if lanes.len() != WARP {
             return Err(error("matrix operation requires a complete warp"));
         }
-        if op == T::Mma {
-            return self.multiply(inst, lanes, m);
+        if matches!(op, T::Mma | T::Mma16816) {
+            return self.multiply(inst, lanes, m, op == T::Mma16816);
         }
         let ptr = self.types[&inst.args[0]];
         let address = |lane| {
@@ -73,15 +73,33 @@ impl Cta<'_> {
         Ok(output)
     }
 
-    fn multiply(&self, inst: &Inst, lanes: &[usize], m: M) -> Result<Vec<Vec<Value>>, Error> {
+    fn multiply(
+        &self,
+        inst: &Inst,
+        lanes: &[usize],
+        m: M,
+        narrow: bool,
+    ) -> Result<Vec<Vec<Value>>, Error> {
         let bits = m.element().bits() as usize;
         let pack = (32 / bits).max(1);
         let chunk = m.depth() / m.groups();
         let input = |arg: usize, row: usize, k: usize| -> Result<u64, Error> {
-            let lane = lanes[row + (k / chunk) * m.side()];
-            let frag = self.registers.get(lane, inst.args[arg]).elements()?;
-            let value =
-                (frag[(k % chunk) / pack] >> ((k % pack) * bits)) & softfloat::mask(bits as u32);
+            // PTX m16n8k16 pairs adjacent K values within each lane.
+            let (owner, word) = if narrow {
+                let word = if arg == 0 {
+                    row / 8 + 2 * (k / 8)
+                } else {
+                    k / 8
+                };
+                ((row % 8) * 4 + (k % 8) / 2, word)
+            } else {
+                (row + (k / chunk) * m.side(), (k % chunk) / pack)
+            };
+            let frag = self
+                .registers
+                .get(lanes[owner], inst.args[arg])
+                .elements()?;
+            let value = (frag[word] >> ((k % pack) * bits)) & softfloat::mask(bits as u32);
             Ok(match m {
                 M::F16 | M::Bf16 => softfloat::convert(
                     value,
@@ -99,9 +117,14 @@ impl Cta<'_> {
         for (i, &lane) in lanes.iter().enumerate() {
             let mut c = self.registers.get(lane, inst.args[2]).elements()?.to_vec();
             for (j, acc) in c.iter_mut().enumerate() {
+                let (row, col) = if narrow {
+                    (i / 4 + 8 * (j / 2), 2 * (i % 4) + j % 2)
+                } else {
+                    (i % m.side(), i / m.side() * m.columns() + j)
+                };
                 for k in 0..m.depth() {
-                    let a = input(0, i % m.side(), k)?;
-                    let b = input(1, i / m.side() * m.columns() + j, k)?;
+                    let a = input(0, row, k)?;
+                    let b = input(1, col, k)?;
                     let args = [a, b, *acc];
                     *acc = match (m, self.float_mode) {
                         (M::U8, _) => (*acc + a * b) & 0xffff_ffff,

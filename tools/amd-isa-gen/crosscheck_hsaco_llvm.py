@@ -2,16 +2,15 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Repeatable LLVM 23.1.5 HSACO V5 descriptor & disassembly cross-check for `crates/amd-codegen`.
 
-Emits all six `gfx942` native HSACO objects via `amd-codegen --example dump_hsaco`, assembles an
+Emits six objects each for `gfx942` and `gfx950` via `amd-codegen --example dump_hsaco`, assembles an
 independent `llvm-mc` control kernel descriptor with matching architectural SGPRs, VGPRs,
 `accum_offset`, ABI inputs, and FP mode for each kernel, and verifies exact equality of:
   - Complete `COMPUTE_PGM_RSRC1` (VGPR/SGPR granules AND IEEE/denorm/DX10_CLAMP mode bits)
   - Complete `COMPUTE_PGM_RSRC2` (USER_SGPR_COUNT, WORKGROUP_ID_X, zero unmodeled bits)
   - Complete `COMPUTE_PGM_RSRC3` (`ACCUM_OFFSET` and zero unmodeled bits)
   - Complete `kernel_code_properties`
-  - ELF `e_flags` (`0xd4c, gfx942, xnack, sramecc+`) and `amdhsa.target`
-  - Clean `llvm-objdump -d --mcpu=gfx942` disassembly including CDNA3 Table 11 `s_nop 0` in
-    `sum_n64_butterfly_gfx942.hsaco`.
+  - ELF `e_flags` (`0xd4c` for gfx942, `0xd4f` for gfx950) and `amdhsa.target`
+  - Target-specific disassembly including the CDNA Table 11 `s_nop 0` in native64 butterfly.
 """
 
 from __future__ import annotations
@@ -50,7 +49,7 @@ def parse_rodata_bytes(readelf_out: str) -> bytes:
     return bytes(raw[:64])
 
 
-def main() -> int:
+def check_target(cpu: str) -> int:
     repo = Path(__file__).resolve().parents[2]
     env = os.environ.copy()
     env.setdefault("CARGO_TARGET_DIR", "/tmp/fabimacptx-target")
@@ -58,7 +57,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="amd-hsaco-llvm-") as td:
         tdp = Path(td)
         dump = subprocess.run(
-            ["cargo", "run", "--offline", "-q", "-p", "amd-codegen", "--example", "dump_hsaco", "--", str(tdp)],
+            ["cargo", "run", "--offline", "-q", "-p", "amd-codegen", "--example", "dump_hsaco", "--", str(tdp), "--target", cpu],
             cwd=repo,
             env=env,
             text=True,
@@ -80,7 +79,7 @@ def main() -> int:
             is_exit = fname.startswith("exit_")
             acc_regs = max(4, ((arch_v + 3) // 4) * 4)
 
-            ctrl_asm = f""".amdgcn_target "amdgcn-amd-amdhsa-unknown-gfx942:sramecc+"
+            ctrl_asm = f""".amdgcn_target "amdgcn-amd-amdhsa-unknown-{cpu}:sramecc+"
 .text
 .globl kir_main
 .p2align 8
@@ -109,7 +108,7 @@ kir_main:
                 [
                     "llvm-mc",
                     "-triple=amdgcn-amd-amdhsa",
-                    "-mcpu=gfx942",
+                    f"-mcpu={cpu}",
                     "-mattr=+sramecc",
                     "-filetype=obj",
                     "-o",
@@ -167,17 +166,17 @@ kir_main:
             if our_flags != ctrl_flags:
                 print(f"FAIL {fname}: ELF flags mismatch: {our_flags!r} vs {ctrl_flags!r}", file=sys.stderr)
                 return 1
-            if "amdgcn-amd-amdhsa-unknown-gfx942:sramecc+" not in our_tgt:
+            if f"amdgcn-amd-amdhsa-unknown-{cpu}:sramecc+" not in our_tgt:
                 print(f"FAIL {fname}: unexpected amdhsa.target: {our_tgt!r}", file=sys.stderr)
                 return 1
 
             dis = subprocess.run(
-                ["llvm-objdump", "-d", "--mcpu=gfx942", str(hsaco)],
+                ["llvm-objdump", "-d", f"--mcpu={cpu}", str(hsaco)],
                 text=True,
                 capture_output=True,
                 check=True,
             ).stdout
-            if fname == "sum_n64_butterfly_gfx942.hsaco":
+            if fname == f"sum_n64_butterfly_{cpu}.hsaco":
                 i_add = dis.rindex("v_add_u32_e32 v3, v6, v3")
                 i_nop = dis.index("s_nop 0", i_add)
                 i_rl = dis.index("v_readlane_b32 s10, v3, 0", i_nop)
@@ -204,4 +203,4 @@ kir_main:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(check_target("gfx942") or check_target("gfx950"))

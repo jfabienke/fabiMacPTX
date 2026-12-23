@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""AMD08 MI300X (gfx942) guarded qualification and benchmark runner.
+"""AMD08 MI300X (gfx942) and MI350X (gfx950) guarded qualification and benchmark runner.
 
-Runs directly on a Linux ROCm MI300X host (zero Rust toolchain required) against a packaged
-bundle of verified native HSACOs, optional Clang+LLD `gfx942:sramecc+` controls, and optional
+Runs directly on a Linux ROCm CDNA host (zero Rust toolchain required) against a packaged
+bundle of verified native HSACOs, optional Clang+LLD CDNA controls, and optional
 on-host `hipcc`-compiled HIP C++ reference kernels.
 
 Produces machine-readable JSON (`mi300x_qualification.json`), a formatted Markdown summary
@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from hip_runtime import (
+    CDNA_MACH, DEVICE_NAMES, target_id,
     CtypesHipBackend,
     DeviceInfo,
     GuardedRunResult,
@@ -126,6 +127,34 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def hip_device_object(data: bytes) -> bytes:
+    """Extract the sole device ELF when hipcc --genco wraps it in a Clang bundle."""
+    magic = b"__CLANG_OFFLOAD_BUNDLE__"
+    if data.startswith(b"\x7fELF"):
+        return data
+    if not data.startswith(magic) or len(data) < len(magic) + 8:
+        raise ValueError("unrecognized hipcc output")
+    count, = struct.unpack_from("<Q", data, len(magic))
+    pos = len(magic) + 8
+    images = []
+    for _ in range(count):
+        if pos + 24 > len(data):
+            raise ValueError("truncated Clang bundle descriptor")
+        start, size, name_len = struct.unpack_from("<QQQ", data, pos)
+        pos += 24
+        if pos + name_len > len(data) or start + size > len(data):
+            raise ValueError("Clang bundle entry exceeds file")
+        name = data[pos:pos + name_len]
+        pos += name_len
+        if b"amdgcn-amd-amdhsa" in name:
+            images.append((start, size))
+    if len(images) != 1 or images[0][0] < pos:
+        raise ValueError("expected exactly one AMDGPU device object")
+    start, size = images[0]
+    # The caller also checks the ELF flags, AMDHSA target, wave size and geometry.
+    return data[start:start + size]
+
+
 def compile_host_helpers(
     bundle_dir: Path,
     work_dir: Path,
@@ -161,11 +190,12 @@ def compile_host_helpers(
         ref_dir.mkdir(parents=True, exist_ok=True)
         for kind, _default_fname, _, _ in KERNEL_ORDER:
             macro = f"KERNEL_{kind.upper()}"
-            out_hsaco = ref_dir / hsaco_filename(kind, block_x)
+            out_hsaco = ref_dir / hsaco_filename(kind, block_x, arch_target.split(":")[0])
             r = subprocess.run(
                 [
                     hipcc,
                     "--genco",
+                    "-mcode-object-version=5",
                     f"--offload-arch={arch_target}",
                     "-O2",
                     f"-D{macro}=1",
@@ -178,6 +208,14 @@ def compile_host_helpers(
                 capture_output=True,
             )
             if r.returncode == 0 and out_hsaco.exists():
+                try:
+                    raw = out_hsaco.read_bytes()
+                    device = hip_device_object(raw)
+                    if device is not raw:
+                        out_hsaco.write_bytes(device)
+                except ValueError as exc:
+                    notes.append(f"hip_ref `{kind}` extraction failed: {exc}")
+                    continue
                 hip_ref_paths[kind] = out_hsaco
             else:
                 notes.append(f"hip_ref `{kind}` compile failed: {r.stderr.strip()}")
@@ -246,11 +284,26 @@ def detect_bundle_block_x(bundle_dir: Path) -> Optional[int]:
     return None
 
 
-def _validate_hsaco_geometry(path: Path, expected_block_x: int, label: str) -> Optional[str]:
+def bundle_arch(bundle_dir: Path) -> str:
+    """Read the compiler target. Validation rejects missing or conflicting target IDs."""
+    path = bundle_dir / "bundle_manifest.json"
+    if not path.exists():
+        path = next((bundle_dir / "native").glob("native_manifest*.json"), path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for arch in CDNA_MACH:
+            if isinstance(data, dict) and data.get("target_id") == target_id(arch):
+                return arch
+    except (OSError, ValueError):
+        pass
+    return "gfx942"  # Legacy default for error reports only.
+
+
+def _validate_hsaco_geometry(path: Path, expected_block_x: int, label: str, arch: str) -> Optional[str]:
     """Cross-checks AMDHSA V5 `.reqd_workgroup_size` metadata inside a real HSACO ELF if present."""
-    meta = extract_hsaco_kernel_metadata(path, "kir_main")
+    meta = extract_hsaco_kernel_metadata(path, "kir_main", arch=arch)
     if meta is None:
-        return None
+        return f"{label} {path.name} missing or incompatible {arch}:sramecc+ wave64 ELF metadata"
     reqd = meta.get(".reqd_workgroup_size")
     if isinstance(reqd, list) and len(reqd) == 3:
         if reqd != [expected_block_x, 1, 1]:
@@ -270,6 +323,7 @@ def _validate_hsaco_geometry(path: Path, expected_block_x: int, label: str) -> O
 def _validate_and_resolve_bundle(
     bundle_dir: Path,
     requested_block_x: int,
+    arch: str,
 ) -> Tuple[List[str], Dict[str, Path], Dict[str, Path]]:
     """Fail-closed validation of bundle manifest, SHA-256 digests, and compiled `block_x`."""
     issues: List[str] = []
@@ -299,6 +353,8 @@ def _validate_and_resolve_bundle(
         except (OSError, ValueError) as exc:
             issues.append(f"failed to parse `bundle_manifest.json`: {exc}")
             return issues, native_map, ctrl_map
+        if not isinstance(bm_data, dict) or bm_data.get("target_id") != target_id(arch):
+            return [f"bundle target_id does not match {target_id(arch)}"], native_map, ctrl_map
         compiled_bx = bm_data.get("block_x")
         if not isinstance(compiled_bx, int) or compiled_bx <= 0:
             issues.append("`bundle_manifest.json` is missing valid integer `block_x`")
@@ -340,6 +396,8 @@ def _validate_and_resolve_bundle(
             issues.append(f"failed to parse `{nm_path.name}`: {exc}")
             nm_data = None
         if isinstance(nm_data, dict):
+            if nm_data.get("target_id") != target_id(arch):
+                issues.append(f"{nm_path.name} target_id mismatch for {arch}")
             nm_bx = nm_data.get("block_x")
             if not isinstance(nm_bx, int) or nm_bx != requested_block_x:
                 issues.append(
@@ -349,6 +407,8 @@ def _validate_and_resolve_bundle(
             for k in nm_data.get("kernels", []):
                 if not isinstance(k, dict):
                     continue
+                if k.get("target_id") != target_id(arch):
+                    issues.append(f"{nm_path.name} kernel target_id mismatch for {arch}")
                 kbx = k.get("block_x")
                 if kbx != requested_block_x:
                     issues.append(
@@ -366,7 +426,7 @@ def _validate_and_resolve_bundle(
     bm_ctrl = bm_data.get("control_kernels") if isinstance(bm_data, dict) else None
 
     for kind, _default_fname, _, _ in KERNEL_ORDER:
-        expected_fname = hsaco_filename(kind, requested_block_x)
+        expected_fname = hsaco_filename(kind, requested_block_x, arch)
         if isinstance(bm_native, dict) and isinstance(bm_native.get(kind), str):
             p = bundle_dir / bm_native[kind]
         elif kind in nm_files:
@@ -375,7 +435,7 @@ def _validate_and_resolve_bundle(
             p = native_dir / expected_fname
         if p.exists():
             native_map[kind] = p
-            geo_err = _validate_hsaco_geometry(p, requested_block_x, f"native/{kind}")
+            geo_err = _validate_hsaco_geometry(p, requested_block_x, f"native/{kind}", arch)
             if geo_err:
                 issues.append(geo_err)
 
@@ -385,7 +445,7 @@ def _validate_and_resolve_bundle(
             cp = controls_dir / expected_fname
         if cp.exists():
             ctrl_map[kind] = cp
-            geo_err = _validate_hsaco_geometry(cp, requested_block_x, f"clang_control/{kind}")
+            geo_err = _validate_hsaco_geometry(cp, requested_block_x, f"clang_control/{kind}", arch)
             if geo_err:
                 issues.append(geo_err)
 
@@ -398,7 +458,8 @@ def render_markdown_report(report: Dict[str, Any]) -> str:
     counts = report["summary"]["counts"]
     status = report["summary"]["overall_status"]
 
-    lines.append("# AMD08 — MI300X (`gfx942`) Hardware Qualification Report")
+    arch = report["config"]["arch"]
+    lines.append(f"# AMD08 — {DEVICE_NAMES[arch]} (`{arch}`) Hardware Qualification Report")
     lines.append("")
     lines.append(f"- **Timestamp (UTC):** `{report['timestamp_utc']}`")
     lines.append(f"- **Overall status:** **{status}**")
@@ -550,12 +611,13 @@ def run_qualification(
     hip_ref_paths: Optional[Dict[str, Path]] = None,
     host_notes: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Executes the full AMD08 MI300X qualification and benchmark campaign."""
+    """Executes the full AMD08 CDNA qualification and benchmark campaign."""
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
+    arch = bundle_arch(cfg.bundle_dir)
     hip_ref_map = dict(hip_ref_paths or {})
     if not hip_ref_map and (cfg.bundle_dir / "hip_ref").is_dir():
         for kind, _default_fname, _, _ in KERNEL_ORDER:
-            p = cfg.bundle_dir / "hip_ref" / hsaco_filename(kind, cfg.block_x)
+            p = cfg.bundle_dir / "hip_ref" / hsaco_filename(kind, cfg.block_x, arch)
             if p.exists():
                 hip_ref_map[kind] = p
 
@@ -564,6 +626,7 @@ def run_qualification(
         "milestone": "AMD08",
         "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "config": {
+            "arch": arch,
             "device_id": cfg.device_id,
             "block_x": cfg.block_x,
             "bringup_grid_x": cfg.bringup_grid_x,
@@ -590,9 +653,11 @@ def run_qualification(
     }
 
     # 0. Fail-closed bundle manifest, SHA-256, and compiled block_x validation BEFORE any GPU call.
-    bundle_issues, native_map, ctrl_map = _validate_and_resolve_bundle(cfg.bundle_dir, cfg.block_x)
+    bundle_issues, native_map, ctrl_map = _validate_and_resolve_bundle(cfg.bundle_dir, cfg.block_x, arch)
+    if cfg.allow_arch and cfg.allow_arch != arch:
+        bundle_issues.append(f"requested target {cfg.allow_arch} conflicts with {arch} bundle")
     for kind, p in sorted(hip_ref_map.items()):
-        geo_err = _validate_hsaco_geometry(p, cfg.block_x, f"hip_ref/{kind}")
+        geo_err = _validate_hsaco_geometry(p, cfg.block_x, f"hip_ref/{kind}", arch)
         if geo_err:
             bundle_issues.append(geo_err)
     if bundle_issues:
@@ -616,7 +681,7 @@ def run_qualification(
         _write_reports(cfg.out_dir, report)
         return report
 
-    required_arch = cfg.allow_arch or "gfx942"
+    required_arch = arch
     compat_issues = validate_mi300x_compatibility(
         dev,
         required_arch=required_arch,
@@ -646,7 +711,7 @@ def run_qualification(
 
     for impl_name, kmap in impl_dirs:
         for kind, _default_fname, logical_w, _desc in KERNEL_ORDER:
-            expected_fname = hsaco_filename(kind, cfg.block_x)
+            expected_fname = hsaco_filename(kind, cfg.block_x, arch)
             hsaco_path = kmap.get(kind)
             if hsaco_path is None or not hsaco_path.exists():
                 counts["skipped"] += 1
@@ -1003,10 +1068,11 @@ def _case_record(
 
 def _write_reports(out_dir: Path, report: Dict[str, Any]) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "mi300x_qualification.json").write_text(
+    device = DEVICE_NAMES[report["config"]["arch"]].lower()
+    (out_dir / f"{device}_qualification.json").write_text(
         json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    (out_dir / "mi300x_qualification.md").write_text(
+    (out_dir / f"{device}_qualification.md").write_text(
         render_markdown_report(report), encoding="utf-8"
     )
 
@@ -1025,7 +1091,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--scale", type=str, default="256,16384,1048576,16777216", help="Comma-separated element counts for scale/timing sweep")
     parser.add_argument("--skip-timing", action="store_true", help="Run guarded correctness matrix only (reports CORRECTNESS_ONLY_PASS, never QUALIFIED_PASS)")
     parser.add_argument("--no-compile-host", action="store_true", help="Skip on-host hipcc compilation of hip_probe and hip_ref_kernels.hip")
-    parser.add_argument("--allow-arch", type=str, default=None, help="Override required gcnArchName base (default: gfx942)")
+    parser.add_argument("--allow-arch", type=str, default=None, choices=tuple(CDNA_MACH), help="Require a matching compiled target")
     parser.add_argument("--allow-no-sramecc", action="store_true", help="Do not fail if device lacks confirmed sramecc+")
     parser.add_argument(
         "--allow-missing-refs",
@@ -1044,9 +1110,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     host_notes: List[str] = []
 
     # Only build on-host helpers when bundle geometry matches (avoid wasting hipcc compile on mismatch).
-    bundle_precheck, _, _ = _validate_and_resolve_bundle(args.bundle, resolved_bx)
+    arch = bundle_arch(args.bundle)
+    bundle_precheck, _, _ = _validate_and_resolve_bundle(args.bundle, resolved_bx, arch)
+    if args.allow_arch and args.allow_arch != arch:
+        bundle_precheck.append(f"requested target {args.allow_arch} conflicts with {arch} bundle")
     if not args.no_compile_host and not bundle_precheck:
-        arch_target = (args.allow_arch or "gfx942") + ("" if args.allow_no_sramecc else ":sramecc+")
+        arch_target = arch + ":sramecc+"
         probe_bin, hip_ref_paths, host_notes = compile_host_helpers(
             args.bundle, work_dir, arch_target, block_x=resolved_bx
         )
@@ -1070,7 +1139,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "schema_version": 1,
             "milestone": "AMD08",
             "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "config": {"device_id": cfg.device_id, "block_x": cfg.block_x},
+            "config": {"arch": arch, "device_id": cfg.device_id, "block_x": cfg.block_x},
             "host_notes": host_notes,
             "device": None,
             "compatibility_issues": bundle_precheck,
@@ -1095,7 +1164,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "schema_version": 1,
             "milestone": "AMD08",
             "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "config": {"device_id": cfg.device_id, "block_x": cfg.block_x},
+            "config": {"arch": arch, "device_id": cfg.device_id, "block_x": cfg.block_x},
             "host_notes": host_notes,
             "device": None,
             "compatibility_issues": [str(exc)],
@@ -1119,7 +1188,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(
         f"AMD08 {status}: passed={counts['passed']} failed={counts['failed']} "
         f"rejected={counts['rejected']} skipped={counts['skipped']} "
-        f"(report: {args.out / 'mi300x_qualification.md'})"
+        f"(report: {args.out / (DEVICE_NAMES[arch].lower() + '_qualification.md')})"
     )
     if status == "QUALIFIED_PASS":
         return 0

@@ -7,13 +7,17 @@ use amd_isa::AmdTarget;
 
 use crate::hsaco::{AbiLayout, HsacoError, VerifiedHsacoInfo};
 
-/// Two explicit schedules for the structured wrapping `u32` subgroup sum.
+/// Explicit schedules for the structured wrapping `u32` subgroup sum.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum SumSchedule {
     /// Baseline schedule: wave-uniform `v_readlane_b32` accumulation per logical half.
     ReadLane,
     /// 5-round XOR `ds_bpermute_b32` butterfly within each 32-lane half (+ 2-lane join for wave64).
     Butterfly,
+    /// gfx950 full-row DPP adds followed by one half-wave DS exchange.
+    Dpp,
+    /// gfx950 full-row DPP adds followed by register-only row swaps.
+    Register,
 }
 
 impl SumSchedule {
@@ -22,6 +26,8 @@ impl SumSchedule {
         match self {
             Self::ReadLane => "readlane",
             Self::Butterfly => "butterfly",
+            Self::Dpp => "dpp",
+            Self::Register => "register",
         }
     }
 }
@@ -31,12 +37,64 @@ impl SumSchedule {
 pub struct LaunchContract {
     pub entry_name: String,
     pub block_x: u32,
-    /// Maximum legal `grid_x` such that `grid_x * block_x * 4` fits inside 32-bit unsigned byte offset.
+    /// Width of the widest memory operation in dwords (at least one).
+    /// The u32 and f32 pointwise ABIs equate this with elements per physical work item.
+    /// For doubles use [`crate::Fp64Program::grid`] to account for tiles and halos.
+    pub elements_per_work_item: u32,
+    /// Maximum legal physical grid within the signed byte offset range.
     pub max_grid_x: u32,
     pub abi: AbiLayout,
     pub requires_disjoint_buffers: bool,
     pub logical_width: u32,
     pub physical_width: u32,
+}
+
+impl LaunchContract {
+    /// Resolve a packed, two-buffer u32 launch. The caller guarantees disjoint
+    /// allocations and a common power-of-two minimum alignment in bytes.
+    pub fn grid_for_u32(&self, elements: usize, alignment: u32) -> Result<u32, CodegenError> {
+        self.grid_for_words(elements, alignment, AbiLayout::two_u32_buffers())
+    }
+
+    /// Check the two-buffer FP32 pointwise launch contract.
+    pub fn grid_for_f32(&self, elements: usize, alignment: u32) -> Result<u32, CodegenError> {
+        self.grid_for_words(elements, alignment, AbiLayout::two_f32_buffers())
+    }
+
+    fn grid_for_words(
+        &self,
+        elements: usize,
+        alignment: u32,
+        abi: AbiLayout,
+    ) -> Result<u32, CodegenError> {
+        let words = self.elements_per_work_item;
+        if self.abi != abi
+            || !matches!(words, 1 | 4)
+            || !alignment.is_power_of_two()
+            || alignment < 4 * words
+        {
+            return Err(CodegenError::new(
+                "launch",
+                "invalid pointwise ABI or buffer alignment",
+            ));
+        }
+        let per_group = self
+            .block_x
+            .checked_mul(words)
+            .ok_or_else(|| CodegenError::new("launch", "invalid workgroup size"))?
+            as usize;
+        if elements == 0
+            || per_group == 0
+            || !elements.is_multiple_of(per_group)
+            || elements / per_group > self.max_grid_x as usize
+        {
+            return Err(CodegenError::new(
+                "launch",
+                "pointwise launch requires complete groups within the byte offset limit",
+            ));
+        }
+        Ok((elements / per_group) as u32)
+    }
 }
 
 /// Compilation diagnostics and resource accounting emitted for every verified artifact.
@@ -52,7 +110,15 @@ pub struct CompileReport {
     pub lds_bytes: u32,
     pub scratch_bytes: u32,
     pub wait_count: usize,
+    /// Virtual words assigned an actual spill slot, excluding rematerialization.
     pub spill_count: usize,
+    /// Static spill traffic in 32-bit words, including loop backedge copies.
+    pub spill_loads: usize,
+    /// An aligned double-word store contributes two words.
+    pub spill_stores: usize,
+    pub rematerializations: usize,
+    /// Per-lane global spill storage. LDS spills are included in lds_bytes.
+    pub spill_frame_bytes: usize,
     pub lower_us: u64,
     pub encode_us: u64,
     pub verify_us: u64,
@@ -72,7 +138,33 @@ pub struct AmdArtifact {
     hsaco_info: VerifiedHsacoInfo,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Allocation {
+    pub spills: usize,
+    pub loads: usize,
+    pub stores: usize,
+    pub store_drains: usize,
+    pub recreated: usize,
+    pub frame: usize,
+}
+
 impl AmdArtifact {
+    pub(crate) fn with_allocation(mut self, a: Allocation) -> Self {
+        self.report.spill_count = a.spills;
+        self.report.spill_loads = a.loads;
+        self.report.spill_stores = a.stores;
+        self.report.rematerializations = a.recreated;
+        self.report.spill_frame_bytes = a.frame;
+        self
+    }
+
+    pub(crate) fn restrict_grid(&mut self, limit: u32) {
+        self.contract.max_grid_x = self.contract.max_grid_x.min(limit);
+    }
+    pub(crate) fn restrict_to_one_group(&mut self) {
+        self.contract.max_grid_x = 1;
+    }
+
     pub(crate) fn new_verified(
         hsaco_bytes: Vec<u8>,
         target: AmdTarget,

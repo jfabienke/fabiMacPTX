@@ -1,0 +1,30 @@
+.version 8.0
+.target sm_80
+.address_size 64
+
+// Launch exactly one warp. Each buffer holds consecutive per-lane fragments.
+.visible .entry tensor_mma(.param .u64 A, .param .u64 B, .param .u64 C, .param .u64 D)
+{
+    .reg .b64 %p<4>;
+    ld.param.u64 %p0, [A];
+    ld.param.u64 %p1, [B];
+    ld.param.u64 %p2, [C];
+    ld.param.u64 %p3, [D];
+    .reg .b32 %a<4>, %b<2>, %lane;
+    .reg .f32 %c<4>, %d<4>;
+    .reg .b64 %x, %y;
+    mov.u32 %lane, %laneid;
+    mul.wide.u32 %x, %lane, 16;
+    mul.wide.u32 %y, %lane, 8;
+    add.u64 %p0, %p0, %x;
+    add.u64 %p1, %p1, %y;
+    add.u64 %p2, %p2, %x;
+    add.u64 %p3, %p3, %x;
+    ld.global.v4.b32 {%a0, %a1, %a2, %a3}, [%p0];
+    ld.global.v2.b32 {%b0, %b1}, [%p1];
+    ld.global.v4.f32 {%c0, %c1, %c2, %c3}, [%p2];
+    mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32
+        {%d0, %d1, %d2, %d3}, {%a0, %a1, %a2, %a3}, {%b0, %b1}, {%c0, %c1, %c2, %c3};
+    st.global.v4.f32 [%p3], {%d0, %d1, %d2, %d3};
+    ret;
+}

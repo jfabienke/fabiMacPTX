@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! AMD CDNA3 (`gfx942`) admission, lowering, physical hazard verification, and HSACO emission
+//! AMD CDNA3/4 (`gfx942` and `gfx950`) admission, lowering, physical hazard verification, and HSACO emission
 //! for minimal exit, builder-proven 32-bit copy, and structured `SubgroupSum` plans.
 
 use std::time::Instant;
 
 use amd_isa::{
-    AmdArch, AmdInst, AmdTarget, Cdna3WaitCnt, ScalarSrc, Sgpr, SgprPair, SgprQuad, VecSrc, Vgpr,
+    AmdInst, AmdTarget, Cdna3WaitCnt, ScalarSrc, Sgpr, SgprPair, SgprQuad, VecSrc, Vgpr,
     decode_program, encode_program,
 };
 use kir::builder::{Binding, Dtype, SubgroupSum, VerifiedKernel};
 use kir::interp::FloatMode;
-use kir::ir::{Alu, Memory, Op, Ordering, Scope, Space, Special, Terminator, Type};
+use kir::ir::{Alu, Cmp, Memory, Op, Ordering, Scope, Space, Special, Terminator, Type};
 
 use crate::artifact::{AmdArtifact, CodegenError, CompileReport, LaunchContract, SumSchedule};
 use crate::hazards::{AbiLiveIns, verify_hazards_with_live_ins};
@@ -29,7 +29,7 @@ fn checked_max_grid_x(block_x: u32) -> Result<u32, CodegenError> {
 }
 
 /// Checks ABI live-ins, physical register def-before-use, implicit special registers
-/// (`SCC`/`VCC`/`EXEC`/`M0`), asynchronous memory/DS wait hazards, CDNA3 Table 11 wait-state
+/// (`SCC`/`VCC`/`EXEC`/`M0`), asynchronous memory/DS wait hazards, CDNA3/4 Table 11 wait-state
 /// separation rules, store completion before `S_ENDPGM`, and single terminal `S_ENDPGM`.
 ///
 /// # Errors
@@ -49,7 +49,11 @@ pub fn verify_hazards(
 }
 
 fn emit_two_buffer_prologue(block_x: u32, insts: &mut Vec<AmdInst>) {
-    // ABI live-ins on CDNA3 (gfx942):
+    emit_pointwise_prologue(block_x, insts, false, false);
+}
+
+pub(crate) fn emit_global_id(block_x: u32, insts: &mut Vec<AmdInst>) {
+    // ABI live-ins on CDNA3/4 (gfx942 and gfx950):
     //   s[0:1] = kernarg_segment_ptr
     //   s2     = workgroup_id_x
     //   v0     = workitem_id_x
@@ -80,27 +84,46 @@ fn emit_two_buffer_prologue(block_x: u32, insts: &mut Vec<AmdInst>) {
         lhs: VecSrc::Scalar(ScalarSrc::Sgpr(Sgpr(8))),
         rhs: Vgpr(0),
     });
-    // v2 = byte_offset = global_id_x << 2
+}
+
+fn emit_pointwise_prologue(block_x: u32, insts: &mut Vec<AmdInst>, wide: bool, reads_y: bool) {
+    emit_global_id(block_x, insts);
+    // Each work item owns either one u32 or four adjacent u32s.
     insts.push(AmdInst::VLshlrevB32 {
         dst: Vgpr(2),
-        shift: VecSrc::Scalar(ScalarSrc::InlineInt(2)),
+        shift: VecSrc::Scalar(ScalarSrc::InlineInt(if wide { 4 } else { 2 })),
         src: Vgpr(1),
     });
     // Wait for kernarg pointers s[4:7].
     insts.push(AmdInst::SWaitCnt(Cdna3WaitCnt::lgkmcnt(0)));
-    // v3 = x[i]
-    insts.push(AmdInst::GlobalLoadU32 {
-        dst: Vgpr(3),
-        vaddr: Vgpr(2),
-        saddr: SgprPair(4),
-        offset: 0,
-    });
-    // Wait for v3 before consuming it.
+    for (dst, saddr) in [
+        (Vgpr(if wide { 4 } else { 3 }), SgprPair(4)),
+        (Vgpr(if wide { 8 } else { 4 }), SgprPair(6)),
+    ] {
+        insts.push(if wide {
+            AmdInst::GlobalLoadU32x4 {
+                dst,
+                vaddr: Vgpr(2),
+                saddr,
+                offset: 0,
+            }
+        } else {
+            AmdInst::GlobalLoadU32 {
+                dst,
+                vaddr: Vgpr(2),
+                saddr,
+                offset: 0,
+            }
+        });
+        if !reads_y {
+            break;
+        }
+    }
     insts.push(AmdInst::SWaitCnt(Cdna3WaitCnt::vmcnt(0)));
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finalize_artifact(
+pub(crate) fn finalize_artifact(
     target: AmdTarget,
     entry_name: &str,
     block_x: u32,
@@ -114,7 +137,21 @@ fn finalize_artifact(
     target
         .validate()
         .map_err(|e| CodegenError::new("requirements", e.to_string()))?;
-    let max_grid_x = checked_max_grid_x(block_x)?;
+    let reusable = abi.kernarg_size == 72 && abi == crate::general::reusable_abi();
+    let elements_per_work_item = u32::from(
+        insts
+            .iter()
+            .map(|i| crate::hsaco::pointwise_width(i, reusable))
+            .max()
+            .unwrap_or(0)
+            .max(1),
+    );
+    // The four-buffer tensor ABI computes one tile from the work-item ID alone.
+    let max_grid_x = if abi.args.len() == 4 && !abi.enable_workgroup_id_x {
+        1
+    } else {
+        checked_max_grid_x(block_x)? / elements_per_work_item
+    };
     let wait_count = verify_hazards(target, &abi, insts)?;
 
     let t_enc = Instant::now();
@@ -163,6 +200,7 @@ fn finalize_artifact(
         entry_name: entry_name.to_owned(),
         block_x,
         max_grid_x,
+        elements_per_work_item,
         abi: abi.clone(),
         requires_disjoint_buffers,
         logical_width,
@@ -176,7 +214,7 @@ fn finalize_artifact(
         abi,
         sgpr_count,
         vgpr_count,
-        group_segment_fixed_size: 0,
+        group_segment_fixed_size: crate::hazards::lds_size(insts, block_x),
         private_segment_fixed_size: 0,
         code: code.clone(),
     })?;
@@ -191,10 +229,14 @@ fn finalize_artifact(
         inst_count: decoded.len(),
         sgpr_count,
         vgpr_count,
-        lds_bytes: 0,
+        lds_bytes: crate::hazards::lds_size(insts, block_x),
         scratch_bytes: 0,
         wait_count,
         spill_count: 0,
+        spill_loads: 0,
+        spill_stores: 0,
+        rematerializations: 0,
+        spill_frame_bytes: 0,
         lower_us,
         encode_us,
         verify_us,
@@ -208,7 +250,7 @@ fn finalize_artifact(
     ))
 }
 
-/// Compiles a minimal exit kernel (`s_endpgm`) for MI300X bring-up testing.
+/// Compiles a minimal exit kernel (`s_endpgm`) for CDNA bring-up testing.
 ///
 /// # Errors
 /// Returns [`CodegenError`] if geometry or target validation fails.
@@ -241,7 +283,7 @@ pub fn compile_minimal_exit(target: AmdTarget, block_x: u32) -> Result<AmdArtifa
     )
 }
 
-/// Compiles a standalone guarded 32-bit copy (`y[i] = x[i]`) for `gfx942` (CDNA3).
+/// Compiles a standalone guarded 32-bit copy (`y[i] = x[i]`) for CDNA3/4.
 ///
 /// # Errors
 /// Returns [`CodegenError`] if target or geometry is unsupported.
@@ -249,7 +291,7 @@ pub fn compile_copy_u32(target: AmdTarget, block_x: u32) -> Result<AmdArtifact, 
     target
         .validate()
         .map_err(|e| CodegenError::new("requirements", e.to_string()))?;
-    if target.arch() != AmdArch::Cdna3 {
+    if !target.arch().is_cdna() {
         return Err(CodegenError::new(
             "requirements",
             format!(
@@ -310,7 +352,7 @@ pub fn admit_sum(plan: SubgroupSum, target: AmdTarget) -> Result<AmdAdmission, C
     target
         .validate()
         .map_err(|e| CodegenError::new("requirements", e.to_string()))?;
-    if target.arch() != AmdArch::Cdna3 {
+    if !target.arch().is_cdna() {
         return Err(CodegenError::new(
             "requirements",
             format!(
@@ -354,11 +396,11 @@ pub fn admit_sum(plan: SubgroupSum, target: AmdTarget) -> Result<AmdAdmission, C
     })
 }
 
-/// Compiles a structured wrapping `u32` [`SubgroupSum`] plan directly to native `gfx942` HSACO V5
+/// Compiles a structured wrapping `u32` [`SubgroupSum`] plan directly to native CDNA3/4 HSACO V5
 /// without Clang, LLVM, or LLD.
 ///
 /// Supports BOTH `Logical32` (two independent 32-lane sums per 64-lane wave) and `Native` (one
-/// 64-lane sum per wave) under BOTH [`SumSchedule::ReadLane`] and [`SumSchedule::Butterfly`].
+/// 64-lane sum per wave) with additional gfx950 DPP and register variants.
 ///
 /// # Errors
 /// Returns [`CodegenError`] if the plan/target combination is unsupported or verification fails.
@@ -435,7 +477,7 @@ pub fn compile_sum(
                         rhs: ScalarSrc::Sgpr(Sgpr(11)),
                     });
                 }
-                // Move both half sums to VGPRs (respecting CDNA3 single constant-bus port on V_CNDMASK).
+                // Move both half sums to VGPRs (respecting CDNA single constant-bus port on V_CNDMASK).
                 insts.push(AmdInst::VMovB32 {
                     dst: Vgpr(4),
                     src: VecSrc::Scalar(ScalarSrc::Sgpr(Sgpr(10))),
@@ -462,61 +504,105 @@ pub fn compile_sum(
                 Vgpr(4)
             }
         }
-        SumSchedule::Butterfly => {
-            // lane = tid_x & 63 (preserves bit 5 = half_base, so XOR with 1,2,4,8,16 stays in half!)
-            insts.push(AmdInst::VAndB32 {
-                dst: Vgpr(4),
-                lhs: VecSrc::Scalar(ScalarSrc::InlineInt(63)),
-                rhs: Vgpr(0),
-            });
-            for dist in [1i8, 2, 4, 8, 16] {
-                insts.push(AmdInst::VXorB32 {
-                    dst: Vgpr(5),
-                    lhs: VecSrc::Scalar(ScalarSrc::InlineInt(dist)),
-                    rhs: Vgpr(4),
-                });
-                insts.push(AmdInst::VLshlrevB32 {
-                    dst: Vgpr(5),
-                    shift: VecSrc::Scalar(ScalarSrc::InlineInt(2)),
-                    src: Vgpr(5),
-                });
-                insts.push(AmdInst::DsBpermuteB32 {
-                    dst: Vgpr(6),
-                    addr: Vgpr(5),
-                    data: Vgpr(3),
-                    offset: 0,
-                });
-                insts.push(AmdInst::SWaitCnt(Cdna3WaitCnt::lgkmcnt(0)));
-                insts.push(AmdInst::VAddU32 {
-                    dst: Vgpr(3),
-                    lhs: VecSrc::Vgpr(Vgpr(6)),
-                    rhs: Vgpr(3),
-                });
+        SumSchedule::Butterfly | SumSchedule::Dpp | SumSchedule::Register => {
+            if schedule != SumSchedule::Butterfly {
+                if target.arch() != amd_isa::AmdArch::Cdna4 {
+                    return Err(CodegenError::new(
+                        "requirements",
+                        "register exchanges require gfx950",
+                    ));
+                }
+                for perm in amd_isa::DppSum::ALL {
+                    insts.extend([
+                        AmdInst::SNop { count: 1 },
+                        AmdInst::DppAdd { reg: Vgpr(3), perm },
+                    ]);
+                }
             }
-            if logical_w == 64 {
-                // CDNA3 ISA Section 4.5 Table 11: 1 mandatory wait state (`s_nop 0`) between the
-                // VALU `v_add_u32` writing v3 and `v_readlane_b32` reading v3.
-                insts.push(AmdInst::SNop { count: 0 });
-                // Join the two independent 32-lane half sums via wave-uniform readlane.
-                insts.push(AmdInst::VReadlaneB32 {
-                    dst: Sgpr(10),
-                    src: Vgpr(3),
-                    lane: ScalarSrc::InlineInt(0),
+            if schedule == SumSchedule::Register {
+                // Copy the row sums, then exchange the upper and lower halves
+                // between the two registers. The sum is broadcast to both halves.
+                for half_wave in [false, true]
+                    .into_iter()
+                    .take(if logical_w == 64 { 2 } else { 1 })
+                {
+                    insts.extend([
+                        AmdInst::VMovB32 {
+                            dst: Vgpr(4),
+                            src: VecSrc::Vgpr(Vgpr(3)),
+                        },
+                        AmdInst::SNop { count: 1 },
+                        AmdInst::PermlaneSwap {
+                            dst: Vgpr(3),
+                            src: Vgpr(4),
+                            half_wave,
+                        },
+                        AmdInst::VAddU32 {
+                            dst: Vgpr(3),
+                            lhs: VecSrc::Vgpr(Vgpr(4)),
+                            rhs: Vgpr(3),
+                        },
+                    ]);
+                }
+            } else {
+                // lane = tid_x & 63 (preserves bit 5 = half_base, so XOR with 1,2,4,8,16 stays in half!)
+                insts.push(AmdInst::VAndB32 {
+                    dst: Vgpr(4),
+                    lhs: VecSrc::Scalar(ScalarSrc::InlineInt(63)),
+                    rhs: Vgpr(0),
                 });
-                insts.push(AmdInst::VReadlaneB32 {
-                    dst: Sgpr(11),
-                    src: Vgpr(3),
-                    lane: ScalarSrc::InlineInt(32),
-                });
-                insts.push(AmdInst::SAddU32 {
-                    dst: Sgpr(10),
-                    lhs: ScalarSrc::Sgpr(Sgpr(10)),
-                    rhs: ScalarSrc::Sgpr(Sgpr(11)),
-                });
-                insts.push(AmdInst::VMovB32 {
-                    dst: Vgpr(3),
-                    src: VecSrc::Scalar(ScalarSrc::Sgpr(Sgpr(10))),
-                });
+                for dist in [1i8, 2, 4, 8, 16] {
+                    if schedule == SumSchedule::Dpp && dist != 16 {
+                        continue;
+                    }
+                    insts.push(AmdInst::VXorB32 {
+                        dst: Vgpr(5),
+                        lhs: VecSrc::Scalar(ScalarSrc::InlineInt(dist)),
+                        rhs: Vgpr(4),
+                    });
+                    insts.push(AmdInst::VLshlrevB32 {
+                        dst: Vgpr(5),
+                        shift: VecSrc::Scalar(ScalarSrc::InlineInt(2)),
+                        src: Vgpr(5),
+                    });
+                    insts.push(AmdInst::DsBpermuteB32 {
+                        dst: Vgpr(6),
+                        addr: Vgpr(5),
+                        data: Vgpr(3),
+                        offset: 0,
+                    });
+                    insts.push(AmdInst::SWaitCnt(Cdna3WaitCnt::lgkmcnt(0)));
+                    insts.push(AmdInst::VAddU32 {
+                        dst: Vgpr(3),
+                        lhs: VecSrc::Vgpr(Vgpr(6)),
+                        rhs: Vgpr(3),
+                    });
+                }
+                if logical_w == 64 {
+                    // CDNA3/4 ISA Section 4.5 Table 11: 1 mandatory wait state (`s_nop 0`) between the
+                    // VALU `v_add_u32` writing v3 and `v_readlane_b32` reading v3.
+                    insts.push(AmdInst::SNop { count: 0 });
+                    // Join the two independent 32-lane half sums via wave-uniform readlane.
+                    insts.push(AmdInst::VReadlaneB32 {
+                        dst: Sgpr(10),
+                        src: Vgpr(3),
+                        lane: ScalarSrc::InlineInt(0),
+                    });
+                    insts.push(AmdInst::VReadlaneB32 {
+                        dst: Sgpr(11),
+                        src: Vgpr(3),
+                        lane: ScalarSrc::InlineInt(32),
+                    });
+                    insts.push(AmdInst::SAddU32 {
+                        dst: Sgpr(10),
+                        lhs: ScalarSrc::Sgpr(Sgpr(10)),
+                        rhs: ScalarSrc::Sgpr(Sgpr(11)),
+                    });
+                    insts.push(AmdInst::VMovB32 {
+                        dst: Vgpr(3),
+                        src: VecSrc::Scalar(ScalarSrc::Sgpr(Sgpr(10))),
+                    });
+                }
             }
             Vgpr(3)
         }
@@ -559,10 +645,23 @@ pub fn admit_verified_kernel(
     target: AmdTarget,
     block_x: u32,
 ) -> Result<AmdAdmission, CodegenError> {
+    Ok(plan_pointwise(kernel, target, block_x, false, None, false)?.0)
+}
+
+// Generate a bounded straight-line register plan during admission. Address SSA is
+// checked independently of value SSA so integers cannot become arbitrary pointers.
+fn plan_pointwise(
+    kernel: &VerifiedKernel,
+    target: AmdTarget,
+    block_x: u32,
+    prefer_wide: bool,
+    fp: Option<F32Schedule>,
+    reuse: bool,
+) -> Result<(AmdAdmission, Vec<AmdInst>), CodegenError> {
     target
         .validate()
         .map_err(|e| CodegenError::new("requirements", e.to_string()))?;
-    if target.arch() != AmdArch::Cdna3 {
+    if !target.arch().is_cdna() {
         return Err(CodegenError::new(
             "requirements",
             format!(
@@ -600,13 +699,32 @@ pub fn admit_verified_kernel(
             "subgroup observations must use structured compile_sum in AMD06",
         ));
     }
+    let elem = if fp.is_some() {
+        Type::Scalar(kir::ir::Scalar::F32)
+    } else {
+        Type::I32
+    };
     for req in reqs.operations() {
         let op = req.operation.op;
         let allowed = match op {
-            Op::Const(_) | Op::Address => true,
+            Op::Const(_)
+            | Op::Address
+            | Op::Select
+            | Op::Cmp {
+                kind: Cmp::Eq,
+                ftz: false,
+                ..
+            } => true,
             Op::Special(Special::CtaidX | Special::NtidX | Special::TidX) => true,
             Op::Alu {
-                kind: Alu::Add | Alu::Mul | Alu::Mad | Alu::Shl,
+                kind: Alu::Add | Alu::Mul | Alu::Fma,
+                float,
+                ..
+            } if fp.is_some() && req.operation.outputs == [elem] => {
+                *float == kir::ir::Float::default()
+            }
+            Op::Alu {
+                kind: Alu::Add | Alu::Mul | Alu::Mad | Alu::Shl | Alu::And | Alu::Or | Alu::Xor,
                 ..
             } => req
                 .operation
@@ -652,12 +770,12 @@ pub fn admit_verified_kernel(
         ));
     }
 
-    // Check bindings: exact two-buffer u32 copy `[Input(U32), InOut(U32)]`.
+    let dtype = if fp.is_some() { Dtype::F32 } else { Dtype::U32 };
     let bindings = kernel.bindings();
-    if bindings != [Binding::Input(Dtype::U32), Binding::InOut(Dtype::U32)] {
+    if bindings != [Binding::Input(dtype), Binding::InOut(dtype)] {
         return Err(CodegenError::new(
             "requirements",
-            "only [Input(U32), InOut(U32)] typed copy kernels are admitted in AMD06",
+            format!("expected [Input({dtype:?}), InOut({dtype:?})]"),
         ));
     }
 
@@ -675,8 +793,7 @@ pub fn admit_verified_kernel(
         ));
     }
 
-    // Verify exact SSA dataflow: strictly `y[global_id_x] = x[global_id_x]` with relaxed global
-    // 32-bit load from param offset 0 (`x`) and store to param offset 8 (`y`), no hidden effects.
+    // Every memory access must use the exact global ID and the 4-byte stride.
     let mut val_types = std::collections::HashMap::new();
     let mut const_u64 = std::collections::HashMap::new();
     let mut param_ptrs = std::collections::HashMap::new();
@@ -688,19 +805,188 @@ pub fn admit_verified_kernel(
     let mut addr_origins = std::collections::HashMap::new();
     let mut global_ptrs = std::collections::HashMap::new();
 
-    let mut global_loads = 0usize;
-    let mut global_stores = 0usize;
-    let mut loaded_val = None;
-    let mut stored_val = None;
-    let mut load_slot = None;
-    let mut store_slot = None;
+    let mut values = std::collections::HashMap::new();
+    let mut comparisons = std::collections::HashMap::new();
+    let mut body = Vec::new();
+    let mut output = None;
+    let (mut reads_x, mut reads_y) = (false, false);
+    // Each SSA value maps to a consecutive VGPR tuple. Preserve the scalar
+    // register budget for longer expressions instead of spilling or rejecting.
+    let wide = prefer_wide
+        && (fp.is_some()
+            || k.blocks[0]
+                .insts
+                .iter()
+                .filter(|i| {
+                    i.results.first().is_some_and(|r| r.ty == Type::I32)
+                        && matches!(
+                            i.op,
+                            Op::Const(_)
+                                | Op::Select
+                                | Op::Alu {
+                                    kind: Alu::Add | Alu::Mul | Alu::And | Alu::Or | Alu::Xor,
+                                    ..
+                                }
+                        )
+                })
+                .count()
+                <= (64 - 12) / 4);
+    let (x_reg, y_reg, first, words) = if wide {
+        (Vgpr(4), Vgpr(8), 12, 4u8)
+    } else {
+        (Vgpr(3), Vgpr(4), 5, 1u8)
+    };
+    let mut fresh = (first..64).step_by(usize::from(words)).map(Vgpr);
+    let mut alloc = || {
+        fresh
+            .next()
+            .ok_or_else(|| CodegenError::new("lower", "pointwise VGPR budget exceeded"))
+    };
+    let invalid = || CodegenError::new("lower", "unproven value or address in pointwise kernel");
 
-    for inst in &k.blocks[0].insts {
+    // FP32 temporaries own disjoint complete tuples. X and Y remain
+    // reserved because multiple loads may name the same input register.
+    let mut last = std::collections::HashMap::new();
+    let mut free = Vec::new();
+    if reuse {
+        for (ip, inst) in k.blocks[0].insts.iter().enumerate() {
+            for arg in &inst.args {
+                last.insert(*arg, ip);
+            }
+        }
+    }
+    for (ip, inst) in k.blocks[0].insts.iter().enumerate() {
         for r in &inst.results {
             val_types.insert(r.id, r.ty);
         }
         let def = inst.results.first().map(|r| (r.id, r.ty));
         match (&inst.op, def) {
+            (Op::Alu { kind, .. }, Some((id, Type::Scalar(kir::ir::Scalar::F32))))
+                if fp.is_some() =>
+            {
+                if reuse {
+                    // Reads precede writes for each independent pair. Consume
+                    // each last use once, even when both operands are equal.
+                    for arg in &inst.args {
+                        if last.get(arg) == Some(&ip)
+                            && let Some(&v) = values.get(arg)
+                            && v != x_reg
+                            && v != y_reg
+                        {
+                            last.remove(arg);
+                            free.push(v);
+                        }
+                    }
+                }
+                let dst = match free.pop() {
+                    Some(v) => v,
+                    None => alloc()?,
+                };
+                let pair = fp == Some(F32Schedule::Packed);
+                for w in (0..words).step_by(if pair { 2 } else { 1 }) {
+                    let reg = |j: usize| {
+                        values
+                            .get(&inst.args[j])
+                            .map(|v: &Vgpr| Vgpr(v.0 + w))
+                            .ok_or_else(invalid)
+                    };
+                    let (dst, a, b) = (Vgpr(dst.0 + w), reg(0)?, reg(1)?);
+                    if pair {
+                        use amd_isa::PackedF32Op as Op;
+                        let op = match kind {
+                            Alu::Add => Op::Add,
+                            Alu::Mul => Op::Mul,
+                            Alu::Fma => Op::Fma(reg(2)?),
+                            _ => return Err(invalid()),
+                        };
+                        body.push(AmdInst::PackedF32 { op, dst, a, b });
+                        continue;
+                    }
+                    body.push(match kind {
+                        Alu::Add => AmdInst::VAddF32 {
+                            dst,
+                            lhs: VecSrc::Vgpr(a),
+                            rhs: b,
+                        },
+                        Alu::Mul => AmdInst::VMulF32 {
+                            dst,
+                            lhs: VecSrc::Vgpr(a),
+                            rhs: b,
+                        },
+                        Alu::Fma => AmdInst::VFmaF32 {
+                            dst,
+                            a,
+                            b,
+                            c: reg(2)?,
+                        },
+                        _ => return Err(invalid()),
+                    });
+                }
+                values.insert(id, dst);
+            }
+            (Op::Const(v), Some((id, Type::I32))) => {
+                let dst = alloc()?;
+                for w in 0..words {
+                    body.push(AmdInst::VMovB32 {
+                        dst: Vgpr(dst.0 + w),
+                        src: VecSrc::from_u32(*v as u32),
+                    });
+                }
+                values.insert(id, dst);
+            }
+            (
+                Op::Alu {
+                    kind: kind @ (Alu::Add | Alu::Mul | Alu::And | Alu::Or | Alu::Xor),
+                    ..
+                },
+                Some((id, Type::I32)),
+            ) => {
+                let lhs = *values.get(&inst.args[0]).ok_or_else(invalid)?;
+                let rhs = *values.get(&inst.args[1]).ok_or_else(invalid)?;
+                let dst = alloc()?;
+                for w in 0..words {
+                    let lhs = VecSrc::Vgpr(Vgpr(lhs.0 + w));
+                    let rhs = Vgpr(rhs.0 + w);
+                    let dst = Vgpr(dst.0 + w);
+                    body.push(match kind {
+                        Alu::Add => AmdInst::VAddU32 { dst, lhs, rhs },
+                        Alu::Mul => AmdInst::VMulLoU32 {
+                            dst,
+                            lhs,
+                            rhs: VecSrc::Vgpr(rhs),
+                        },
+                        Alu::And => AmdInst::VAndB32 { dst, lhs, rhs },
+                        Alu::Or => AmdInst::VOrB32 { dst, lhs, rhs },
+                        Alu::Xor => AmdInst::VXorB32 { dst, lhs, rhs },
+                        _ => return Err(invalid()),
+                    });
+                }
+                values.insert(id, dst);
+            }
+            (Op::Cmp { kind: Cmp::Eq, .. }, Some((id, Type::PRED))) => {
+                let lhs = *values.get(&inst.args[0]).ok_or_else(invalid)?;
+                let rhs = *values.get(&inst.args[1]).ok_or_else(invalid)?;
+                comparisons.insert(id, (lhs, rhs));
+            }
+            (Op::Select, Some((id, Type::I32))) => {
+                // Materialize the predicate at the use, since all compares share VCC.
+                let &(lhs, rhs) = comparisons.get(&inst.args[0]).ok_or_else(invalid)?;
+                let true_src = *values.get(&inst.args[1]).ok_or_else(invalid)?;
+                let false_src = *values.get(&inst.args[2]).ok_or_else(invalid)?;
+                let dst = alloc()?;
+                for w in 0..words {
+                    body.push(AmdInst::VCmpEqU32 {
+                        lhs: VecSrc::Vgpr(Vgpr(lhs.0 + w)),
+                        rhs: Vgpr(rhs.0 + w),
+                    });
+                    body.push(AmdInst::VCndMaskB32 {
+                        dst: Vgpr(dst.0 + w),
+                        false_src: VecSrc::Vgpr(Vgpr(false_src.0 + w)),
+                        true_src: Vgpr(true_src.0 + w),
+                    });
+                }
+                values.insert(id, dst);
+            }
             (Op::Const(v), Some((id, Type::I64))) => {
                 const_u64.insert(id, *v);
             }
@@ -777,56 +1063,83 @@ pub fn admit_verified_kernel(
                         param_bases.insert(id, off);
                     }
                 } else if ptr_ty == Some(Type::Ptr(Space::Global)) {
-                    if inst.results.len() != 1 || ty != Type::I32 {
+                    if inst.results.len() != 1 || ty != elem {
                         return Err(CodegenError::new(
                             "lower",
-                            "only 32-bit global u32 loads are admitted",
+                            "global load type must match the launch binding",
                         ));
                     }
-                    global_loads += 1;
-                    loaded_val = Some(id);
-                    load_slot = ptr_id.and_then(|p| global_ptrs.get(&p)).copied();
+                    if output.is_some() {
+                        return Err(invalid());
+                    }
+                    let reg = match ptr_id.and_then(|p| global_ptrs.get(&p)).copied() {
+                        Some(0) => {
+                            reads_x = true;
+                            x_reg
+                        }
+                        Some(8) => {
+                            reads_y = true;
+                            y_reg
+                        }
+                        _ => return Err(invalid()),
+                    };
+                    values.insert(id, reg);
+                } else {
+                    return Err(invalid());
                 }
             }
-            (
-                Op::Store(Memory {
-                    scope: Scope::Gpu | Scope::Cta,
-                    order: Ordering::Relaxed,
-                }),
-                None,
-            ) => {
-                if inst.args.len() != 2 {
-                    return Err(CodegenError::new("lower", "malformed global store"));
+            (Op::Store(_), None) => {
+                if output.is_some() || global_ptrs.get(&inst.args[0]) != Some(&8) {
+                    return Err(invalid());
                 }
-                global_stores += 1;
-                store_slot = global_ptrs.get(&inst.args[0]).copied();
-                stored_val = Some(inst.args[1]);
+                output = Some(*values.get(&inst.args[1]).ok_or_else(invalid)?);
             }
-            _ => {}
+            _ => return Err(invalid()),
         }
     }
-    if global_loads != 1
-        || global_stores != 1
-        || loaded_val != stored_val
-        || load_slot != Some(0)
-        || store_slot != Some(8)
-    {
-        return Err(CodegenError::new(
-            "lower",
-            "kernel does not match strict one-element-per-lane `y[gid] = x[gid]` u32 copy",
-        ));
+    let data = output.ok_or_else(invalid)?;
+    if !reads_x || data == y_reg {
+        return Err(invalid());
     }
-
-    Ok(AmdAdmission {
-        target,
-        block_x,
-        pattern: "copy_u32",
-    })
+    let pattern = match (data == x_reg && !reads_y && body.is_empty(), wide) {
+        (true, false) => "copy_u32",
+        (true, true) => "copy_u32x4",
+        (false, false) => "pointwise_u32",
+        (false, true) => "pointwise_u32x4",
+    };
+    let mut insts = Vec::with_capacity(body.len() + 11);
+    emit_pointwise_prologue(block_x, &mut insts, wide, reads_y);
+    insts.extend(body);
+    insts.push(if wide {
+        AmdInst::GlobalStoreU32x4 {
+            vaddr: Vgpr(2),
+            data,
+            saddr: SgprPair(6),
+            offset: 0,
+        }
+    } else {
+        AmdInst::GlobalStoreU32 {
+            vaddr: Vgpr(2),
+            data,
+            saddr: SgprPair(6),
+            offset: 0,
+        }
+    });
+    insts.push(AmdInst::SWaitCnt(Cdna3WaitCnt::vmcnt(0)));
+    insts.push(AmdInst::SEndpgm);
+    Ok((
+        AmdAdmission {
+            target,
+            block_x,
+            pattern,
+        },
+        insts,
+    ))
 }
 
-/// Admits and compiles a verified builder-constructed KIR kernel for `gfx942`.
+/// Admits and compiles a verified builder-constructed KIR kernel for CDNA3/4.
 ///
-/// Uses [`admit_verified_kernel`] directly so admission and compilation cannot disagree.
+/// Shares its plan with [`admit_verified_kernel`] so admission and compilation cannot disagree.
 ///
 /// # Errors
 /// Returns [`CodegenError`] at stage `"requirements"` or `"lower"` on any unsupported kernel.
@@ -835,6 +1148,141 @@ pub fn compile_verified_kernel(
     target: AmdTarget,
     block_x: u32,
 ) -> Result<AmdArtifact, CodegenError> {
-    let _ = admit_verified_kernel(kernel, target, block_x)?;
-    compile_copy_u32(target, block_x)
+    compile_pointwise(kernel, target, block_x, false)
+}
+
+/// Compile a builder-proven pointwise program for two disjoint buffers.
+/// `alignment` is the minimum guaranteed byte alignment of both device pointers.
+/// Fall back to scalar for incomplete vector groups or high register pressure.
+/// The returned grid counts physical workgroups, not logical elements.
+pub fn compile_for_u32_launch(
+    kernel: &VerifiedKernel,
+    target: AmdTarget,
+    block_x: u32,
+    elements: usize,
+    alignment: u32,
+) -> Result<(AmdArtifact, u32), CodegenError> {
+    let prefer_wide = alignment >= 16
+        && (1..=1024).contains(&block_x)
+        && elements.is_multiple_of(4 * block_x as usize);
+    let art = compile_pointwise(kernel, target, block_x, prefer_wide)?;
+    let grid = art.contract().grid_for_u32(elements, alignment)?;
+    Ok((art, grid))
+}
+
+/// Explicit arithmetic and memory width for verified gfx950 pointwise kernels.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum F32Schedule {
+    Scalar,
+    Wide,
+    Packed,
+}
+
+/// Compile equal-sized, disjoint FP32 buffers. The caller must guarantee
+/// complete groups and a common power-of-two minimum alignment in bytes.
+pub fn compile_for_f32_launch(
+    kernel: &VerifiedKernel,
+    target: AmdTarget,
+    block_x: u32,
+    elements: usize,
+    alignment: u32,
+    schedule: F32Schedule,
+) -> Result<(AmdArtifact, u32), CodegenError> {
+    compile_f32(
+        kernel, target, block_x, elements, alignment, schedule, false,
+    )
+}
+
+/// Fuse an ordered chain over the same disjoint X and Y buffers. Only the
+/// final Y may be observed. Preserve explicit rounding at every operator.
+pub fn compile_fused_f32_launch(
+    stages: &[&VerifiedKernel],
+    target: AmdTarget,
+    block_x: u32,
+    elements: usize,
+    alignment: u32,
+    schedule: F32Schedule,
+) -> Result<(AmdArtifact, u32), CodegenError> {
+    let Some((first, rest)) = stages.split_first() else {
+        return Err(CodegenError::new("fusion", "empty FP32 chain"));
+    };
+    let fused = first
+        .then_many(rest)
+        .map_err(|e| CodegenError::new("fusion", e.to_string()))?;
+    compile_f32(&fused, target, block_x, elements, alignment, schedule, true)
+}
+
+fn compile_f32(
+    kernel: &VerifiedKernel,
+    target: AmdTarget,
+    block_x: u32,
+    elements: usize,
+    alignment: u32,
+    schedule: F32Schedule,
+    reuse: bool,
+) -> Result<(AmdArtifact, u32), CodegenError> {
+    let art = emit_f32(kernel, target, block_x, schedule, reuse)?;
+    let grid = art.contract().grid_for_f32(elements, alignment)?;
+    Ok((art, grid))
+}
+
+pub(crate) fn emit_f32(
+    kernel: &VerifiedKernel,
+    target: AmdTarget,
+    block_x: u32,
+    schedule: F32Schedule,
+    reuse: bool,
+) -> Result<AmdArtifact, CodegenError> {
+    if target.arch() != amd_isa::AmdArch::Cdna4 {
+        return Err(CodegenError::new(
+            "requirements",
+            "FP32 pointwise schedules require gfx950",
+        ));
+    }
+    let now = Instant::now();
+    let (_, code) = plan_pointwise(
+        kernel,
+        target,
+        block_x,
+        schedule != F32Schedule::Scalar,
+        Some(schedule),
+        reuse,
+    )?;
+    let label = match schedule {
+        F32Schedule::Scalar => "f32_scalar",
+        F32Schedule::Wide => "f32_wide",
+        F32Schedule::Packed => "f32_packed",
+    };
+    finalize_artifact(
+        target,
+        "kir_main",
+        block_x,
+        AbiLayout::two_f32_buffers(),
+        64,
+        label,
+        true,
+        &code,
+        now.elapsed().as_micros() as u64,
+    )
+}
+
+fn compile_pointwise(
+    kernel: &VerifiedKernel,
+    target: AmdTarget,
+    block_x: u32,
+    prefer_wide: bool,
+) -> Result<AmdArtifact, CodegenError> {
+    let t = Instant::now();
+    let (plan, insts) = plan_pointwise(kernel, target, block_x, prefer_wide, None, false)?;
+    finalize_artifact(
+        target,
+        "kir_main",
+        block_x,
+        AbiLayout::two_u32_buffers(),
+        u32::from(target.wave_size()),
+        plan.pattern,
+        true,
+        &insts,
+        t.elapsed().as_micros() as u64,
+    )
 }

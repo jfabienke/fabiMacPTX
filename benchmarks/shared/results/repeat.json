@@ -1,0 +1,410 @@
+[
+  {
+    "case": "vec_add",
+    "target": "g13",
+    "records": {
+      "compile_ns": 10042.0,
+      "checked_replay_ns": 7875.0
+    },
+    "suite": {
+      "compile_ns": 10167.0,
+      "checked_replay_ns": 7875.0
+    },
+    "catalogue": {
+      "compile_ns": 10042.0,
+      "checked_replay_ns": 7875.0
+    },
+    "final": {
+      "compile_ns": 9917.0,
+      "checked_replay_ns": 7792.0
+    }
+  },
+  {
+    "case": "vec_add",
+    "target": "gfx942",
+    "records": {
+      "compile_ns": 249521.0,
+      "checked_replay_ns": 135000.0
+    },
+    "suite": {
+      "compile_ns": 251583.5,
+      "checked_replay_ns": 132667.0
+    },
+    "catalogue": {
+      "compile_ns": 247520.5,
+      "checked_replay_ns": 132104.0
+    },
+    "final": {
+      "compile_ns": 249792.0,
+      "checked_replay_ns": 132917.0
+    }
+  },
+  {
+    "case": "vec_add",
+    "target": "gfx950",
+    "records": {
+      "compile_ns": 254812.5,
+      "checked_replay_ns": 137021.0
+    },
+    "suite": {
+      "compile_ns": 259604.0,
+      "checked_replay_ns": 138541.5
+    },
+    "catalogue": {
+      "compile_ns": 257062.5,
+      "checked_replay_ns": 137084.0
+    },
+    "final": {
+      "compile_ns": 259250.0,
+      "checked_replay_ns": 139750.0
+    }
+  },
+  {
+    "case": "saxpy",
+    "target": "g13",
+    "records": {
+      "compile_ns": 13000.0,
+      "checked_replay_ns": 8791.0
+    },
+    "suite": {
+      "compile_ns": 12750.0,
+      "checked_replay_ns": 8834.0
+    },
+    "catalogue": {
+      "compile_ns": 12916.0,
+      "checked_replay_ns": 8625.0
+    },
+    "final": {
+      "compile_ns": 13000.0,
+      "checked_replay_ns": 8833.0
+    }
+  },
+  {
+    "case": "saxpy",
+    "target": "gfx942",
+    "records": {
+      "compile_ns": 269916.5,
+      "checked_replay_ns": 135917.0
+    },
+    "suite": {
+      "compile_ns": 274375.0,
+      "checked_replay_ns": 136750.0
+    },
+    "catalogue": {
+      "compile_ns": 273729.5,
+      "checked_replay_ns": 135625.0
+    },
+    "final": {
+      "compile_ns": 270458.0,
+      "checked_replay_ns": 135292.0
+    }
+  },
+  {
+    "case": "saxpy",
+    "target": "gfx950",
+    "records": {
+      "compile_ns": 277625.0,
+      "checked_replay_ns": 140583.5
+    },
+    "suite": {
+      "compile_ns": 277208.0,
+      "checked_replay_ns": 139542.0
+    },
+    "catalogue": {
+      "compile_ns": 276520.5,
+      "checked_replay_ns": 140104.5
+    },
+    "final": {
+      "compile_ns": 277979.0,
+      "checked_replay_ns": 141187.5
+    }
+  },
+  {
+    "case": "vec_add_ptx",
+    "target": "g13",
+    "suite": {
+      "compile_ns": 10292.0,
+      "checked_replay_ns": 7708.0
+    },
+    "catalogue": {
+      "compile_ns": 10250.0,
+      "checked_replay_ns": 7667.0
+    },
+    "final": {
+      "compile_ns": 10166.0,
+      "checked_replay_ns": 7667.0
+    }
+  },
+  {
+    "case": "vec_add_ptx",
+    "target": "gfx942",
+    "suite": {
+      "compile_ns": 260416.5,
+      "checked_replay_ns": 135187.5
+    },
+    "catalogue": {
+      "compile_ns": 256583.0,
+      "checked_replay_ns": 135354.0
+    },
+    "final": {
+      "compile_ns": 259187.5,
+      "checked_replay_ns": 134541.5
+    }
+  },
+  {
+    "case": "vec_add_ptx",
+    "target": "gfx950",
+    "suite": {
+      "compile_ns": 265354.5,
+      "checked_replay_ns": 139000.0
+    },
+    "catalogue": {
+      "compile_ns": 263458.0,
+      "checked_replay_ns": 139708.0
+    },
+    "final": {
+      "compile_ns": 264812.5,
+      "checked_replay_ns": 139042.0
+    }
+  },
+  {
+    "case": "vec_add_air",
+    "target": "g13",
+    "suite": {
+      "compile_ns": 10041.0,
+      "checked_replay_ns": 7666.0
+    },
+    "catalogue": {
+      "compile_ns": 10208.0,
+      "checked_replay_ns": 7625.0
+    },
+    "final": {
+      "compile_ns": 10000.0,
+      "checked_replay_ns": 7666.0
+    }
+  },
+  {
+    "case": "vec_add_air",
+    "target": "gfx942",
+    "suite": {
+      "compile_ns": 294041.0,
+      "checked_replay_ns": 147291.5
+    },
+    "catalogue": {
+      "compile_ns": 288417.0,
+      "checked_replay_ns": 146312.0
+    },
+    "final": {
+      "compile_ns": 288667.0,
+      "checked_replay_ns": 145416.0
+    }
+  },
+  {
+    "case": "vec_add_air",
+    "target": "gfx950",
+    "suite": {
+      "compile_ns": 295645.5,
+      "checked_replay_ns": 148770.5
+    },
+    "catalogue": {
+      "compile_ns": 294916.5,
+      "checked_replay_ns": 149166.0
+    },
+    "final": {
+      "compile_ns": 293271.0,
+      "checked_replay_ns": 151395.5
+    }
+  },
+  {
+    "case": "vec_add_native",
+    "target": "g13",
+    "suite": {
+      "compile_ns": 10333.0,
+      "checked_replay_ns": 7708.0
+    },
+    "catalogue": {
+      "compile_ns": 10083.0,
+      "checked_replay_ns": 7583.0
+    },
+    "final": {
+      "compile_ns": 10375.0,
+      "checked_replay_ns": 7583.0
+    }
+  },
+  {
+    "case": "vec_add_native",
+    "target": "gfx942",
+    "suite": {
+      "compile_ns": 312395.5,
+      "checked_replay_ns": 162167.0
+    },
+    "catalogue": {
+      "compile_ns": 308937.5,
+      "checked_replay_ns": 161792.0
+    },
+    "final": {
+      "compile_ns": 312729.5,
+      "checked_replay_ns": 162854.5
+    }
+  },
+  {
+    "case": "vec_add_native",
+    "target": "gfx950",
+    "suite": {
+      "compile_ns": 318895.5,
+      "checked_replay_ns": 164625.0
+    },
+    "catalogue": {
+      "compile_ns": 315000.0,
+      "checked_replay_ns": 164708.0
+    },
+    "final": {
+      "compile_ns": 319562.0,
+      "checked_replay_ns": 167500.0
+    }
+  },
+  {
+    "case": "disjoint",
+    "target": "g13",
+    "suite": {
+      "compile_ns": 11083.0,
+      "checked_replay_ns": 875.0
+    },
+    "catalogue": {
+      "compile_ns": 10792.0,
+      "checked_replay_ns": 875.0
+    },
+    "final": {
+      "compile_ns": 10875.0,
+      "checked_replay_ns": 834.0
+    }
+  },
+  {
+    "case": "disjoint",
+    "target": "gfx942",
+    "suite": {
+      "compile_ns": 164000.0,
+      "checked_replay_ns": 115250.0
+    },
+    "catalogue": {
+      "compile_ns": 162125.0,
+      "checked_replay_ns": 116562.0
+    },
+    "final": {
+      "compile_ns": 162042.0,
+      "checked_replay_ns": 118541.5
+    }
+  },
+  {
+    "case": "disjoint",
+    "target": "gfx950",
+    "suite": {
+      "compile_ns": 171854.5,
+      "checked_replay_ns": 120124.5
+    },
+    "catalogue": {
+      "compile_ns": 168084.0,
+      "checked_replay_ns": 119584.0
+    },
+    "final": {
+      "compile_ns": 171041.5,
+      "checked_replay_ns": 120958.0
+    }
+  },
+  {
+    "case": "same_view",
+    "target": "g13",
+    "suite": {
+      "compile_ns": 10833.0,
+      "checked_replay_ns": 875.0
+    },
+    "catalogue": {
+      "compile_ns": 10958.0,
+      "checked_replay_ns": 875.0
+    },
+    "final": {
+      "compile_ns": 11083.0,
+      "checked_replay_ns": 875.0
+    }
+  },
+  {
+    "case": "same_view",
+    "target": "gfx942",
+    "suite": {
+      "compile_ns": 164479.5,
+      "checked_replay_ns": 115187.5
+    },
+    "catalogue": {
+      "compile_ns": 160395.5,
+      "checked_replay_ns": 117042.0
+    },
+    "final": {
+      "compile_ns": 162417.0,
+      "checked_replay_ns": 115833.0
+    }
+  },
+  {
+    "case": "same_view",
+    "target": "gfx950",
+    "suite": {
+      "compile_ns": 173167.0,
+      "checked_replay_ns": 123000.0
+    },
+    "catalogue": {
+      "compile_ns": 172604.5,
+      "checked_replay_ns": 123792.0
+    },
+    "final": {
+      "compile_ns": 172333.5,
+      "checked_replay_ns": 125292.0
+    }
+  },
+  {
+    "case": "one_word",
+    "target": "g13",
+    "suite": {
+      "compile_ns": 10875.0,
+      "checked_replay_ns": 875.0
+    },
+    "catalogue": {
+      "compile_ns": 10792.0,
+      "checked_replay_ns": 834.0
+    },
+    "final": {
+      "compile_ns": 10917.0,
+      "checked_replay_ns": 875.0
+    }
+  },
+  {
+    "case": "one_word",
+    "target": "gfx942",
+    "suite": {
+      "compile_ns": 165479.5,
+      "checked_replay_ns": 115417.0
+    },
+    "catalogue": {
+      "compile_ns": 162083.0,
+      "checked_replay_ns": 116145.5
+    },
+    "final": {
+      "compile_ns": 159667.0,
+      "checked_replay_ns": 118687.5
+    }
+  },
+  {
+    "case": "one_word",
+    "target": "gfx950",
+    "suite": {
+      "compile_ns": 170437.5,
+      "checked_replay_ns": 119208.0
+    },
+    "catalogue": {
+      "compile_ns": 167583.0,
+      "checked_replay_ns": 120041.5
+    },
+    "final": {
+      "compile_ns": 171542.0,
+      "checked_replay_ns": 122062.5
+    }
+  }
+]

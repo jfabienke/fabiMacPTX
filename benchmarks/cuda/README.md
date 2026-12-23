@@ -383,8 +383,12 @@ records slot eligibility. A lost bit blocks recording.
 Inspect `target/cuda-coverage.jsonl` for per-entry diagnostics. Add offline
 fixtures to `check_samples.py` for new successes. Once tested, append the step
 with `python3 -B benchmarks/cuda/track_coverage.py target/cuda-corpus --record "Step name"`
-and rerun the checks. Recording a step refreshes the table above. CI prints the history, uploads the diagnostics and fails
-on unrecorded gains, changed entry identities or any individual downgrade.
+and rerun the checks. Recording a step refreshes the table above.
+[Full CI](../../docs/ci.md) runs on relevant main pushes and manual requests.
+It prints the history and fails on unrecorded gains, changed entry identities
+or any individual downgrade. Failed and manual runs retain diagnostics for
+three days. Compare every offline cohort with its reviewed manifest using
+`python3 -B benchmarks/cuda/hardware.py target/cuda-corpus --check-preflights target`.
 The `levels` string encodes each sorted file and entry pair from 0 (failed)
 through 1 (opaque), 2 (nonopaque KIR) and 3 (G13). Start a new series for a
 different compiler, corpus or target configuration. Keep the scanner offline. Never submit its output. To reproduce M06 on a
@@ -419,6 +423,81 @@ An absent in-segment source contributes zero. Segment bounds, original PTX,
 inputs, launch geometry and expected sums stay unchanged. All 100 pass
 with this policy in simulation and on the M1 Ultra. NVIDIA results remain
 pending. Use the separate diagnostic command above to test default behavior.
+
+### Core profile coverage
+
+The [requirements command](../../docs/kir-architecture.md#inspect-a-kernel)
+reports the operations and resources of one verified entry. Reproduce the
+[initial audit](results/kir-requirements.json) after building the release CLI.
+
+```sh
+python3 -B benchmarks/cuda/check_requirements.py target/cuda-corpus
+```
+
+The audit compares each report with the instruction count from `check` and
+rejects duplicate locations. It accounted for **429,600 instructions across
+634 entries**. Of these entries, 324 observe a logical warp and 24 have
+branches that could lead to different warp barriers.
+
+The conservative G13 profile accepts **47/634 entries (7.41%)** without
+launch evidence. The full compiler uses additional instructions, arena
+layouts and launch-specific checks. Its emission and simulation coverage
+are measured separately above. The most common gaps include unaligned
+workgroup barriers (259 entries), conversion variants (241), vector
+extraction (233) and down shuffles (187). Counts overlap. Adding the grid
+dimension rule removed an unknown operation from 287 entries and exposed
+two more direct parameter overflows. Other requirements kept the overall
+pass count unchanged.
+
+### Offline wave64 comparison
+
+After building the release CLI and generating `target/cuda-coverage.jsonl`
+with `track_coverage.py`, replay the pinned cases.
+
+```sh
+python3 -B benchmarks/cuda/check_wave64.py target/cuda-corpus --check
+```
+
+The [software wave64 scheduler](../../docs/kir-architecture.md#execute-on-wave64),
+KIR interpreter and G13 simulator must agree byte for byte on the entire
+dynamic arena and writable module globals. The run uses G13 arithmetic and strict O2 compilation. The
+runner checks case identities against the original fixture log, preserving
+its input data, launch policies and expected outputs. Results go to
+`target/wave64.cases.jsonl`. `--check` compares the summary and the digest
+of exact fixture IDs with the [recorded baseline](results/wave64.json).
+
+| Software profile | Exact cases | Entries with an exact case | Outside profile | Execution failures |
+|---|---:|---:|---:|---:|
+| Initial direct subset | 53/744 (7.12%) | 48/634 (7.57%) | 691 | 0 |
+| [KIR scalar operations and checked unaligned sync](results/wave64-initial.json) | 249/744 (33.47%) | 239/634 (37.70%) | 495 | 0 |
+| [W01 — Types, generic addresses and private memory](results/wave64-w01.json) | 268/744 (36.02%) | 258/634 (40.69%) | 476 | 0 |
+| [W02 — Module storage and binding](results/wave64-w02.json) | 293/744 (39.38%) | 276/634 (43.53%) | 451 | 0 |
+| [W03 — Wide memory, relaxed atomics and asynchronous copies](results/wave64-w03.json) | 482/744 (64.78%) | 441/634 (69.56%) | 262 | 0 |
+| [W04 — Masked matches and workgroup votes](results/wave64-w04.json) | 484/744 (65.05%) | 443/634 (69.87%) | 260 | 0 |
+| [W09 — Buffer-backed textures and surfaces](results/wave64-w09.json) | 556/744 (74.73%) | 502/634 (79.18%) | 188 | 0 |
+| [W10 — Serialized memory ordering](results/wave64-w10.json) | 623/744 (83.74%) | 558/634 (88.01%) | 121 | 0 |
+| [W11 — Shared storage and cooperative scratch](results/wave64.json) | 647/744 (86.96%) | 578/634 (91.17%) | 97 | 0 |
+
+W01 through W04 gained 19, 25, 189 and 2 exact cases respectively.
+[W05–W08](../amd/README.md) use a separate Native KIR sum experiment.
+No previously passing fixture ID disappeared during W09–W11.
+
+* **W09 gained 72 cases.** The 68 texture and nine surface cases overlap.
+  A focused test also rejects truncated descriptors whose payload would
+  otherwise extend into buffer guards.
+* **W10 gained 67 cases.** At this step, 67 cases issued volatile accesses
+  and 30 reached fences. The profile exercises one serial schedule. Tests
+  separately check acquire, release and acquire-release semantics.
+* **W11 gained 24 cases.** Twelve radix-sort cases used 33,856 or 34,304
+  shared bytes. Twelve cooperative reductions used reserved scratch space.
+  Twelve cases now exercise ordered accesses beyond the volatile and fence
+  counts. The 96 KiB simulator limit includes dynamic allocations.
+
+The 97 remaining cases are classified by their first exclusion. There are
+30 with `trap`, 15 specialized rendezvous, 15 matrix operations, 14 with
+`nanosleep`, nine clock or timer reads, seven system-scope operations and
+seven parameter overflows. Later blockers can overlap. Skipped cases provide
+no execution evidence.
 
 ## Cross-checking original PTX
 
@@ -1965,6 +2044,16 @@ python3 -B benchmarks/cuda/hardware.py --summary target/h02-live.jsonl
 ```
 
 ## Matched timings
+
+The [PTX, AIR and Native KIR comparison](frontends.md) uses the same O3
+build and 23 guarded G13 cases for all three frontends. It includes matched
+six-entry module compilation, cache hits and single-dispatch GPU timings.
+The [optimization results](frontend-optimization.md) track each PTX change
+and compare the common pointwise shader with the previous binaries.
+The [resident-buffer follow-up](frontend-access.md) covers all 69 bounds
+checks and compares the 11 newly qualified PTX cases with AIR, KIR and Metal.
+The [batched reduction experiment](row-plan.md) then regroups eight rows
+per threadgroup and measures compilation, cache hits and warm throughput.
 
 The [Native KIR comparison](native-scaling.md) measures six Rust-built
 kernels on the same 23 inputs as NVCC PTX and hand-written Metal. Both

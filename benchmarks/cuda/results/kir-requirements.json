@@ -1,0 +1,65 @@
+{
+  "entries": 634,
+  "instructions": 429600,
+  "observes_warp": 324,
+  "possible_split_barrier": 24,
+  "profile_pass": 47,
+  "profile_pct": 7.41,
+  "issue_entries": {
+    "64-bit accesses require parameter memory": 40,
+    "FP32 operation or rounding, FTZ or saturation controls outside the profile": 86,
+    "generic access needs a resolved address space": 37,
+    "memory access width outside the profile": 13,
+    "only relaxed memory accesses are modeled": 67,
+    "operation variant outside the profile": 429,
+    "parameters plus grid dimensions exceed the direct ABI limit": 7,
+    "private storage or static module data requires a different ABI": 80,
+    "same-site warp barrier cannot guarantee a divergent rendezvous": 24,
+    "static plus dynamic shared memory exceeds target limit": 8,
+    "subgroup operation outside the profile": 258,
+    "type or address space outside the profile": 328,
+    "workgroup barrier variant unavailable": 265
+  },
+  "top_rejected_ops": [
+    [
+      "barrier sync false false",
+      259
+    ],
+    [
+      "cvt false false false rne false false",
+      241
+    ],
+    [
+      "extract 0",
+      233
+    ],
+    [
+      "extract 1",
+      233
+    ],
+    [
+      "store gpu relaxed",
+      230
+    ],
+    [
+      "load gpu relaxed",
+      222
+    ],
+    [
+      "pack",
+      191
+    ],
+    [
+      "shuffle down",
+      187
+    ],
+    [
+      "load cta relaxed",
+      165
+    ],
+    [
+      "alu div false false rne false false",
+      163
+    ]
+  ]
+}

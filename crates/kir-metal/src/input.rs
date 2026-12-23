@@ -67,13 +67,112 @@ pub(super) fn load(data: &[u8], kind: u32) -> Result<Module, String> {
             lower(&tool(compiler, data)?)
         }
         #[cfg(target_os = "macos")]
-        2 => metallib(data),
+        2 => match std::env::var_os("KIR_METALLIB_AIR_PACK") {
+            Some(path) => {
+                use std::io::Read;
+                let mut pack = Vec::new();
+                std::fs::File::open(path)
+                    .and_then(|f| f.take((PACK_LIMIT + 1) as u64).read_to_end(&mut pack))
+                    .map_err(|e| format!("cannot read AIR pack: {e}"))?;
+                load_pack(data, &pack)
+            }
+            None => metallib(data, disassemble),
+        },
         _ => Err("unsupported library format".into()),
     }
 }
 
 #[cfg(target_os = "macos")]
-fn metallib(data: &[u8]) -> Result<Module, String> {
+const PACK_LIMIT: usize = 64 << 20;
+
+#[cfg(target_os = "macos")]
+fn disassemble(bc: &[u8]) -> Result<Module, String> {
+    lower(&disassembly(bc)?)
+}
+
+#[cfg(target_os = "macos")]
+fn disassembly(bc: &[u8]) -> Result<Vec<u8>, String> {
+    let mut dis = Command::new("llvm-dis");
+    dis.args(["-", "-o", "-"]);
+    tool(dis, bc)
+}
+
+/// Prepare a trusted companion file for this exact linked compute library.
+/// Only disassembly is reused. Every load rechecks the container, imports AIR
+/// and verifies KIR. The hashes detect stale or damaged files, not authorship.
+#[cfg(target_os = "macos")]
+pub fn preimport_metallib(data: &[u8]) -> Result<Vec<u8>, String> {
+    use super::mac::sha256;
+    if data.len() > PACK_LIMIT {
+        return Err("oversized metallib".into());
+    }
+    let mut bytes = b"KIRAIR01".to_vec();
+    bytes.extend_from_slice(&sha256(data)?);
+    metallib(data, |bc| {
+        let text = disassembly(bc)?;
+        if bytes.len() + 4 + text.len() + 32 > PACK_LIMIT {
+            return Err("oversized AIR pack".into());
+        }
+        bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&text);
+        lower(&text)
+    })?;
+    bytes.extend_from_slice(&sha256(&bytes)?);
+    Ok(bytes)
+}
+
+#[cfg(target_os = "macos")]
+fn load_pack(data: &[u8], pack: &[u8]) -> Result<Module, String> {
+    let mut entries = pack_entries(data, pack)?;
+    let module = metallib(data, |_| {
+        let (size, rest) = entries.split_at_checked(4).ok_or("missing AIR entry")?;
+        let n = u32::from_le_bytes(size.try_into().map_err(|_| "bad AIR length")?) as usize;
+        let (text, rest) = rest.split_at_checked(n).ok_or("truncated AIR pack")?;
+        entries = rest;
+        lower(text)
+    })?;
+    if !entries.is_empty() {
+        return Err("extra AIR pack data".into());
+    }
+    Ok(module)
+}
+
+#[cfg(target_os = "macos")]
+fn pack_entries<'a>(data: &[u8], pack: &'a [u8]) -> Result<&'a [u8], String> {
+    use super::mac::sha256;
+    if !(72..=PACK_LIMIT).contains(&pack.len())
+        || &pack[..8] != b"KIRAIR01"
+        || pack[8..40] != sha256(data)?
+    {
+        return Err("AIR pack does not match metallib".into());
+    }
+    let (body, hash) = pack.split_at(pack.len() - 32);
+    if hash != sha256(body)? {
+        return Err("corrupt AIR pack".into());
+    }
+    Ok(&body[40..])
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn pack_rejects_stale_library_truncation_and_changed_bytes() {
+    use super::mac::sha256;
+    let mut pack = b"KIRAIR01".to_vec();
+    pack.extend_from_slice(&sha256(b"abc").expect("digest"));
+    pack.extend_from_slice(b"payload");
+    pack.extend_from_slice(&sha256(&pack).expect("digest"));
+    assert_eq!(pack_entries(b"abc", &pack).expect("valid pack"), b"payload");
+    assert!(pack_entries(b"xyz", &pack).is_err());
+    assert!(pack_entries(b"abc", &pack[..42]).is_err());
+    pack[41] ^= 1;
+    assert!(pack_entries(b"abc", &pack).is_err());
+}
+
+#[cfg(target_os = "macos")]
+fn metallib(
+    data: &[u8],
+    mut import: impl FnMut(&[u8]) -> Result<Module, String>,
+) -> Result<Module, String> {
     use super::mac::sha256;
     // The compute-only MTLB 2.9 layout emitted by the benchmark toolchain.
     // Accept one LLVM wrapper per function. Reject other record layouts.
@@ -146,9 +245,7 @@ fn metallib(data: &[u8]) -> Result<Module, String> {
         if !bc.starts_with(b"\xde\xc0\x17\x0b") || hash != sha256(bc)? {
             return Err("bad metallib bitcode or hash".into());
         }
-        let mut dis = Command::new("llvm-dis");
-        dis.args(["-", "-o", "-"]);
-        let module = lower(&tool(dis, bc)?)?;
+        let module = import(bc)?;
         if module.kernels.len() != 1 || module.kernels[0].name.as_bytes() != name {
             return Err("metallib entry does not match AIR".into());
         }

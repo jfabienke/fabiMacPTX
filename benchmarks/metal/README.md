@@ -1,6 +1,6 @@
 # Native Metal and KIR on Apple M1 Ultra
 
-For the opt-in Objective-C clients, see the [compute adapter guide and validation matrix](../../docs/metal-compute-adapter.md).
+For the opt-in Objective-C clients, see the [compute adapter guide and validation matrix](../../docs/metal-compute-adapter.md), [native multi-dispatch comparison](adapter-native.md), [two-queue pipeline](adapter-pipeline.md), [large-buffer comparison](adapter-large.md), [mapped buffers and grouped dispatch](adapter-mapped.md), [warm dispatch comparison](adapter-warm.md), [compact snapshots](adapter-compact.md), [initial resident measurements](adapter-memory.md) and [earlier staging baseline](adapter-latency.md).
 
 **Current results** are in the [three-way Direct IOGPU comparison and recovery report](g13-recovery.md). The [tier and fusion comparison](tiers.md) measures O1–O3 builds and two Metal shader paths. The original measurements below predate the compute-state correction.
 

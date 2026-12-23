@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AMD03: Bijective round-trip, coverage accounting, golden-vector, and negative codec tests
-//! for both AMD CDNA3 (`gfx942`) and RDNA4 (`gfx1201`).
+//! for AMD CDNA3, CDNA4 and RDNA4 (`gfx1201`).
 
 use amd_isa::{
     AmdArch, AmdInst, AmdTarget, Cdna3WaitCnt, IsaError, ScalarSrc, Sgpr, SgprPair, SgprQuad,
@@ -237,6 +237,7 @@ fn common_admitted_insts() -> Vec<AmdInst> {
 fn coverage_accounting_totals_match_pinned_xml() {
     for (arch, exp_recs, exp_insts, exp_encs) in [
         (AmdArch::Cdna3, 2465usize, 1150usize, 32usize),
+        (AmdArch::Cdna4, 2568usize, 1240usize, 33usize),
         (AmdArch::Rdna4, 5031usize, 1264usize, 46usize),
     ] {
         let cov = arch.coverage();
@@ -296,17 +297,35 @@ fn design_doc_golden_vectors_match_exact_bytes() {
 }
 
 #[test]
-fn bijective_round_trip_all_admitted_forms_cdna3_and_rdna4() {
-    let mut cdna3_prog = common_admitted_insts();
-    cdna3_prog.insert(0, AmdInst::SWaitCnt(Cdna3WaitCnt::lgkmcnt(0)));
-    cdna3_prog.insert(1, AmdInst::SWaitCnt(Cdna3WaitCnt::vmcnt(0)));
-    cdna3_prog.insert(2, AmdInst::SWaitCnt(Cdna3WaitCnt::all_zero()));
+fn bijective_round_trip_all_admitted_forms_cdna_and_rdna4() {
+    let mut cdna_prog = common_admitted_insts();
+    for op in amd_isa::GlobalAtomicOp::ALL {
+        cdna_prog.push(AmdInst::GlobalAtomic {
+            op,
+            dst: Vgpr(if op.wide() { 6 } else { 1 }),
+            vaddr: Vgpr(2),
+            data: Vgpr(4),
+            saddr: SgprPair(4),
+        });
+    }
 
-    let bytes3 = encode_program(AmdArch::Cdna3, &cdna3_prog).expect("cdna3 encode_program");
-    let decoded3 = decode_program(AmdArch::Cdna3, &bytes3).expect("cdna3 decode_program");
-    assert_eq!(decoded3, cdna3_prog);
-    let reencoded3 = encode_program(AmdArch::Cdna3, &decoded3).expect("cdna3 re-encode");
-    assert_eq!(reencoded3, bytes3);
+    cdna_prog.insert(0, AmdInst::SWaitCnt(Cdna3WaitCnt::lgkmcnt(0)));
+    cdna_prog.insert(1, AmdInst::SWaitCnt(Cdna3WaitCnt::vmcnt(0)));
+    cdna_prog.insert(2, AmdInst::SWaitCnt(Cdna3WaitCnt::all_zero()));
+
+    for arch in [AmdArch::Cdna3, AmdArch::Cdna4] {
+        let bytes = encode_program(arch, &cdna_prog).expect("CDNA encode_program");
+        let decoded = decode_program(arch, &bytes).expect("CDNA decode_program");
+        assert_eq!(decoded, cdna_prog);
+        assert_eq!(
+            encode_program(arch, &decoded).expect("CDNA re-encode"),
+            bytes
+        );
+        assert!(matches!(
+            decode_inst(arch, &[0xff, 0xf0, 0x8c, 0xbf], 0),
+            Err(IsaError::ReservedBitsSet { arch: actual, .. }) if arch == actual
+        ));
+    }
 
     let mut rdna4_prog = common_admitted_insts();
     rdna4_prog.insert(0, AmdInst::SWaitKmCnt(0));
@@ -330,7 +349,7 @@ fn bijective_round_trip_all_admitted_forms_cdna3_and_rdna4() {
     assert_eq!(reencoded4, bytes4);
 
     // Disassembler produces non-empty canonical assembly for every instruction.
-    for inst in &cdna3_prog {
+    for inst in &cdna_prog {
         assert!(!disassemble_inst(AmdArch::Cdna3, *inst).is_empty());
     }
     for inst in &rdna4_prog {
@@ -671,4 +690,360 @@ fn negative_legality_and_corruption_cases_fail_closed() {
         decode_inst(AmdArch::Cdna3, &[0x00, 0x00, 0xfe, 0xbf], 0),
         Err(IsaError::UnknownOpcode { .. })
     ));
+}
+
+#[test]
+fn cdna_wide_memory_requires_even_complete_tuples() {
+    for arch in [AmdArch::Cdna3, AmdArch::Cdna4] {
+        let load = |dst| AmdInst::GlobalLoadU32x4 {
+            dst: Vgpr(dst),
+            vaddr: Vgpr(1),
+            saddr: SgprPair(4),
+            offset: 0,
+        };
+        let store = |data| AmdInst::GlobalStoreU32x4 {
+            data: Vgpr(data),
+            vaddr: Vgpr(2),
+            saddr: SgprPair(6),
+            offset: 0,
+        };
+        let valid = [load(2), store(6)];
+        let bytes = encode_program(arch, &valid).expect("wide moves");
+        assert_eq!(
+            bytes,
+            [
+                0, 0x80, 0x5c, 0xdc, 1, 0, 4, 2, 0, 0x80, 0x7c, 0xdc, 2, 6, 6, 0
+            ]
+        );
+        assert_eq!(decode_program(arch, &bytes).expect("decode"), valid);
+        assert!(encode_program(AmdArch::Rdna4, &valid).is_err());
+        for base in [3, 253, 254, 255] {
+            for op in [load(base), store(base)] {
+                assert!(encode_program(arch, &[op]).is_err());
+            }
+            for field in [7, 13] {
+                let mut bad = bytes.clone();
+                bad[field] = base;
+                assert!(decode_program(arch, &bad).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn cdna4_transpose_reads_are_aligned_canonical_pairs() {
+    let inst = |dst, offset| AmdInst::DsReadTr16 {
+        addr: Vgpr(2),
+        dst: Vgpr(dst),
+        offset,
+    };
+    let arch = AmdArch::Cdna4;
+    let bytes = [0, 16, 198, 217, 2, 0, 0, 4];
+    assert_eq!(
+        encode_program(arch, &[inst(4, 4096)]).expect("encode"),
+        bytes
+    );
+    assert_eq!(
+        decode_program(arch, &bytes).expect("decode"),
+        [inst(4, 4096)]
+    );
+    for other in [AmdArch::Cdna3, AmdArch::Rdna4] {
+        assert!(encode_program(other, &[inst(4, 0)]).is_err());
+        assert!(decode_program(other, &bytes).is_err());
+    }
+    for op in [inst(3, 0), inst(255, 0), inst(4, 4)] {
+        assert!(encode_program(arch, &[op]).is_err());
+    }
+    for i in [0, 2, 5, 6, 7] {
+        let mut bad = bytes;
+        bad[i] ^= 1;
+        assert!(decode_program(arch, &bad).is_err());
+    }
+    assert!(decode_program(arch, &bytes[..7]).is_err());
+}
+
+#[test]
+fn cdna4_direct_lds_requires_canonical_encoding() {
+    let code = [
+        AmdInst::SetM0(Some(Sgpr(10))),
+        AmdInst::GlobalLoadLdsX4 {
+            vaddr: Vgpr(2),
+            saddr: SgprPair(4),
+        },
+        AmdInst::SetM0(None),
+    ];
+    let bytes = [
+        10, 0, 252, 190, 0, 128, 244, 221, 2, 0, 4, 0, 193, 0, 252, 190,
+    ];
+    let arch = AmdArch::Cdna4;
+    assert_eq!(encode_program(arch, &code).expect("encode"), bytes);
+    assert_eq!(decode_program(arch, &bytes).expect("decode"), code);
+    for other in [AmdArch::Cdna3, AmdArch::Rdna4] {
+        for inst in code {
+            assert!(encode_program(other, &[inst]).is_err());
+        }
+        assert!(decode_program(other, &bytes[4..12]).is_err());
+    }
+    for i in [4, 9, 10, 11] {
+        let mut bad = bytes;
+        bad[i] ^= 1;
+        assert!(decode_program(arch, &bad).is_err());
+    }
+    assert!(decode_program(arch, &bytes[..11]).is_err());
+}
+
+#[test]
+fn cdna_matrix_forms_reject_modifiers_aliasing_and_truncation() {
+    use amd_isa::Mfma;
+    for arch in [AmdArch::Cdna3, AmdArch::Cdna4] {
+        for kind in Mfma::ALL {
+            let inst = AmdInst::Matrix {
+                kind,
+                acc: Vgpr(32),
+                a: Vgpr(4),
+                b: Vgpr(4 + kind.src_words()),
+            };
+            if !kind.supports(arch) {
+                assert!(encode_program(arch, &[inst]).is_err());
+                continue;
+            }
+            let code = encode_program(arch, &[inst]).expect("matrix");
+            if kind.k() == 32 {
+                let op = if kind == Mfma::F16K32 { 0xd4 } else { 0xb5 };
+                assert_eq!(code, [0x20, 0, op, 0xd3, 4, 0x11, 0x82, 4]);
+                assert!(decode_program(AmdArch::Cdna3, &code).is_err());
+                assert!(
+                    encode_program(
+                        arch,
+                        &[AmdInst::Matrix {
+                            kind,
+                            acc: Vgpr(32),
+                            a: Vgpr(6),
+                            b: Vgpr(12)
+                        }]
+                    )
+                    .is_err()
+                );
+            }
+            assert_eq!(decode_program(arch, &code).expect("decode"), [inst]);
+            for i in 1..8 {
+                assert!(decode_program(arch, &code[..i]).is_err());
+            }
+            for (byte, flag) in [(1, 1), (7, 128), (6, 4)] {
+                let mut bad = code.clone();
+                bad[byte] ^= flag;
+                assert!(decode_program(arch, &bad).is_err());
+            }
+            assert!(encode_program(AmdArch::Rdna4, &[inst]).is_err());
+            assert!(
+                encode_program(
+                    arch,
+                    &[AmdInst::Matrix {
+                        kind,
+                        acc: Vgpr(32),
+                        a: Vgpr(32),
+                        b: Vgpr(4)
+                    }]
+                )
+                .is_err()
+            );
+        }
+        for write in [false, true] {
+            let inst = AmdInst::Ds64 {
+                write,
+                addr: Vgpr(1),
+                data: Vgpr(254),
+                offset: 2048,
+            };
+            let mut code = encode_program(arch, &[inst]).expect("lds");
+            assert_eq!(decode_program(arch, &code).expect("decode"), [inst]);
+            code[if write { 7 } else { 5 }] = 1;
+            assert!(decode_program(arch, &code).is_err());
+        }
+    }
+}
+
+#[test]
+fn returning_atomics_require_sc0_zero_offset_and_valid_data_pair() {
+    for arch in [AmdArch::Cdna3, AmdArch::Cdna4] {
+        let inst = |reg| AmdInst::GlobalAtomic {
+            op: amd_isa::GlobalAtomicOp::CmpSwap,
+            dst: Vgpr(1),
+            vaddr: Vgpr(2),
+            data: Vgpr(reg),
+            saddr: SgprPair(4),
+        };
+        let bytes = [0, 0x80, 5, 0xdd, 2, 4, 4, 1];
+        assert_eq!(decode_inst(arch, &bytes, 0), Ok((inst(4), 8)));
+        for (byte, flag) in [(0, 1), (2, 1), (2, 2), (5, 1), (6, 128)] {
+            let mut bad = bytes;
+            bad[byte] ^= flag;
+            assert!(decode_inst(arch, &bad, 0).is_err());
+        }
+        assert!(encode_inst(arch, inst(255), &mut Vec::new()).is_err());
+        assert!(encode_inst(AmdArch::Rdna4, inst(4), &mut Vec::new()).is_err());
+    }
+}
+
+#[test]
+fn cdna_mode_updates_are_restricted_to_double_rounding() {
+    for arch in [AmdArch::Cdna3, AmdArch::Cdna4] {
+        let mut bytes = Vec::new();
+        assert!(encode_inst(arch, AmdInst::SetRound64(3), &mut bytes).is_err());
+        let mut word = [0x81, 0x08, 0x00, 0xba, 1, 0, 0, 0];
+        assert_eq!(
+            decode_inst(arch, &word, 0).ok(),
+            Some((AmdInst::SetRound64(1), 8))
+        );
+        assert!(decode_inst(arch, &word[..4], 0).is_err());
+        word[4] = 3;
+        assert!(decode_inst(arch, &word, 0).is_err());
+        word[4] = 1;
+        word[0] = 0x01;
+        assert!(decode_inst(arch, &word, 0).is_err());
+    }
+}
+
+#[test]
+fn cdna_ternary_golden_bytes_and_operand_legality() {
+    use amd_isa::TernaryOp as T;
+    let vg = |i| VecSrc::Vgpr(Vgpr(i));
+    let sg = |i| VecSrc::Scalar(ScalarSrc::Sgpr(Sgpr(i)));
+    let make = |op, src| AmdInst::VTernary {
+        op,
+        dst: Vgpr(0),
+        src,
+    };
+    for (op, opcode) in [
+        (T::AndOr, 0xd201u16),
+        (T::Or3, 0xd202),
+        (T::Add3, 0xd1ff),
+        (T::ShlAdd, 0xd1fd),
+        (T::AddShl, 0xd1fe),
+        (T::ShlOr, 0xd200),
+    ] {
+        let inst = make(op, [vg(1), vg(2), vg(3)]);
+        assert!(encode_program(AmdArch::Rdna4, &[inst]).is_err());
+        for arch in [AmdArch::Cdna3, AmdArch::Cdna4] {
+            let code = encode_program(arch, &[inst]).expect("encode CDNA VOP3");
+            let [lo, hi] = opcode.to_le_bytes();
+            assert_eq!(code, [0, 0, lo, hi, 1, 5, 14, 4]);
+            assert_eq!(
+                decode_program(arch, &code).expect("decode CDNA VOP3"),
+                [inst]
+            );
+            for i in 1..8 {
+                assert!(decode_program(arch, &code[..i]).is_err());
+            }
+            for (byte, flag) in [(1, 1), (7, 128)] {
+                let mut bad = code.clone();
+                bad[byte] |= flag;
+                assert!(decode_program(arch, &bad).is_err());
+            }
+            for src in [[sg(0), sg(1), vg(2)], [vg(2), vg(3), VecSrc::from_u32(65)]] {
+                assert!(encode_program(arch, &[make(op, src)]).is_err());
+            }
+            let mut bad = code.clone();
+            bad[4..].copy_from_slice(&((1u32 << 9) | (258 << 18)).to_le_bytes());
+            assert!(matches!(
+                decode_program(arch, &bad),
+                Err(IsaError::ConstantBusViolation { .. })
+            ));
+            let repeated = make(op, [sg(1), sg(1), VecSrc::from_u32(64)]);
+            let bytes = encode_program(arch, &[repeated]).expect("same scalar");
+            assert_eq!(
+                decode_program(arch, &bytes).expect("same scalar"),
+                [repeated]
+            );
+        }
+    }
+}
+
+#[test]
+fn packed_f32_preserves_default_selectors_and_even_pairs() {
+    use amd_isa::PackedF32Op as Op;
+    let arch = AmdArch::Cdna4;
+    let op = |op, dst| AmdInst::PackedF32 {
+        op,
+        dst: Vgpr(dst),
+        a: Vgpr(2),
+        b: Vgpr(4),
+    };
+    let bytes = encode_program(arch, &[op(Op::Add, 0)]).expect("add");
+    assert_eq!(bytes, [0, 0x40, 0xb2, 0xd3, 2, 9, 2, 0x18]);
+    for (i, bit) in [(0, 1), (1, 64), (4, 1), (5, 1), (6, 4), (7, 8)] {
+        let mut bad = bytes.clone();
+        bad[i] ^= bit;
+        assert!(decode_inst(arch, &bad, 0).is_err(), "accepted {i}:{bit}");
+    }
+    for bad in [op(Op::Mul, 255), op(Op::Fma(Vgpr(3)), 0)] {
+        assert!(encode_program(arch, &[bad]).is_err());
+    }
+    for other in [AmdArch::Cdna3, AmdArch::Rdna4] {
+        assert!(encode_program(other, &[op(Op::Add, 0)]).is_err());
+    }
+}
+
+#[test]
+fn full_row_dpp_and_permlane_reject_unsupported_modifiers() {
+    let arch = AmdArch::Cdna4;
+    let inst = AmdInst::DppAdd {
+        reg: Vgpr(3),
+        perm: amd_isa::DppSum::Pair,
+    };
+    let bytes = encode_program(arch, &[inst]).expect("dpp");
+    assert_eq!(bytes, [0xfa, 6, 6, 0x68, 3, 0xb1, 0, 0xff]);
+    for (i, bit) in [
+        (1, 2),
+        (2, 2),
+        (4, 1),
+        (5, 1),
+        (6, 2),
+        (6, 128),
+        (7, 1),
+        (7, 16),
+    ] {
+        let mut bad = bytes.clone();
+        bad[i] ^= bit;
+        assert!(decode_inst(arch, &bad, 0).is_err());
+    }
+    for half_wave in [true, false] {
+        let swap = |src| AmdInst::PermlaneSwap {
+            dst: Vgpr(3),
+            src: Vgpr(src),
+            half_wave,
+        };
+        assert!(encode_program(arch, &[swap(3)]).is_err());
+        let mut bytes = encode_program(arch, &[swap(4)]).expect("swap");
+        bytes[1] ^= 1;
+        assert!(decode_inst(arch, &bytes, 0).is_err());
+        for other in [AmdArch::Cdna3, AmdArch::Rdna4] {
+            assert!(encode_program(other, &[inst]).is_err());
+            assert!(encode_program(other, &[swap(4)]).is_err());
+        }
+    }
+}
+
+#[test]
+fn cdna4_small_formats_enforce_whole_tuples_and_control_fields() {
+    use amd_isa::Mfma;
+    for (kind, base) in [(Mfma::F6K128, 250), (Mfma::F8K128, 248)] {
+        let matrix = |a| AmdInst::Matrix {
+            kind,
+            acc: Vgpr(32),
+            a: Vgpr(a),
+            b: Vgpr(16),
+        };
+        let bytes = encode_program(AmdArch::Cdna4, &[matrix(base)]).expect("boundary");
+        assert_eq!(
+            decode_program(AmdArch::Cdna4, &bytes).expect("decode"),
+            [matrix(base)]
+        );
+        for r in [base + 2, base - 1, 28, 34] {
+            assert!(encode_program(AmdArch::Cdna4, &[matrix(r)]).is_err());
+        }
+        let mut bad = bytes;
+        bad[1] |= 8;
+        assert!(decode_program(AmdArch::Cdna4, &bad).is_err());
+    }
 }

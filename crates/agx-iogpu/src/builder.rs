@@ -297,7 +297,7 @@ fn find_owner(owned: &[MemoryRange], va: u64, len: u64) -> Option<MemoryRange> {
     owned.iter().copied().find(|r| r.contains_span(va, len))
 }
 
-fn check_owned_and_listed(
+pub(crate) fn check_owned_and_listed(
     label: &'static str,
     va: u64,
     len: u64,

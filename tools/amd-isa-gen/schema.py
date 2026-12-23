@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import sys
+import zipfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +26,8 @@ SUPPORTED_LICENSE = "MIT"
 KNOWN_UPSTREAM_CONDITION_ALIASES: Mapping[Tuple[str, str, str], str] = {
     ("AMD CDNA 3", "ENC_FLAT_GLBL", "default"): "implicit_default",
     ("AMD CDNA 3", "ENC_FLAT_SCRATCH", "default"): "implicit_default",
+    ("AMD CDNA 4", "ENC_FLAT_GLBL", "default"): "implicit_default",
+    ("AMD CDNA 4", "ENC_FLAT_SCRATCH", "default"): "implicit_default",
     ("AMD RDNA 4", "ENC_SOP1", "Nothas_lit_0_Nothas_lit_1"): "default",
 }
 
@@ -222,9 +225,16 @@ def verify_manifest_entry(refs_dir: Path, relpath: str, files: Mapping[str, Mapp
     if entry is None:
         raise SchemaError(f"manifest.json has no entry for `{relpath}`")
     full = refs_dir / relpath
-    if not full.is_file():
-        raise SchemaError(f"missing pinned file `{full}` (run unzip from refs/amd/README.md)")
-    raw = full.read_bytes()
+    if full.is_file():
+        raw = full.read_bytes()
+    elif entry.get("archive") == "isa/machine-readable-isa.zip" and relpath.endswith(".xml"):
+        # Clean checkouts only contain the archive. Check both pins without extracting files.
+        archive = "isa/machine-readable-isa.zip"
+        verify_manifest_entry(refs_dir, archive, files)
+        with zipfile.ZipFile(refs_dir / archive) as source:
+            raw = source.read(str(entry["member"]))
+    else:
+        raise SchemaError(f"missing pinned file `{full}`")
     expected_bytes = entry.get("bytes")
     if expected_bytes != len(raw):
         raise SchemaError(f"{relpath}: byte size mismatch (expected {expected_bytes}, got {len(raw)})")
@@ -614,6 +624,7 @@ def load_pinned_spec(refs_dir: Path, relpath: str) -> IsaSpec:
 
 PINNED_TARGETS: Tuple[Tuple[str, str], ...] = (
     ("cdna3", "isa/amdgpu_isa_cdna3.xml"),
+    ("cdna4", "isa/amdgpu_isa_cdna4.xml"),
     ("rdna4", "isa/amdgpu_isa_rdna4.xml"),
 )
 

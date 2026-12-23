@@ -36,6 +36,17 @@
       "instructions": 1150,
       "encodings": 32
     },
+    "isa/amdgpu_isa_cdna4.xml": {
+      "sha256": "bb2a96f3db5c67d7c9b90e34559045c272f3536acdb03d16bc455f2f5b0a1597",
+      "bytes": 8679327,
+      "archive": "isa/machine-readable-isa.zip",
+      "member": "amdgpu_isa_cdna4.xml",
+      "release": "2026-02-20",
+      "schema": "1.1.1",
+      "license": "LICENSES/AMD-ISA.txt",
+      "instructions": 1240,
+      "encodings": 33
+    },
     "isa/amdgpu_isa_rdna4.xml": {
       "sha256": "f8a290c8471e26a1071b08b61a33e4d9efa46ec6cedcdb8e5ba57d7969b60692",
       "bytes": 12518755,

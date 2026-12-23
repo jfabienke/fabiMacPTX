@@ -3,7 +3,7 @@
 """AMD04: Independent LLVM MC assembly & disassembly cross-check for crates/amd-isa.
 
 Verifies every admitted form and boundary fixture emitted by `amd-isa --example emit_vectors`
-against external `llvm-mc` for BOTH `gfx942` (CDNA3) and `gfx1201` (RDNA4):
+against external `llvm-mc` for `gfx942` (CDNA3), `gfx950` (CDNA4) and `gfx1201` (RDNA4):
   1. Assemble `asm` with `llvm-mc -show-encoding` -> exact byte-for-byte match with `amd-isa`.
   2. Disassemble `amd-isa` bytes with `llvm-mc -disassemble` -> zero errors, re-assembles identically.
 """

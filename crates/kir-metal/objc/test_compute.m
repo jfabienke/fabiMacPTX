@@ -26,6 +26,22 @@ static void failed(id<KIRCommandBuffer> cmd) {
     assert(!cmd.GPUStartTime && !cmd.GPUEndTime);
 }
 
+static void captureRejected(id<KIRCommandBuffer> cmd) {
+    NSError *err = nil;
+    assert(![cmd commitAndCaptureReplayWithError:&err] && err == cmd.error && err);
+    assert(cmd.status == MTLCommandBufferStatusError);
+    assert(!cmd.GPUStartTime && !cmd.GPUEndTime && !cmd.replayPublishedBytes);
+    failed(cmd); // A rejected capture also consumes the command.
+}
+
+static void residentRejected(id<KIRCommandBuffer> cmd) {
+    NSError *err = nil;
+    assert(![cmd commitResidentWithError:&err] && err == cmd.error && err);
+    assert(cmd.status == MTLCommandBufferStatusError);
+    assert(!cmd.GPUStartTime && !cmd.GPUEndTime && !cmd.replayPublishedBytes);
+    failed(cmd);
+}
+
 int main(void) {
     @autoreleasepool {
         NSData *air = [NSData dataWithContentsOfFile:@"examples/air/pointwise.ll"];
@@ -85,6 +101,72 @@ int main(void) {
         bind(cmd, pipeline, data, 1, 3);
         failed(cmd);
         assert(!memcmp(words, host, sizeof(words)));
+
+        // Even a valid simulator job cannot be captured.
+        cmd = [queue commandBuffer];
+        launch(bind(cmd, pipeline, data, 7, 3));
+        captureRejected(cmd);
+        cmd = [queue commandBuffer];
+        launch(bind(cmd, pipeline, data, 7, 3));
+        residentRejected(cmd);
+        assert(!memcmp(words, host, sizeof(words)));
+
+        // Replay rejects incomplete encoders and multi-job captures before
+        // invoking the backend. The pointwise example has no live launch pin.
+        id<KIRDevice> replay = KIRCreateComputeDevice(KIRReplay);
+        lib = [replay newLibraryWithAIR:air error:NULL];
+        fn = [lib newFunctionWithName:@"saxpy"];
+        pipeline = [replay newComputePipelineStateWithFunction:fn error:NULL];
+        queue = [replay newCommandQueue];
+        data = [replay newBufferWithBytes:words length:sizeof(words) options:MTLResourceStorageModeShared];
+        assert(data && pipeline && queue);
+        captureRejected([queue commandBuffer]);
+        cmd = [queue commandBuffer];
+        bind(cmd, pipeline, data, 1, 3);
+        captureRejected(cmd);
+        cmd = [queue commandBuffer];
+        launch(bind(cmd, pipeline, data, 7, 3));
+        launch(bind(cmd, pipeline, data, 1, 3));
+        captureRejected(cmd);
+        assert([cmd.error.localizedDescription containsString:@"one KIRReplay dispatch"]);
+        cmd = [queue commandBuffer];
+        launch(bind(cmd, pipeline, data, 7, 3));
+        captureRejected(cmd);
+        residentRejected([queue commandBuffer]);
+        cmd = [queue commandBuffer];
+        bind(cmd, pipeline, data, 1, 3);
+        residentRejected(cmd);
+        cmd = [queue commandBuffer];
+        launch(bind(cmd, pipeline, data, 7, 3));
+        launch(bind(cmd, pipeline, data, 1, 3));
+        residentRejected(cmd);
+        assert([cmd.error.localizedDescription containsString:@"one KIRReplay dispatch"]);
+        cmd = [queue commandBuffer];
+        launch(bind(cmd, pipeline, data, 7, 3));
+        residentRejected(cmd);
+        assert(!memcmp(words, data.contents, sizeof(words)));
+
+        for (uint32_t mode = 0; mode <= 4; ++mode) {
+            cmd = [queue commandBuffer];
+            launch(bind(cmd, pipeline, data, 7, 3));
+            err = nil;
+            assert(![cmd commitResidentPipeline:(KIRPipelineMode)mode error:&err]);
+            assert(cmd.status == MTLCommandBufferStatusError && err && err == cmd.error);
+            assert(!cmd.GPUStartTime && !cmd.GPUEndTime && !cmd.replayPublishedBytes);
+            assert(!memcmp(words, data.contents, sizeof(words)));
+        }
+
+        // Invalid widths and unreviewed kernels must fail without publishing.
+        for (NSUInteger width=0; width<=9; ++width) {
+            cmd = [queue commandBuffer];
+            launch(bind(cmd, pipeline, data, 7, 3));
+            err = nil;
+            assert(![cmd commitResidentNativeBatch:width error:&err]);
+            assert(cmd.status == MTLCommandBufferStatusError && err && err == cmd.error);
+            assert([err.localizedDescription containsString:@"2 to 8"] == (width<2 || width>8));
+            assert(!cmd.GPUStartTime && !cmd.GPUEndTime && !cmd.replayPublishedBytes);
+            assert(!memcmp(words, data.contents, sizeof(words)));
+        }
 
         const char invalid[] = "MTLB";
         dispatch_data_t bad = dispatch_data_create(invalid, sizeof(invalid), NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);

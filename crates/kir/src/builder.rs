@@ -9,6 +9,12 @@ use crate::ir::{
 };
 use crate::{Error, error};
 
+mod tensor;
+pub use tensor::{TensorLayout, TensorPlan};
+mod matrix;
+pub use matrix::{MatrixInput, MatrixPlan};
+mod fp64;
+pub use fp64::Fp64Plan;
 mod subgroup;
 pub use subgroup::{SubgroupSum, SubgroupWidth};
 
@@ -403,6 +409,41 @@ impl KernelBuilder {
     }
     pub fn mul<T: Element>(&mut self, a: Value<T>, b: Value<T>) -> Value<T> {
         self.binary(Alu::Mul, a, b)
+    }
+    /// Bitwise XOR of two unsigned words.
+    pub fn xor_u32(&mut self, a: Value<u32>, b: Value<u32>) -> Value<u32> {
+        self.binary(Alu::Xor, a, b)
+    }
+    /// Bitwise AND of two unsigned words.
+    pub fn and_u32(&mut self, a: Value<u32>, b: Value<u32>) -> Value<u32> {
+        self.binary(Alu::And, a, b)
+    }
+    /// Bitwise OR of two unsigned words.
+    pub fn or_u32(&mut self, a: Value<u32>, b: Value<u32>) -> Value<u32> {
+        self.binary(Alu::Or, a, b)
+    }
+    /// Select a value per lane. Both alternatives are evaluated unconditionally.
+    pub fn select_eq_u32(
+        &mut self,
+        a: Value<u32>,
+        b: Value<u32>,
+        yes: Value<u32>,
+        no: Value<u32>,
+    ) -> Value<u32> {
+        for v in [a, b, yes, no] {
+            self.check(v.owner);
+        }
+        let pred = self.emit(
+            Type::PRED,
+            Op::Cmp {
+                kind: Cmp::Eq,
+                signed: false,
+                ftz: false,
+            },
+            vec![a.id, b.id],
+        );
+        let id = self.emit(Type::I32, Op::Select, vec![pred, yes.id, no.id]);
+        self.value(id)
     }
     pub fn fma(&mut self, a: Value<f32>, b: Value<f32>, c: Value<f32>) -> Value<f32> {
         for v in [a, b, c] {

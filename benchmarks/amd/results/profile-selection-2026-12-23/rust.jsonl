@@ -1,0 +1,5 @@
+{"synthetic":true,"hardware":false,"load_ns":26821,"lookup_ns":316,"bind_ns":62,"prepared_bind_ns":87,"measured_bind_ns":1508}
+{"synthetic":true,"hardware":false,"load_ns":27000,"lookup_ns":316,"bind_ns":63,"prepared_bind_ns":111,"measured_bind_ns":1491}
+{"synthetic":true,"hardware":false,"load_ns":28443,"lookup_ns":316,"bind_ns":63,"prepared_bind_ns":91,"measured_bind_ns":1486}
+{"synthetic":true,"hardware":false,"load_ns":29903,"lookup_ns":316,"bind_ns":63,"prepared_bind_ns":105,"measured_bind_ns":1504}
+{"synthetic":true,"hardware":false,"load_ns":27721,"lookup_ns":315,"bind_ns":63,"prepared_bind_ns":112,"measured_bind_ns":1505}

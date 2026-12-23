@@ -4,6 +4,7 @@
 //!
 //! This crate performs zero GPU or IOKit calls and has zero runtime dependencies.
 
+pub mod access;
 pub mod decode;
 pub mod encode;
 mod flow;
