@@ -29,6 +29,12 @@ the previous coverage job. To run every job on a branch before merging,
 choose **Actions → CI → Run workflow** and select the branch. This does
 not reserve a GPU or submit hardware work.
 
+The CUDA job uses Linux ARM64, the host architecture that produced the
+pinned PTX. With the same sources and CUDA 13.1 image tag, the x86-64 job
+changed the PTX hashes of six modules used by 70 fixtures. Their case
+data matched. Keep the architecture and complete module hashes pinned
+when reproducing this check. Other Linux jobs can still use x86-64.
+
 Only the generated PTX directory is cached. The exact key covers the sample
 revision, runner architecture, rebuild scripts, list of samples, toolkit
 checks, CUDA runner and pointwise inputs. A hit skips the NVIDIA checkout

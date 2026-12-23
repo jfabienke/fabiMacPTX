@@ -116,7 +116,9 @@ jobs:
   cuda-coverage:
     needs: offline-check
     if: github.event_name != 'pull_request' && needs.offline-check.outputs.corpus == 'true'
-    runs-on: ubuntu-latest
+    # The fixture IDs include PTX bytes. The pinned NVCC image emits
+    # different modules on x86-64, so rebuild on the original Linux ABI.
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     concurrency:
       group: cuda-coverage-${{ github.event_name }}-${{ github.ref }}
